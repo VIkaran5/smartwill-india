@@ -411,8 +411,8 @@ describe('Stage 4 WP4.4: Preview & Download Integration', () => {
     }));
   });
 
-  // ── TEST 7: CROSS-PLATFORM SAVER — MOBILE WEB SHARE & FALLBACK ──────────────
-  it('7. Platform saver: Mobile browser uses Web Share API when supported, falling back to anchor on cancel', async () => {
+  // ── TEST 7: CROSS-PLATFORM SAVER — MOBILE WEB SHARE & CANCELLATION ──────────────
+  it('7. Platform saver: Mobile browser uses Web Share API, respects user cancellation, and falls back on system error', async () => {
     const mockBlob = new Blob(['%PDF-1.4 mock content'], { type: 'application/pdf' });
     const fileName = 'SmartWill_Mobile_Test.pdf';
 
@@ -420,17 +420,47 @@ describe('Stage 4 WP4.4: Preview & Download Integration', () => {
     window.innerWidth = 390;
     navigator.maxTouchPoints = 5;
 
+    // Track anchor clicks
+    const clickSpy = vi.fn();
+    const origCreateElement = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation((tagName) => {
+      const el = origCreateElement(tagName);
+      if (tagName === 'a') {
+        el.click = clickSpy;
+      }
+      return el;
+    });
+
+    // Subtest 7A: Successful Web Share
     const shareSpy = vi.fn().mockResolvedValue({});
     const canShareSpy = vi.fn().mockReturnValue(true);
     navigator.share = shareSpy;
     navigator.canShare = canShareSpy;
 
     await savePdfToDevice(mockBlob, fileName);
-
     expect(canShareSpy).toHaveBeenCalled();
     expect(shareSpy).toHaveBeenCalledWith(expect.objectContaining({
       title: 'SmartWill India — Your Legal Will Document'
     }));
+    expect(clickSpy).not.toHaveBeenCalled();
+
+    // Subtest 7B: User cancels share sheet (AbortError) -> suppresses unwanted download
+    clickSpy.mockClear();
+    const abortError = new Error('Share canceled');
+    abortError.name = 'AbortError';
+    navigator.share = vi.fn().mockRejectedValue(abortError);
+
+    await savePdfToDevice(mockBlob, fileName);
+    expect(clickSpy).not.toHaveBeenCalled();
+
+    // Subtest 7C: System/Browser error (non-AbortError) -> gracefully falls back to anchor download
+    clickSpy.mockClear();
+    const sysError = new Error('Browser share failed');
+    sysError.name = 'NotSupportedError';
+    navigator.share = vi.fn().mockRejectedValue(sysError);
+
+    await savePdfToDevice(mockBlob, fileName);
+    expect(clickSpy).toHaveBeenCalled();
   });
 
   // ── TEST 8: STEP 5 DRAFT PREVIEW ISOLATION ───────────────────────────────────
