@@ -468,7 +468,7 @@ async function runTest() {
   assert.equal(payMutIssuanceDoc.exists, false, 'No issuance record must exist when payment invariant fails');
   console.log('   - Confirmed: Mutated payment failed closed in real Firestore Emulator.');
 
-  console.log('\n8c. Testing Firestore Timestamp validation against real Firestore Emulator (Finding 1)...');
+  console.log('\n8c. Testing Firestore Timestamp validation against real Firestore Emulator (Review 38 constraints)...');
   // Mutate order in real Firestore to have invalid timestamp format
   await db.collection('orders').doc(orderId).update({
     status: 'PAID',
@@ -495,12 +495,43 @@ async function runTest() {
     skipRateLimit: true
   });
 
-  console.log(`   - Invalid Timestamp Response: HTTP ${resTsMut.statusCode} (${JSON.stringify(resTsMut.body)})`);
+  console.log(`   - Invalid String Timestamp Response: HTTP ${resTsMut.statusCode} (${JSON.stringify(resTsMut.body)})`);
   assert.equal(resTsMut.statusCode, 403, 'Invalid timestamp must return HTTP 403');
   assert.equal(resTsMut.body.code, 'ERR_PAYMENT_NOT_VERIFIED');
   const tsMutIssuanceDoc = await db.collection('wills').doc(willId).collection('issuances').doc(tsMutJti).get();
   assert.equal(tsMutIssuanceDoc.exists, false, 'No issuance record must exist when timestamp is invalid');
-  console.log('   - Confirmed: Invalid timestamp format rejected with HTTP 403 in real Firestore Emulator.');
+
+  // Test malformed component timestamp (Review 38 finding: nanoseconds >= 1e9)
+  await db.collection('orders').doc(orderId).update({
+    paidAt: { seconds: 100, nanoseconds: 1000000000 }
+  });
+
+  const tsNanoToken = await issuePdfIssuanceToken({
+    auth: { uid: testUid },
+    willId,
+    orderId,
+    db,
+    snapshotHash,
+    canGenerateWill: true,
+    evaluationId
+  });
+  const tsNanoJti = tsNanoToken.claims.jti;
+
+  const reqTsNano = makeReq({ orderId, willId, snapshotHash, pdfIssuanceToken: tsNanoToken }, { uid: testUid });
+  const resTsNano = makeRes();
+
+  await generatePdfHandler(reqTsNano, resTsNano, {
+    db,
+    verifyAuth: async () => ({ uid: testUid }),
+    skipRateLimit: true
+  });
+
+  console.log(`   - Out-of-bounds Nanoseconds Response: HTTP ${resTsNano.statusCode} (${JSON.stringify(resTsNano.body)})`);
+  assert.equal(resTsNano.statusCode, 403, 'Out-of-bounds nanoseconds must return HTTP 403');
+  assert.equal(resTsNano.body.code, 'ERR_PAYMENT_NOT_VERIFIED');
+  const tsNanoIssuanceDoc = await db.collection('wills').doc(willId).collection('issuances').doc(tsNanoJti).get();
+  assert.equal(tsNanoIssuanceDoc.exists, false, 'No issuance record must exist when nanoseconds >= 1e9');
+  console.log('   - Confirmed: Out-of-bounds nanoseconds and malformed components rejected with HTTP 403 in real Firestore Emulator.');
 
   console.log('\n9. Cleaning up test data in Emulator...');
   await db.collection('orders').doc(orderId).delete();

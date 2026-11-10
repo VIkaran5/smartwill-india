@@ -1094,7 +1094,7 @@ describe('Stage 4 WP4.2-C: Backend PDF Generation Endpoint (Unit Tests)', () => 
     expect(isValidPaymentTimestamp(new Date().toISOString())).toBe(true);
     expect(isValidPaymentTimestamp('2026-11-10T12:00:00.000Z')).toBe(true);
 
-    // 5. Strict rejection of malformed / synthetic / non-timestamp values
+    // 5. Strict rejection of malformed / synthetic / non-timestamp values (Review 38 constraints)
     expect(isValidPaymentTimestamp(null)).toBe(false);
     expect(isValidPaymentTimestamp(undefined)).toBe(false);
     expect(isValidPaymentTimestamp('')).toBe(false);
@@ -1104,12 +1104,24 @@ describe('Stage 4 WP4.2-C: Backend PDF Generation Endpoint (Unit Tests)', () => 
     expect(isValidPaymentTimestamp({})).toBe(false);
     expect(isValidPaymentTimestamp({ seconds: 'invalid' })).toBe(false);
     expect(isValidPaymentTimestamp({ seconds: -5, nanoseconds: 0 })).toBe(false);
+    expect(isValidPaymentTimestamp({ seconds: 0, nanoseconds: 0 })).toBe(false);
+    expect(isValidPaymentTimestamp({ seconds: 100 })).toBe(false);
+    expect(isValidPaymentTimestamp({ nanoseconds: 0 })).toBe(false);
     expect(isValidPaymentTimestamp(1794301223916)).toBe(false);
     expect(isValidPaymentTimestamp(true)).toBe(false);
     expect(isValidPaymentTimestamp([new Date()])).toBe(false);
     expect(isValidPaymentTimestamp({ toDate: () => { throw new Error('fail'); } })).toBe(false);
     expect(isValidPaymentTimestamp({ toDate: () => new Date('invalid') })).toBe(false);
     expect(isValidPaymentTimestamp({ toMillis: () => NaN })).toBe(false);
+
+    // Review 38 mandatory component constraint cases:
+    expect(isValidPaymentTimestamp({ seconds: 100, nanoseconds: 1000000000 })).toBe(false);
+    expect(isValidPaymentTimestamp({ seconds: 100, nanoseconds: 1.5 })).toBe(false);
+    expect(isValidPaymentTimestamp({ seconds: 100.5, nanoseconds: 0 })).toBe(false);
+    expect(isValidPaymentTimestamp({ _seconds: 100, _nanoseconds: 1000000000 })).toBe(false);
+    expect(isValidPaymentTimestamp({ _seconds: 100.5, _nanoseconds: 0 })).toBe(false);
+    expect(isValidPaymentTimestamp({ _seconds: 100, _nanoseconds: 1.5 })).toBe(false);
+    expect(isValidPaymentTimestamp({ seconds: 100, nanoseconds: -1 })).toBe(false);
 
     // 6. Symmetrical validateOrderPaymentRecord verification with Firestore Timestamp
     const validOrderWithTimestamps = {

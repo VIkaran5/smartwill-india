@@ -33,14 +33,16 @@ const crypto = require('crypto');
 /**
  * Strict validator for Firestore payment timestamps.
  * Accepts:
- *  1. Firestore Timestamp instance (Admin SDK or Emulator):
- *     - typeof ts.toDate === 'function' returning a valid Date, or
- *     - typeof ts.toMillis === 'function' returning a valid finite positive number, or
- *     - typeof ts.seconds === 'number' and typeof ts.nanoseconds === 'number' (finite and non-negative)
- *  2. JavaScript Date instance (!isNaN(ts.getTime()))
- *  3. Valid non-empty ISO 8601 date string (!isNaN(Date.parse(ts)))
+ *  1. Firestore Timestamp instance (with toDate/toMillis or seconds/nanoseconds)
+ *  2. Serialized Firestore Timestamp ({ seconds, nanoseconds } or { _seconds, _nanoseconds })
+ *     Strictly enforcing Firestore component constraints:
+ *     - seconds: integer > 0
+ *     - nanoseconds: integer in [0, 999999999]
+ *  3. JavaScript Date instance (!isNaN(ts.getTime()))
+ *  4. Valid non-empty ISO 8601 date string (!isNaN(Date.parse(ts)))
  * Rejects:
  *  - null, undefined, empty/malformed strings
+ *  - non-integer or out-of-range seconds/nanoseconds (e.g. >= 1e9 or floats)
  *  - arbitrary objects without valid timestamp methods/properties
  *  - numbers, booleans, arrays
  */
@@ -48,6 +50,40 @@ function isValidPaymentTimestamp(ts) {
   if (!ts) return false;
   if (typeof ts === 'object' && ts !== null) {
     if (ts instanceof Date) return !isNaN(ts.getTime());
+    const hasSecProp = typeof ts.seconds !== 'undefined' || typeof ts._seconds !== 'undefined';
+    const hasNanoProp = typeof ts.nanoseconds !== 'undefined' || typeof ts._nanoseconds !== 'undefined';
+    if (hasSecProp || hasNanoProp) {
+      const seconds = typeof ts.seconds === 'number' ? ts.seconds : (typeof ts._seconds === 'number' ? ts._seconds : null);
+      const nanoseconds = typeof ts.nanoseconds === 'number' ? ts.nanoseconds : (typeof ts._nanoseconds === 'number' ? ts._nanoseconds : null);
+      if (
+        seconds === null ||
+        !Number.isInteger(seconds) ||
+        seconds <= 0 ||
+        nanoseconds === null ||
+        !Number.isInteger(nanoseconds) ||
+        nanoseconds < 0 ||
+        nanoseconds >= 1000000000
+      ) {
+        return false;
+      }
+      if (typeof ts.toDate === 'function') {
+        try {
+          const d = ts.toDate();
+          if (!(d instanceof Date) || isNaN(d.getTime())) return false;
+        } catch {
+          return false;
+        }
+      }
+      if (typeof ts.toMillis === 'function') {
+        try {
+          const ms = ts.toMillis();
+          if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return false;
+        } catch {
+          return false;
+        }
+      }
+      return true;
+    }
     if (typeof ts.toDate === 'function') {
       try {
         const d = ts.toDate();
@@ -63,18 +99,6 @@ function isValidPaymentTimestamp(ts) {
       } catch {
         return false;
       }
-    }
-    const seconds = typeof ts.seconds === 'number' ? ts.seconds : (typeof ts._seconds === 'number' ? ts._seconds : null);
-    const nanoseconds = typeof ts.nanoseconds === 'number' ? ts.nanoseconds : (typeof ts._nanoseconds === 'number' ? ts._nanoseconds : null);
-    if (
-      seconds !== null &&
-      Number.isFinite(seconds) &&
-      seconds > 0 &&
-      nanoseconds !== null &&
-      Number.isFinite(nanoseconds) &&
-      nanoseconds >= 0
-    ) {
-      return true;
     }
     return false;
   }
