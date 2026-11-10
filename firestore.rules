@@ -1,0 +1,74 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // User profile documents (Server-authoritative for referredBy)
+    match /users/{userId} {
+      allow read: if request.auth != null && request.auth.uid == userId;
+      allow create: if request.auth != null && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly(['fullName', 'email', 'photoURL', 'updatedAt']);
+      allow update: if request.auth != null && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly(['fullName', 'email', 'photoURL', 'updatedAt', 'referredBy'])
+        && !('referredBy' in request.resource.data.diff(resource.data).affectedKeys());
+      allow delete: if false;
+    }
+
+    // Referral credits collection (Read-only for owner, write restricted to serverless admin)
+    match /referralCredits/{userId} {
+      allow read: if request.auth != null && request.auth.uid == userId;
+      allow write: if false;
+    }
+
+    // User Drafts collection (Cloud Sync)
+    match /users/{userId}/drafts/{draftId} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+
+    // Wills collection
+    match /wills/{willId} {
+      // Users can only read their own will documents
+      allow read: if request.auth != null && request.auth.uid == resource.data.userId;
+      // Users can create/write their own will documents
+      allow create: if request.auth != null && request.auth.uid == request.resource.data.userId;
+      allow update, delete: if request.auth != null && request.auth.uid == resource.data.userId;
+
+      // Evidence records subcollection (Server admin / Cloud Functions write only; client write strictly barred)
+      match /evidence/{evidenceId} {
+        allow read: if request.auth != null && request.auth.uid == get(/databases/$(database)/documents/wills/$(willId)).data.userId;
+        allow write: if false;
+      }
+
+      // Evidence uploads registration subcollection (Server admin / Cloud Functions write only)
+      match /evidenceUploads/{uploadId} {
+        allow read: if request.auth != null && request.auth.uid == get(/databases/$(database)/documents/wills/$(willId)).data.userId;
+        allow write: if false;
+      }
+    }
+
+    // Authorized reviewers registry (Server admin only, client read and write strictly barred)
+    match /authorizedReviewers/{reviewerId} {
+      allow read, write: if false;
+    }
+
+    // Statutory attestations registry (Server admin only, client read and write strictly barred)
+    match /statutoryAttestations/{attestationId} {
+      allow read, write: if false;
+    }
+
+    // Evidence tickets collection (Server admin only)
+    match /evidence/{evidenceId} {
+      allow read, write: if false;
+    }
+
+    // Orders collection (Read-only for owner, write restricted to serverless admin)
+    match /orders/{orderId} {
+      allow write: if false; 
+      allow read: if request.auth != null && request.auth.uid == resource.data.uid;
+    }
+    
+    // Audit logs collection (backend admin only)
+    match /auditLogs/{logId} {
+      allow read, write: if false;
+    }
+  }
+}

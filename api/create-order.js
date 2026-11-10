@@ -1,0 +1,445 @@
+const { db } = require('./_lib/firebase');
+const { handleCORS, enforcePost, getCashfreeCredentials, verifyAuth, generateRequestId, checkRateLimit } = require('./_lib/middleware');
+const { validateCreateOrderPayload } = require('./_lib/validation/createOrderSchema');
+const { calculateReferralDiscount } = require('./_lib/referral-helpers');
+
+const WILL_PRICE_INR = 299;
+const TERMINAL_ORDER_STATUSES = new Set(['PAID', 'FAILED', 'CANCELLED', 'PAYMENT_MISMATCH', 'EXPIRED']);
+
+module.exports = async function handler(req, res, testDeps = {}) {
+  const effectiveDb = testDeps.db !== undefined ? testDeps.db : db;
+  const effectiveFetch = testDeps.fetch || fetch;
+
+  // 1. CORS
+  if (handleCORS(req, res)) return res.status(200).end();
+  if (enforcePost(req, res)) return;
+
+  // 2. Cashfree credentials check
+  const cashfree = testDeps.cashfree || getCashfreeCredentials(res);
+  if (!cashfree) return;
+
+  // 3. Firebase Authentication
+  const auth = await (testDeps.verifyAuth ? testDeps.verifyAuth(req, res) : verifyAuth(req, res));
+  if (!auth) return;
+
+  // 3b. Rate Limiting — Max 5 order creation attempts per 60s per user
+  if (!testDeps.skipRateLimit && checkRateLimit(req, res, {
+    windowMs: 60000,
+    max: 5,
+    keyPrefix: 'create-order',
+    identifier: auth.uid,
+    message: 'Too many order creation attempts. Please wait a minute before trying again.'
+  })) return;
+
+  // 4. Schema Validation with Zod
+  const validation = validateCreateOrderPayload(req.body || {});
+  if (!validation.success) {
+    return res.status(400).json({
+      error: 'Validation Error: Invalid payload attributes.',
+      details: validation.error.flatten().fieldErrors
+    });
+  }
+
+  if (!effectiveDb || typeof effectiveDb.collection !== 'function') {
+    return res.status(503).json({ error: 'Order service temporarily unavailable. Please try again.', code: 'ERR_DB_UNAVAILABLE' });
+  }
+
+  const { name: customerName, phone: customerPhone, email: bodyEmail, plan, willId } = validation.data;
+  const targetBasePrice = WILL_PRICE_INR; // Growth-first: flat ₹299 for all users (Domestic & NRI)
+  const finalEmail = auth.email || bodyEmail || 'customer@smartwill.in';
+  const requestId = generateRequestId();
+  const cleanWillId = willId; // Required and trimmed by createOrderSchema.
+
+  // 5. Resolve server-side referral attribution before creating the order.
+  const requestOrigin = (req.headers && req.headers.origin) || '';
+  const isAndroid = requestOrigin === 'https://localhost' || requestOrigin === 'capacitor://localhost';
+
+  // 6. Create New Order & Bind to Will
+  let createdOrderId = null;
+  let cashfreeRequestStarted = false;
+  let cashfreeOrderCreated = false;
+  try {
+    const orderId = 'SW_' + require('crypto').randomUUID().replace(/-/g, '').slice(0, 16).toUpperCase();
+    createdOrderId = orderId;
+    const appBaseUrl = 'https://www.smartwillindia.in';
+    const returnUrl = isAndroid
+      ? `${appBaseUrl}/pay.html?order_id={order_id}`
+      : `${appBaseUrl}/app.html?order_id={order_id}`;
+
+    let referredBy = null;
+
+    try {
+      const userDoc = await effectiveDb.collection('users').doc(auth.uid).get();
+      if (userDoc.exists) {
+        const userData = userDoc.data() || {};
+        if (userData.referredBy && userData.referredBy !== auth.uid) {
+          referredBy = userData.referredBy;
+        }
+      }
+    } catch (err) {
+      console.error(`[Referral Attribution Failure] requestId=${requestId}, error=${err.message}`);
+      return res.status(503).json({ error: 'Unable to verify payment terms. Please retry.', code: 'ERR_ORDER_TERMS_LOOKUP_FAILED' });
+    }
+
+    // Reuse any active pending order for this exact user + Will, regardless
+    // of whether it was created at full price or with a referral discount.
+    if (!isAndroid) {
+      try {
+        const ordersCollection = effectiveDb.collection('orders');
+        // Preserve the existing composite-index shape while checking both
+        // supported payable prices before the reservation transaction.
+        const [discountedOrdersSnap, fullPriceOrdersSnap] = await Promise.all([
+          ordersCollection.where('uid', '==', auth.uid)
+            .where('status', '==', 'PENDING')
+            .where('willId', '==', cleanWillId)
+            .where('amount', '==', targetBasePrice - 50)
+            .where('currency', '==', 'INR')
+            .limit(3).get(),
+          ordersCollection.where('uid', '==', auth.uid)
+            .where('status', '==', 'PENDING')
+            .where('willId', '==', cleanWillId)
+            .where('amount', '==', targetBasePrice)
+            .where('currency', '==', 'INR')
+            .limit(3).get()
+        ]);
+        const existingOrderDocs = [
+          ...(discountedOrdersSnap.docs || []),
+          ...(fullPriceOrdersSnap.docs || [])
+        ];
+
+        for (const doc of existingOrderDocs) {
+          const order = doc.data() || {};
+          // A PENDING Cashfree order remains potentially payable until a
+          // server-side verification/reconciliation marks it terminal. Do not
+          // use elapsed time alone to authorize a second checkout.
+          if (order.cashfreeSessionId) {
+            console.log(`[Idempotency Match] Reusing active pending order. requestId=${requestId}, uid=${auth.uid}, orderId=${doc.id}`);
+            return res.status(200).json({
+              payment_session_id: order.cashfreeSessionId,
+              order_id: doc.id,
+              reused: true
+            });
+          }
+          return res.status(409).json({
+            error: 'An order for this Will is still being initialized. Please retry shortly.',
+            code: 'ERR_ORDER_INITIALIZATION_IN_PROGRESS'
+          });
+        }
+      } catch (idempotencyErr) {
+        console.error(`[Idempotency Failure] requestId=${requestId}, error=${idempotencyErr.message}`);
+        return res.status(503).json({ error: 'Order service temporarily unavailable. Please retry.', code: 'ERR_ORDER_LOOKUP_FAILED' });
+      }
+    }
+
+    const admin = require('firebase-admin');
+    const serverTimestamp = (admin.firestore && admin.firestore.FieldValue && admin.firestore.FieldValue.serverTimestamp)
+      ? admin.firestore.FieldValue.serverTimestamp()
+      : Date.now();
+    const orderRef = effectiveDb.collection('orders').doc(orderId);
+    const creditRef = effectiveDb.collection('referralCredits').doc(auth.uid);
+    // Web checkout idempotency is independent of referral-credit availability.
+    // A SHA-256 key avoids unsafe Firestore document-ID characters and keeps
+    // the reservation deterministic for this authenticated user + Will.
+    const orderReservationId = require('crypto').createHash('sha256')
+      .update(`${auth.uid}\0${cleanWillId}`)
+      .digest('hex');
+    const orderReservationRef = !isAndroid
+      ? effectiveDb.collection('orderReservations').doc(orderReservationId)
+      : null;
+
+    let creditRedeemed = 0;
+    let expectedAmount = targetBasePrice;
+
+    // Atomically reserve the one available referral-credit redemption and
+    // persist the corresponding order. Firestore retries this callback on
+    // conflicting concurrent reservations, so only one order can own the
+    // creditPendingOrderId marker.
+    try {
+      const reservationResult = await effectiveDb.runTransaction(async (t) => {
+        const creditDoc = await t.get(creditRef);
+        const creditData = creditDoc.exists ? (creditDoc.data() || {}) : {};
+
+        // First serialize web checkouts for the exact user + Will. This lock
+        // exists even when referral credit is zero or below the redemption
+        // threshold, unlike creditPendingOrderId.
+        if (orderReservationRef) {
+          const orderReservationDoc = await t.get(orderReservationRef);
+          if (orderReservationDoc.exists) {
+            const orderReservation = orderReservationDoc.data() || {};
+            const pendingOrderId = orderReservation.pendingOrderId;
+            if (typeof pendingOrderId !== 'string' || !pendingOrderId) {
+              return { kind: 'conflict', orderId: null };
+            }
+
+            const pendingOrderDoc = await t.get(effectiveDb.collection('orders').doc(pendingOrderId));
+            if (pendingOrderDoc.exists) {
+              const pendingOrder = pendingOrderDoc.data() || {};
+              if (pendingOrder.uid !== auth.uid || pendingOrder.willId !== cleanWillId) {
+                return { kind: 'conflict', orderId: pendingOrderId };
+              }
+              if (pendingOrder.status === 'PENDING') {
+                if (Number(pendingOrder.creditRedeemed) > 0 && creditData.creditPendingOrderId !== pendingOrderId) {
+                  return { kind: 'conflict', orderId: pendingOrderId };
+                }
+                if (pendingOrder.cashfreeSessionId) {
+                  return {
+                    kind: 'reused',
+                    orderId: pendingOrderId,
+                    paymentSessionId: pendingOrder.cashfreeSessionId
+                  };
+                }
+                return { kind: 'initializing', orderId: pendingOrderId };
+              }
+              if (!TERMINAL_ORDER_STATUSES.has(pendingOrder.status)) {
+                // Unknown/nonterminal states fail closed: never create a
+                // second payable checkout while the old order is unresolved.
+                return { kind: 'conflict', orderId: pendingOrderId };
+              }
+            }
+            // Missing order or a known terminal order: this reservation is
+            // no longer payable and may be replaced by the new transaction.
+          }
+        }
+
+        const currentReservationId = creditData.creditPendingOrderId || null;
+
+        let reservedOrderDoc = null;
+        if (currentReservationId) {
+          reservedOrderDoc = await t.get(effectiveDb.collection('orders').doc(currentReservationId));
+        }
+
+        let reservationActive = false;
+        let clearStaleReservation = false;
+        if (currentReservationId && reservedOrderDoc && reservedOrderDoc.exists) {
+          const reservedOrder = reservedOrderDoc.data() || {};
+          if (reservedOrder.status === 'PENDING') {
+            reservationActive = true;
+            if (reservedOrder.willId === cleanWillId && reservedOrder.uid === auth.uid) {
+              if (orderReservationRef) {
+                t.set(orderReservationRef, {
+                  uid: auth.uid,
+                  willId: cleanWillId,
+                  pendingOrderId: currentReservationId,
+                  updatedAt: serverTimestamp
+                }, { merge: true });
+              }
+              if (reservedOrder.cashfreeSessionId) {
+                return {
+                  kind: 'reused',
+                  orderId: currentReservationId,
+                  paymentSessionId: reservedOrder.cashfreeSessionId
+                };
+              }
+              return { kind: 'initializing', orderId: currentReservationId };
+            }
+          } else if (TERMINAL_ORDER_STATUSES.has(reservedOrder.status)) {
+            clearStaleReservation = true;
+          } else {
+            // Unknown states are treated as active to avoid releasing credit
+            // while an order may still be payable.
+            reservationActive = true;
+          }
+        } else if (currentReservationId) {
+          // A pointer to a missing order cannot represent a payable order.
+          clearStaleReservation = true;
+        }
+
+        // These values MUST be initialized inside every transaction attempt.
+        // Firestore may rerun this callback after contention.
+        let attemptCreditRedeemed = 0;
+        let attemptExpectedAmount = targetBasePrice;
+
+        if (!reservationActive || clearStaleReservation) {
+          ({
+            creditRedeemed: attemptCreditRedeemed,
+            expectedAmount: attemptExpectedAmount
+          } = calculateReferralDiscount(
+            Number(creditData.balance) || 0,
+            targetBasePrice
+          ));
+        }
+
+        t.set(orderRef, {
+          orderId,
+          uid: auth.uid,
+          willId: cleanWillId,
+          email: finalEmail,
+          amount: attemptExpectedAmount,
+          expectedAmount: attemptExpectedAmount,
+          plan: plan || 'standard',
+          creditRedeemed: attemptCreditRedeemed,
+          referredBy,
+          currency: 'INR',
+          status: 'PENDING',
+          createdAt: serverTimestamp,
+          cashfreeSessionId: null
+        });
+
+        if (attemptCreditRedeemed > 0 || clearStaleReservation) {
+          t.set(creditRef, {
+            creditPendingOrderId:
+              attemptCreditRedeemed > 0 ? orderId : null
+          }, { merge: true });
+        }
+
+        if (orderReservationRef) {
+          t.set(orderReservationRef, {
+            uid: auth.uid,
+            willId: cleanWillId,
+            pendingOrderId: orderId,
+            updatedAt: serverTimestamp
+          }, { merge: true });
+        }
+
+        return {
+          kind: 'created',
+          orderId,
+          creditRedeemed: attemptCreditRedeemed,
+          expectedAmount: attemptExpectedAmount
+        };
+      });
+
+      if (reservationResult.kind === 'reused') {
+        createdOrderId = null;
+        return res.status(200).json({
+          payment_session_id: reservationResult.paymentSessionId,
+          order_id: reservationResult.orderId,
+          reused: true
+        });
+      }
+      if (reservationResult.kind === 'initializing') {
+        createdOrderId = null;
+        return res.status(409).json({
+          error: 'An order for this Will is still being initialized. Please retry shortly.',
+          code: 'ERR_ORDER_INITIALIZATION_IN_PROGRESS'
+        });
+      }
+      if (reservationResult.kind === 'conflict') {
+        createdOrderId = null;
+        console.error(`[Order Reservation Conflict] requestId=${requestId}, uid=${auth.uid}, willId=${cleanWillId}, orderId=${reservationResult.orderId || 'unknown'}`);
+        return res.status(409).json({
+          error: 'An existing checkout for this Will could not be safely verified. Please contact support before creating another payment.',
+          code: 'ERR_ORDER_RESERVATION_CONFLICT'
+        });
+      }
+      creditRedeemed = reservationResult.creditRedeemed;
+      expectedAmount = reservationResult.expectedAmount;
+    } catch (persistErr) {
+      console.error(`[Order Persistence Failure] requestId=${requestId}, uid=${auth.uid}, error=${persistErr.message}`);
+      return res.status(503).json({ error: 'Order could not be initialized in database. Please retry.', code: 'ERR_ORDER_PERSISTENCE_FAILED' });
+    }
+
+    // Call Cashfree API with confirmed persisted order
+    const payload = {
+      order_id: orderId,
+      order_amount: expectedAmount,
+      order_currency: 'INR',
+      customer_details: {
+        customer_id: auth.uid,
+        customer_name: customerName,
+        customer_email: finalEmail,
+        customer_phone: customerPhone
+      },
+      order_meta: {
+        return_url: returnUrl
+      }
+    };
+
+    cashfreeRequestStarted = true;
+    const cfResponse = await effectiveFetch('https://api.cashfree.com/pg/orders', {
+      method: 'POST',
+      headers: {
+        'x-client-id': cashfree.appId,
+        'x-client-secret': cashfree.secretKey,
+        'x-api-version': '2023-08-01',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(payload)
+    });
+
+    if (!cfResponse.ok) {
+      const cfResult = await cfResponse.json().catch(() => ({}));
+      const failureReason = cfResult.message || 'Payment gateway initialization failed';
+      console.error(`[Cashfree Error] requestId=${requestId}, uid=${auth.uid}, status=${cfResponse.status}, message=${failureReason}`);
+
+      // A 4xx response is a definitive rejection. A 5xx response may be
+      // ambiguous (Cashfree could have created the order before failing), so
+      // retain the PENDING order and credit reservation for reconciliation.
+      if (Number(cfResponse.status) < 500) {
+        await releaseFailedOrderReservation(effectiveDb, admin, orderId, auth.uid, failureReason);
+      } else {
+        console.error(`[Cashfree Outcome Unknown] Retaining order and referral reservation for reconciliation. orderId=${orderId}`);
+      }
+      createdOrderId = null;
+      return res.status(cfResponse.status || 400).json({ error: 'Payment gateway initialization failed. Please try again or contact support.' });
+    }
+
+    // Once Cashfree has accepted the request, any response parsing or
+    // Firestore session-update failure must not release the credit: the
+    // external order may already be payable.
+    cashfreeOrderCreated = true;
+    const cfResult = await cfResponse.json();
+
+    console.log(`[Order Created] requestId=${requestId}, uid=${auth.uid}, orderId=${orderId}, willId=${cleanWillId}, expectedAmount=${expectedAmount}, creditRedeemed=${creditRedeemed}, referredBy=${referredBy}`);
+
+    // Update pending order with confirmed Cashfree session ID
+    await effectiveDb.collection('orders').doc(orderId).update({
+      cashfreeSessionId: cfResult.payment_session_id
+    });
+
+    return res.status(200).json({
+      payment_session_id: cfResult.payment_session_id,
+      order_id: cfResult.order_id
+    });
+  } catch (error) {
+    if (createdOrderId && !cashfreeRequestStarted) {
+      try {
+        const admin = require('firebase-admin');
+        await releaseFailedOrderReservation(effectiveDb, admin, createdOrderId, auth.uid, error.message || 'Payment gateway initialization failed');
+      } catch (cleanupError) {
+        console.error(`[Order Reservation Cleanup Failure] requestId=${requestId}, orderId=${createdOrderId}, error=${cleanupError.message}`);
+      }
+    }
+    if (createdOrderId && cashfreeRequestStarted && !cashfreeOrderCreated) {
+      console.error(`[Cashfree Outcome Unknown] Retaining pending order and referral reservation. requestId=${requestId}, orderId=${createdOrderId}`);
+    }
+    console.error(`[Serverless Exception] requestId=${requestId}, uid=${auth.uid}, error=${error.message}`);
+    return res.status(500).json({ error: 'Internal server error processing payment request.' });
+  }
+};
+
+async function releaseFailedOrderReservation(db, admin, orderId, payerUid, reason) {
+  const orderRef = db.collection('orders').doc(orderId);
+  const creditRef = db.collection('referralCredits').doc(payerUid);
+  await db.runTransaction(async (t) => {
+    const orderDoc = await t.get(orderRef);
+    if (!orderDoc.exists) return;
+    const order = orderDoc.data() || {};
+    let creditDoc = null;
+    if (Number(order.creditRedeemed) > 0) {
+      creditDoc = await t.get(creditRef);
+    }
+    let orderReservationDoc = null;
+    if (order.willId) {
+      const reservationId = require('crypto').createHash('sha256')
+        .update(`${payerUid}\0${order.willId}`)
+        .digest('hex');
+      orderReservationDoc = await t.get(db.collection('orderReservations').doc(reservationId));
+    }
+    if (order.status !== 'PENDING') return;
+    t.update(orderRef, {
+      status: 'FAILED',
+      failureReason: reason || 'Payment gateway initialization failed',
+      failedAt: admin.firestore.FieldValue.serverTimestamp()
+    });
+    if (creditDoc && creditDoc.exists && (creditDoc.data() || {}).creditPendingOrderId === orderId) {
+      t.update(creditRef, { creditPendingOrderId: null });
+    }
+    if (orderReservationDoc && orderReservationDoc.exists &&
+        (orderReservationDoc.data() || {}).pendingOrderId === orderId) {
+      t.delete(db.collection('orderReservations').doc(
+        require('crypto').createHash('sha256').update(`${payerUid}\0${order.willId}`).digest('hex')
+      ));
+    }
+  });
+}

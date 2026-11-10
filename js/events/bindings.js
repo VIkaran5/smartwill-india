@@ -1,0 +1,1062 @@
+/* UI Event Listeners & Input Bindings Module */
+import { getState, updateState, resetState, recordConsent, isConsentGiven } from '../state/store.js';
+import { renderAssets } from '../render/assets.js';
+import { renderBeneficiaries } from '../render/beneficiaries.js';
+import { renderAllocations } from '../render/allocations.js';
+import { renderSummary } from '../render/summary.js';
+import { updateStepper, goToStep } from '../wizard/stepper.js';
+import { validateCurrentStep } from '../wizard/validation.js';
+import { WizardController } from '../wizard/controller.js';
+import { cleanAddressField } from '../utils/formatters.js';
+import { isValidEmailFormat, getEmailTypoWarning, validateGovtId, isValidIndianPincode } from '../utils/validators.js';
+import { escapeHTML } from '../utils/sanitizer.js';
+import { initPaymentService } from '../services/payment.js';
+import { initI18n } from '../i18n/index.js';
+import { renderLanguageSelector } from '../ui/langSelector.js';
+import { initAuthService } from '../services/auth.js';
+import { showToast } from '../ui/toast.js';
+import { initDraftPreview, updateDraftContainer } from '../render/draftPreview.js';
+import { initCountryPicker, setSelectedCountry, getSelectedCountry } from '../ui/countryPicker.js';
+import { cleanLocalPhone, validatePhone } from '../utils/countries.js';
+import { validateGoaPersonalMetadata } from '../stage4/goaPersonalMetadata.js';
+import { validateInheritanceDeclarations } from '../stage4/goaInheritanceDeclarations.js';
+import { evaluateWillLegalCompliance, markEvaluationStale } from '../services/legalCompliance.js';
+
+export function bindEvents() {
+  initI18n();
+  renderLanguageSelector();
+  initAuthService();
+  initPaymentService();
+  initDraftPreview();
+  initCountryPicker();
+
+  // Re-render dynamic modules immediately whenever the user switches language
+  window.addEventListener('languageChanged', (e) => {
+    const newLang = e.detail?.lang || 'en';
+    updateState({ lang: newLang });
+    renderAssets();
+    renderBeneficiaries();
+    if (document.getElementById('allocationContainer')) {
+      renderAllocations();
+    }
+    if (document.getElementById('willSummaryPreview') || document.getElementById('reviewSection') || document.getElementById('summaryAssetsList')) {
+      renderSummary();
+    }
+    const draftModal = document.getElementById('draftPreviewModal');
+    if (draftModal && !draftModal.classList.contains('hidden')) {
+      updateDraftContainer();
+    }
+  });
+
+  const nextBtn = document.getElementById('nextBtn');
+  const prevBtn = document.getElementById('prevBtn');
+  const addAssetBtn = document.getElementById('addAssetBtn');
+  const addBeneficiaryBtn = document.getElementById('addBeneficiaryBtn');
+  const resetDataBtn = document.getElementById('resetDataBtn');
+
+  // Step 1 Input listeners
+  const personalInputs = ['fullName', 'fatherName', 'dob', 'gender', 'religion', 'govtIdType', 'govtIdDigits', 'phone', 'email', 'addressLine1', 'addressCity', 'addressState', 'addressPincode'];
+  personalInputs.forEach(id => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener('input', () => {
+        markEvaluationStale();
+        saveCurrentStepInputs();
+      });
+      el.addEventListener('change', () => {
+        markEvaluationStale();
+        saveCurrentStepInputs();
+      });
+    }
+  });
+
+  const religionEl = document.getElementById('religion');
+  const updateReligionNotice = () => {
+    const note = document.getElementById('muslimLawNote');
+    if (note && religionEl) {
+      if (religionEl.value === 'Muslim') {
+        note.classList.remove('hidden');
+      } else {
+        note.classList.add('hidden');
+      }
+    }
+  };
+  if (religionEl) {
+    religionEl.addEventListener('change', updateReligionNotice);
+    updateReligionNotice();
+  }
+
+  const countryCodeEl = document.getElementById('countryCode');
+  if (countryCodeEl) {
+    countryCodeEl.addEventListener('change', () => {
+      saveCurrentStepInputs();
+    });
+  }
+
+  // Blur address cleaning
+  ['addressLine1', 'addressCity', 'addressState'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener('blur', () => {
+        if (el.value) {
+          el.value = cleanAddressField(el.value);
+          saveCurrentStepInputs();
+        }
+      });
+    }
+  });
+
+  const execInputIds = [
+    'executorName', 'executorRelation', 'executorFatherName', 'executorAddress', 'executorAge',
+    'alternateExecutorName', 'alternateExecutorRelation', 'altExecutorFatherName', 'altExecutorAddress', 'altExecutorAge'
+  ];
+  execInputIds.forEach(id => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener('input', () => {
+        saveCurrentStepInputs();
+        renderSummary();
+      });
+      el.addEventListener('change', () => {
+        saveCurrentStepInputs();
+        renderSummary();
+      });
+    }
+  });
+
+  const confirmCheckbox = document.getElementById('confirmCheckbox');
+  if (confirmCheckbox) {
+    confirmCheckbox.addEventListener('change', () => {
+      saveCurrentStepInputs();
+    });
+  }
+
+  setupPincodeAutoLookup();
+  setupGovtIdValidation();
+  setupMobileAndEmailValidation();
+  setupDobPicker();
+
+  if (addAssetBtn) {
+    addAssetBtn.addEventListener('click', () => {
+      const state = getState();
+      const newId = (state.assets.length ? Math.max(...state.assets.map(a => a.id)) : 0) + 1;
+      const assets = [...state.assets, { id: newId, type: 'Bank Account / FD', desc: '', value: '' }];
+      updateState({ assets });
+      renderAssets();
+    });
+  }
+
+  if (addBeneficiaryBtn) {
+    addBeneficiaryBtn.addEventListener('click', () => {
+      const state = getState();
+      const newId = (state.beneficiaries.length ? Math.max(...state.beneficiaries.map(b => b.id)) : 0) + 1;
+      const beneficiaries = [...state.beneficiaries, { id: newId, name: '', relation: 'Spouse', phone: '', idType: '', idDigits: '' }];
+      updateState({ beneficiaries });
+      renderBeneficiaries();
+    });
+  }
+
+  if (resetDataBtn) {
+    resetDataBtn.addEventListener('click', () => {
+      if (confirm('Are you sure you want to clear all entered details and start fresh?')) {
+        const state = resetState();
+        if (typeof resetPaymentState === 'function') resetPaymentState();
+        if (typeof sessionStorage !== 'undefined') {
+          sessionStorage.removeItem('sw_auth_redirect_snapshot');
+          sessionStorage.removeItem('sw_session_paid_order');
+        }
+        if (typeof localStorage !== 'undefined') {
+          localStorage.removeItem('sw_auth_redirect_snapshot');
+          localStorage.removeItem('sw_last_paid_order_id');
+          localStorage.removeItem('sw_is_paid');
+        }
+        populatePersonalFields(state);
+        renderAssets();
+        renderBeneficiaries();
+        updateStepper();
+      }
+    });
+  }
+
+  // DPDP Act 2023: Consent Checkbox Binding
+  const dpdpBox = document.getElementById('dpdpConsentCheckbox');
+  if (dpdpBox) {
+    dpdpBox.checked = isConsentGiven();
+    dpdpBox.addEventListener('change', () => {
+      if (dpdpBox.checked) {
+        recordConsent();
+        saveCurrentStepInputs();
+      } else {
+        localStorage.removeItem('sw_dpdp_consent');
+        localStorage.removeItem('smartwill_draft');
+      }
+    });
+  }
+
+  // DPDP Act 2023: Data Rights (Section 11 & 12)
+  const btnDownloadData = document.getElementById('btnDownloadMyData');
+  if (btnDownloadData) {
+    btnDownloadData.addEventListener('click', () => {
+      const data = getState();
+      const exportPayload = {
+        meta: {
+          exporter: 'SmartWill India',
+          compliance: 'DPDP Act 2023 (Section 11 - Right to Access)',
+          exportedAt: new Date().toISOString()
+        },
+        userData: data
+      };
+      const blob = new Blob([JSON.stringify(exportPayload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `smartwill-my-data-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('success', 'Data Exported! 📥', 'Your complete data has been downloaded as a JSON file.');
+    });
+  }
+
+  const btnDeleteAccount = document.getElementById('btnDeleteMyAccount');
+  if (btnDeleteAccount) {
+    btnDeleteAccount.addEventListener('click', async () => {
+      const firstConfirm = confirm('Are you sure you want to permanently delete your account and all stored Will data? This action cannot be undone.');
+      if (!firstConfirm) return;
+      const secondConfirm = confirm('FINAL CONFIRMATION: Your encrypted local draft and any cloud data will be permanently wiped.');
+      if (!secondConfirm) return;
+
+      try {
+        localStorage.removeItem('smartwill_draft');
+        localStorage.removeItem('sw_dpdp_consent');
+        localStorage.removeItem('sw_pending_order_id');
+        resetState();
+
+        if (window.firebase && window.firebase.auth) {
+          const user = window.firebase.auth().currentUser;
+          if (user) {
+            if (window.firebaseDb) {
+              try {
+                await window.firebaseDb.collection('users').doc(user.uid).delete();
+              } catch (_) {}
+            }
+            try {
+              await user.delete();
+            } catch (_) {}
+          }
+        }
+
+        showToast('success', 'Account & Data Deleted', 'All your stored information has been permanently removed.');
+        setTimeout(() => { window.location.href = '/'; }, 1200);
+      } catch (err) {
+        console.error('Account deletion error', err);
+        showToast('error', 'Deletion Notice', 'Local data cleared. For cloud profile deletion, email support@smartwillindia.in');
+      }
+    });
+  }
+
+  if (nextBtn) {
+    nextBtn.addEventListener('click', async () => {
+      const current = getState().currentStep;
+      if (current === 1) {
+        const box = document.getElementById('dpdpConsentCheckbox');
+        if (box && !box.checked) {
+          showToast('error', 'Consent Required 🛡️', 'Please tick the DPDP Act 2023 Consent checkbox at the top to proceed.');
+          box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          return;
+        }
+
+        const isNri = (typeof window !== 'undefined' && (sessionStorage.getItem('sw_nri_plan') === 'true' || document.getElementById('nriPlanCheckbox')?.checked));
+        const pinInput = document.getElementById('addressPincode');
+        if (pinInput) {
+          if (isNri) {
+            const pinVal = pinInput.value.trim();
+            if (!pinVal) {
+              showToast('warning', t('toast.mandatoryFields'));
+              pinInput.focus();
+              pinInput.classList.add('input-error-highlight');
+              setTimeout(() => pinInput.classList.remove('input-error-highlight'), 3000);
+              return;
+            }
+            if (!/^(?=.*\d)[a-zA-Z0-9\s-]{3,10}$/.test(pinVal)) {
+              showToast('warning', 'Please enter a valid postal / ZIP code with digits (e.g. 90210, M5V 2T6, SW1A 1AA).');
+              pinInput.focus();
+              pinInput.classList.add('input-error-highlight');
+              setTimeout(() => pinInput.classList.remove('input-error-highlight'), 3000);
+              return;
+            }
+          } else {
+            const pinVal = pinInput.value.trim().replace(/\D/g, '');
+            if (!pinVal) {
+              showToast('warning', t('toast.mandatoryFields'));
+              pinInput.focus();
+              pinInput.classList.add('input-error-highlight');
+              setTimeout(() => pinInput.classList.remove('input-error-highlight'), 3000);
+              return;
+            }
+            if (pinVal.startsWith('0')) {
+              showToast('warning', t('toast.pincodeZero'));
+              pinInput.focus();
+              pinInput.classList.add('input-error-highlight');
+              setTimeout(() => pinInput.classList.remove('input-error-highlight'), 3000);
+              return;
+            }
+            if (pinVal.length !== 6) {
+              showToast('warning', t('toast.pincodeIncomplete'));
+              pinInput.focus();
+              pinInput.classList.add('input-error-highlight');
+              setTimeout(() => pinInput.classList.remove('input-error-highlight'), 3000);
+              return;
+            }
+            if (pinInput.dataset.status === 'invalid') {
+              showToast('error', 'Invalid PIN Code', t('toast.pincodeNotFound'));
+              pinInput.focus();
+              pinInput.classList.add('input-error-highlight');
+              setTimeout(() => pinInput.classList.remove('input-error-highlight'), 3000);
+              return;
+            }
+            if (!pinInput.dataset.status || pinInput.dataset.status === 'incomplete') {
+              const verifiedOk = await verifyPincode(false);
+              if (!verifiedOk && pinInput.dataset.status === 'invalid') {
+                showToast('error', 'Invalid PIN Code', t('toast.pincodeNotFound'));
+                pinInput.focus();
+                pinInput.classList.add('input-error-highlight');
+                setTimeout(() => pinInput.classList.remove('input-error-highlight'), 3000);
+                return;
+              }
+            }
+          }
+        }
+
+        const phoneInput = document.getElementById('phone');
+        if (phoneInput) {
+          const country = getSelectedCountry();
+          const rawPhone = phoneInput.value.trim();
+          const cleanDigits = cleanLocalPhone(rawPhone, country);
+          const validation = validatePhone(cleanDigits, country);
+          if (!validation.isValid) {
+            showToast('warning', validation.message || 'Please enter a valid mobile number.');
+            phoneInput.focus();
+            phoneInput.classList.add('input-error-highlight');
+            setTimeout(() => phoneInput.classList.remove('input-error-highlight'), 3000);
+            return;
+          }
+        }
+      }
+      saveCurrentStepInputs();
+
+      if (current === 1) {
+        const personalVal = validateGoaPersonalMetadata(getState());
+        if (!personalVal.isValid) {
+          showToast('warning', personalVal.errors[0].message);
+          const el = document.getElementById(personalVal.errors[0].elementId);
+          if (el) {
+            el.focus();
+            el.classList.add('input-error-highlight');
+            setTimeout(() => el.classList.remove('input-error-highlight'), 3000);
+          }
+          return;
+        }
+
+        // Production Wizard-to-Backend Integration:
+        // Initiate legal compliance evaluation upon completing Step 1 personal particulars
+        // so that Step 3 declarations consume authoritative server context without blocking UI navigation.
+        evaluateWillLegalCompliance({ willData: getState() }).catch(() => {});
+      }
+
+      if (current === 3) {
+        const lifecycle = getState().legalEvaluationLifecycle;
+        if (lifecycle && lifecycle.status === 'pending') {
+          showToast('info', 'Verification in progress ⏳', 'Please wait a moment while legal compliance is being verified...');
+          const el = document.getElementById('stage4GoaInheritanceDeclarations');
+          if (el) {
+            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+          return;
+        }
+
+        const declVal = validateInheritanceDeclarations(getState());
+        if (!declVal.isValid) {
+          showToast('warning', declVal.errors[0].message);
+          const el = document.getElementById(declVal.errors[0].elementId);
+          if (el) {
+            el.focus();
+            el.classList.add('input-error-highlight');
+            setTimeout(() => el.classList.remove('input-error-highlight'), 3000);
+          }
+          return;
+        }
+      }
+
+      WizardController.next();
+      updateEmailTargetDisplay();
+    });
+  }
+
+  if (prevBtn) {
+    prevBtn.addEventListener('click', () => {
+      saveCurrentStepInputs();
+      WizardController.prev();
+    });
+  }
+
+  // Stepper Header Direct Click Navigation
+  document.querySelectorAll('.step-item').forEach(el => {
+    el.addEventListener('click', () => {
+      const stepNum = Number(el.dataset.step);
+      const current = getState().currentStep;
+      if (stepNum > current && stepNum >= 4) {
+        const lifecycle = getState().legalEvaluationLifecycle;
+        if (lifecycle && lifecycle.status === 'pending') {
+          showToast('info', 'Verification in progress ⏳', 'Please wait for legal compliance evaluation to complete.');
+          return;
+        }
+        const declVal = validateInheritanceDeclarations(getState());
+        if (!declVal.isValid) {
+          showToast('warning', declVal.errors[0].message);
+          return;
+        }
+      }
+      saveCurrentStepInputs();
+      WizardController.goToStep(stepNum);
+    });
+  });
+}
+
+export function saveCurrentStepInputs() {
+  const state = getState();
+  if (state.currentStep === 1) {
+    const countryCode = document.getElementById('countryCode')?.value || '+91';
+    const localPhone = document.getElementById('phone')?.value?.trim() || '';
+    const fullPhone = localPhone ? `${countryCode} ${localPhone}` : '';
+
+    updateState({
+      personal: {
+        fullName: document.getElementById('fullName')?.value?.trim() || '',
+        fatherName: document.getElementById('fatherName')?.value?.trim() || '',
+        dob: document.getElementById('dob')?.value || '',
+        gender: document.getElementById('gender')?.value || 'Male',
+        religion: document.getElementById('religion')?.value || 'Hindu',
+        govtIdType: document.getElementById('govtIdType')?.value || 'PAN Card',
+        govtIdDigits: document.getElementById('govtIdDigits')?.value?.trim() || '',
+        countryCode: countryCode,
+        localPhone: localPhone,
+        phone: fullPhone,
+        email: document.getElementById('email')?.value?.trim() || '',
+        addressLine1: document.getElementById('addressLine1')?.value?.trim() || '',
+        addressCity: document.getElementById('addressCity')?.value?.trim() || '',
+        addressState: document.getElementById('addressState')?.value?.trim() || '',
+        addressPincode: document.getElementById('addressPincode')?.value?.trim() || '',
+        pincode: document.getElementById('addressPincode')?.value?.trim() || '',
+        pob: document.getElementById('stage4PlaceOfBirth')?.value?.trim() || state.personal?.pob || '',
+        motherName: document.getElementById('stage4MotherName')?.value?.trim() || state.personal?.motherName || '',
+        occupation: document.getElementById('stage4Occupation')?.value?.trim() || state.personal?.occupation || '',
+        maritalStatus: document.getElementById('stage4MaritalStatus')?.value || state.personal?.maritalStatus || '',
+        age: state.personal?.age ?? '',
+        pincodeStatus: document.getElementById('addressPincode')?.dataset?.status || ''
+      }
+    });
+  }
+
+  const confirmEl = document.getElementById('confirmCheckbox');
+  if (state.currentStep === 5 || confirmEl) {
+    const updateObj = {
+      executor: {
+        name: document.getElementById('executorName')?.value?.trim() || '',
+        relation: document.getElementById('executorRelation')?.value?.trim() || '',
+        fatherName: document.getElementById('executorFatherName')?.value?.trim() || '',
+        address: document.getElementById('executorAddress')?.value?.trim() || '',
+        age: document.getElementById('executorAge')?.value?.trim() || '',
+        alternateName: document.getElementById('alternateExecutorName')?.value?.trim() || '',
+        alternateRelation: document.getElementById('alternateExecutorRelation')?.value?.trim() || '',
+        altFatherName: document.getElementById('altExecutorFatherName')?.value?.trim() || '',
+        altAddress: document.getElementById('altExecutorAddress')?.value?.trim() || '',
+        altAge: document.getElementById('altExecutorAge')?.value?.trim() || ''
+      }
+    };
+    if (confirmEl) {
+      updateObj.declarationAccepted = Boolean(confirmEl.checked);
+    }
+    updateState(updateObj);
+  }
+}
+
+export function populatePersonalFields(state) {
+  const p = state.personal || {};
+
+  // Restore Country Code and Mobile Number
+  if (p.countryCode) {
+    setSelectedCountry(p.countryCode, false);
+  } else if (p.phone && p.phone.startsWith('+')) {
+    const parts = p.phone.split(' ');
+    if (parts.length > 0) {
+      setSelectedCountry(parts[0], false);
+    }
+  }
+
+  const personalFields = [
+    'fullName', 'fatherName', 'dob', 'gender', 'religion', 'govtIdType', 'govtIdDigits',
+    'email', 'addressLine1', 'addressCity', 'addressState', 'addressPincode'
+  ];
+  personalFields.forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = p[id] || '';
+  });
+
+  const phoneEl = document.getElementById('phone');
+  if (phoneEl) {
+    phoneEl.value = p.localPhone || (p.phone ? p.phone.replace(/^\+\d+\s*/, '') : '');
+  }
+
+  // Sync Date of Birth dropdowns & Govt ID inputmode from populated state
+  const dobEl = document.getElementById('dob');
+  if (dobEl) {
+    if (p.dob) dobEl.value = p.dob;
+    setupDobPicker();
+    if (dobEl.value) {
+      dobEl.dispatchEvent(new Event('change'));
+    }
+  }
+  const typeSelect = document.getElementById('govtIdType');
+  if (typeSelect) {
+    typeSelect.dispatchEvent(new Event('change'));
+  }
+
+  // Restore Pincode Verification State if already present
+  const pinInput = document.getElementById('addressPincode');
+  const btnVerify = document.getElementById('btnVerifyPincode');
+  const badge = document.getElementById('pincodeStatusBadge');
+  if (pinInput && p.addressPincode && /^[1-9]\d{5}$/.test(p.addressPincode)) {
+    pinInput.dataset.status = p.pincodeStatus || 'verified';
+    if (pinInput.dataset.status === 'verified') {
+      if (btnVerify) {
+        btnVerify.classList.add('is-verified');
+        btnVerify.textContent = t('form.verifiedBtn') || '✓ Verified';
+      }
+      if (badge && p.addressCity && p.addressState) {
+        badge.classList.remove('hidden');
+        badge.style.color = '#10b981';
+        badge.innerHTML = `✓ PIN ${escapeHTML(p.addressPincode)} Verified: <strong>${escapeHTML(p.addressCity)}, ${escapeHTML(p.addressState)}</strong>`;
+      }
+    }
+  }
+
+  const e = state.executor || {};
+  const executorFields = {
+    executorName: 'name',
+    executorRelation: 'relation',
+    executorFatherName: 'fatherName',
+    executorAddress: 'address',
+    executorAge: 'age',
+    alternateExecutorName: 'alternateName',
+    alternateExecutorRelation: 'alternateRelation',
+    altExecutorFatherName: 'altFatherName',
+    altExecutorAddress: 'altAddress',
+    altExecutorAge: 'altAge'
+  };
+  Object.entries(executorFields).forEach(([elId, key]) => {
+    const el = document.getElementById(elId);
+    if (el) el.value = e[key] || '';
+  });
+
+  const religionEl = document.getElementById('religion');
+  const note = document.getElementById('muslimLawNote');
+  if (note && religionEl) {
+    if (religionEl.value === 'Muslim') {
+      note.classList.remove('hidden');
+    } else {
+      note.classList.add('hidden');
+    }
+  }
+
+  const confirmCheckbox = document.getElementById('confirmCheckbox');
+  if (confirmCheckbox && state.declarationAccepted !== undefined) {
+    confirmCheckbox.checked = Boolean(state.declarationAccepted);
+  }
+}
+
+function updateEmailTargetDisplay() {
+  const state = getState();
+  const targetEmailEl = document.getElementById('targetEmail');
+  if (targetEmailEl) {
+    targetEmailEl.textContent = (state.personal && state.personal.email) ? state.personal.email : 'your email address';
+  }
+}
+
+export async function verifyPincode(isExplicit = false) {
+  const isNri = (typeof window !== 'undefined' && (sessionStorage.getItem('sw_nri_plan') === 'true' || document.getElementById('nriPlanCheckbox')?.checked));
+  if (isNri) return true;
+  const pinInput = document.getElementById('addressPincode');
+  const cityInput = document.getElementById('addressCity');
+  const stateInput = document.getElementById('addressState');
+  const badge = document.getElementById('pincodeStatusBadge');
+  const btnVerify = document.getElementById('btnVerifyPincode');
+
+  if (!pinInput) return false;
+
+  const rawPin = pinInput.value.trim();
+  const pin = rawPin.replace(/\D/g, '').slice(0, 6);
+  if (pinInput.value !== pin) pinInput.value = pin;
+
+  if (!pin) {
+    if (badge) badge.classList.add('hidden');
+    if (btnVerify) {
+      btnVerify.classList.remove('is-verified');
+      btnVerify.disabled = false;
+      btnVerify.textContent = t('form.verifyBtn') || 'Verify';
+    }
+    pinInput.dataset.status = '';
+    return false;
+  }
+
+  if (pin.startsWith('0')) {
+    if (badge) {
+      badge.classList.remove('hidden');
+      badge.style.color = '#f43f5e';
+      badge.textContent = t('toast.pincodeZero') || '⚠️ Indian PIN codes cannot start with 0.';
+    }
+    if (btnVerify) {
+      btnVerify.classList.remove('is-verified');
+      btnVerify.disabled = false;
+      btnVerify.textContent = t('form.verifyBtn') || 'Verify';
+    }
+    pinInput.dataset.status = 'invalid';
+    return false;
+  }
+
+  if (pin.length < 6) {
+    if (badge) {
+      badge.classList.remove('hidden');
+      badge.style.color = '#f59e0b';
+      badge.textContent = t('toast.pincodeIncomplete') || '⚠️ PIN code must be 6 digits (e.g. 500038).';
+    }
+    if (btnVerify) {
+      btnVerify.classList.remove('is-verified');
+      btnVerify.disabled = false;
+      btnVerify.textContent = t('form.verifyBtn') || 'Verify';
+    }
+    pinInput.dataset.status = 'incomplete';
+    return false;
+  }
+
+  // Show loading state
+  if (badge) {
+    badge.classList.remove('hidden');
+    badge.style.color = '#f59e0b';
+    badge.textContent = `⏳ ${t('toast.pincodeDetecting') || 'Verifying PIN'} ${pin}...`;
+  }
+  if (btnVerify) {
+    btnVerify.disabled = true;
+    btnVerify.textContent = '⏳...';
+  }
+  pinInput.dataset.status = 'checking';
+
+  let detectedDistrict = '';
+  let detectedState = '';
+  let primaryApiInvalid = false;
+
+  // ── Primary API: api.postalpincode.in ──
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 6000);
+    const res = await fetch(`https://api.postalpincode.in/pincode/${pin}`, { signal: controller.signal });
+    clearTimeout(timeoutId);
+    const data = await res.json();
+
+    if (data && data[0]) {
+      if (data[0].Status === 'Success' && data[0].PostOffice && data[0].PostOffice.length > 0) {
+        const po = data[0].PostOffice[0];
+        detectedDistrict = po.District || po.Region || po.Division || '';
+        detectedState = po.State || '';
+      } else if (data[0].Status === 'Error' || data[0].Status === 'No records') {
+        primaryApiInvalid = true;
+      }
+    }
+  } catch (err) {
+    console.warn('[Pincode] Primary API timeout/error, trying fallback...', err?.message);
+  }
+
+  // ── Fallback API: zippopotam.us ──
+  if (!detectedState) {
+    try {
+      const res2 = await fetch(`https://api.zippopotam.us/IN/${pin}`);
+      if (res2.ok) {
+        const data2 = await res2.json();
+        if (data2 && data2.places && data2.places.length > 0) {
+          detectedDistrict = data2.places[0]['place name'] || '';
+          detectedState = data2.places[0]['state'] || '';
+          primaryApiInvalid = false;
+        }
+      } else if (res2.status === 404) {
+        primaryApiInvalid = true;
+      }
+    } catch (err2) {
+      console.warn('[Pincode] Fallback API error:', err2?.message);
+    }
+  }
+
+  if (btnVerify) btnVerify.disabled = false;
+
+  // ── Display Result ──
+  if (detectedState) {
+    if (stateInput) stateInput.value = detectedState;
+    if (cityInput && detectedDistrict) cityInput.value = detectedDistrict;
+    pinInput.dataset.status = 'verified';
+
+    if (badge) {
+      badge.classList.remove('hidden');
+      badge.style.color = '#10b981';
+      badge.innerHTML = `✓ PIN ${escapeHTML(pin)} Verified: <strong>${detectedDistrict ? escapeHTML(detectedDistrict) + ', ' : ''}${escapeHTML(detectedState)}</strong>`;
+    }
+    if (btnVerify) {
+      btnVerify.classList.add('is-verified');
+      btnVerify.textContent = t('form.verifiedBtn') || '✓ Verified';
+    }
+    if (isExplicit) {
+      showToast('success', t('toast.pincodeVerified') || 'PIN Verified', `${detectedDistrict ? detectedDistrict + ', ' : ''}${detectedState}`);
+    }
+    saveCurrentStepInputs();
+    return true;
+  } else if (primaryApiInvalid) {
+    pinInput.dataset.status = 'invalid';
+    if (badge) {
+      badge.classList.remove('hidden');
+      badge.style.color = '#f43f5e';
+      badge.textContent = `❌ PIN ${pin} is invalid. This PIN code does not exist in India. Please check.`;
+    }
+    if (btnVerify) {
+      btnVerify.classList.remove('is-verified');
+      btnVerify.textContent = t('form.verifyBtn') || 'Verify';
+    }
+    if (isExplicit) {
+      showToast('error', 'Invalid PIN Code', t('toast.pincodeNotFound') || 'This PIN code does not exist in India.');
+    }
+    saveCurrentStepInputs();
+    return false;
+  } else {
+    // Network / API offline fallback
+    pinInput.dataset.status = 'unverified_offline';
+    if (badge) {
+      badge.classList.remove('hidden');
+      badge.style.color = '#f59e0b';
+      badge.textContent = `⚠️ PIN ${pin} could not be verified (network issue). Please double-check manually.`;
+    }
+    if (btnVerify) {
+      btnVerify.classList.remove('is-verified');
+      btnVerify.textContent = t('form.verifyBtn') || 'Verify';
+    }
+    saveCurrentStepInputs();
+    return true;
+  }
+}
+
+function setupPincodeAutoLookup() {
+  const pinInput = document.getElementById('addressPincode');
+  const btnVerify = document.getElementById('btnVerifyPincode');
+  const badge = document.getElementById('pincodeStatusBadge');
+
+  if (!pinInput) return;
+
+  pinInput.addEventListener('input', () => {
+    const isNri = (typeof window !== 'undefined' && (sessionStorage.getItem('sw_nri_plan') === 'true' || document.getElementById('nriPlanCheckbox')?.checked));
+    if (isNri) {
+      const raw = pinInput.value.replace(/[^a-zA-Z0-9\s-]/g, '').slice(0, 12);
+      if (pinInput.value !== raw) pinInput.value = raw;
+      if (btnVerify) btnVerify.style.display = 'none';
+      const trimmed = raw.trim();
+      const hasDigit = /\d/.test(trimmed);
+      const isValidFormat = /^(?=.*\d)[a-zA-Z0-9\s-]{3,10}$/.test(trimmed);
+
+      if (!trimmed) {
+        if (badge) badge.classList.add('hidden');
+        pinInput.dataset.status = '';
+        return;
+      }
+
+      if (badge) {
+        if (!hasDigit && trimmed.length >= 2) {
+          badge.classList.remove('hidden');
+          badge.style.color = '#f59e0b';
+          badge.textContent = '⚠️ Postal codes must include numbers (e.g. 90210, M5V 2T6, SW1A 1AA)';
+          pinInput.dataset.status = 'invalid';
+        } else if (isValidFormat) {
+          badge.classList.remove('hidden');
+          badge.style.color = '#10b981';
+          badge.textContent = `✓ Valid Overseas Postal Format (${trimmed})`;
+          pinInput.dataset.status = 'verified';
+        } else {
+          badge.classList.add('hidden');
+          pinInput.dataset.status = 'incomplete';
+        }
+      }
+      return;
+    }
+    const raw = pinInput.value.replace(/\D/g, '').slice(0, 6);
+    if (pinInput.value !== raw) pinInput.value = raw;
+
+    if (btnVerify) {
+      btnVerify.classList.remove('is-verified');
+      btnVerify.textContent = t('form.verifyBtn') || 'Verify';
+    }
+
+    if (raw.length === 0) {
+      if (badge) badge.classList.add('hidden');
+      pinInput.dataset.status = '';
+      return;
+    }
+
+    if (raw.startsWith('0')) {
+      if (badge) {
+        badge.classList.remove('hidden');
+        badge.style.color = '#f43f5e';
+        badge.textContent = t('toast.pincodeZero') || '⚠️ Indian PIN codes cannot start with 0.';
+      }
+      pinInput.dataset.status = 'invalid';
+      return;
+    }
+
+    if (raw.length < 6) {
+      if (badge) {
+        badge.classList.remove('hidden');
+        badge.style.color = '#f59e0b';
+        badge.textContent = t('toast.pincodeIncomplete') || '⚠️ PIN code must be 6 digits (e.g. 500038).';
+      }
+      pinInput.dataset.status = 'incomplete';
+      return;
+    }
+
+    // Exact 6 digits reached: auto lookup!
+    verifyPincode(false);
+  });
+
+  pinInput.addEventListener('blur', () => {
+    const raw = pinInput.value.replace(/\D/g, '').slice(0, 6);
+    if (raw.length === 6 && pinInput.dataset.status !== 'verified') {
+      verifyPincode(false);
+    }
+  });
+
+  if (btnVerify) {
+    btnVerify.addEventListener('click', () => {
+      const pin = pinInput.value.trim();
+      if (!pin || pin.length < 6 || pin.startsWith('0')) {
+        pinInput.focus();
+        pinInput.classList.add('input-error-highlight');
+        setTimeout(() => pinInput.classList.remove('input-error-highlight'), 3000);
+        showToast('warning', pin.startsWith('0') ? t('toast.pincodeZero') : t('toast.pincodeIncomplete'));
+        return;
+      }
+      verifyPincode(true);
+    });
+  }
+}
+
+function setupGovtIdValidation() {
+  const typeSelect = document.getElementById('govtIdType');
+  const digitsInput = document.getElementById('govtIdDigits');
+  const badge = document.getElementById('govtIdStatusBadge');
+
+  if (!typeSelect || !digitsInput) return;
+
+  function syncGovtIdInputMode() {
+    const type = typeSelect.value;
+    if (type === 'PAN Card') {
+      digitsInput.setAttribute('inputmode', 'text');
+      digitsInput.setAttribute('autocapitalize', 'characters');
+      digitsInput.placeholder = 'e.g. 719M or 482F';
+    } else if (type === 'Aadhaar Card') {
+      digitsInput.setAttribute('inputmode', 'numeric');
+      digitsInput.removeAttribute('autocapitalize');
+      digitsInput.placeholder = 'e.g. 9812';
+    } else {
+      // Voter ID, Passport
+      digitsInput.setAttribute('inputmode', 'text');
+      digitsInput.setAttribute('autocapitalize', 'characters');
+      digitsInput.placeholder = 'e.g. 1234 or 567A';
+    }
+  }
+
+  function validate() {
+    syncGovtIdInputMode();
+    const type = typeSelect.value;
+    let val = digitsInput.value.trim();
+
+    if (type !== 'Aadhaar Card' && val) {
+      val = val.toUpperCase();
+      if (digitsInput.value !== val) digitsInput.value = val;
+    }
+
+    if (!val) {
+      if (badge) badge.classList.add('hidden');
+      return;
+    }
+
+    const result = validateGovtId(type, val);
+    if (badge) {
+      badge.classList.remove('hidden');
+      badge.style.color = result.isValid ? '#10b981' : '#f43f5e';
+      badge.textContent = result.message;
+    }
+  }
+
+  digitsInput.addEventListener('input', validate);
+  typeSelect.addEventListener('change', () => {
+    syncGovtIdInputMode();
+    validate();
+  });
+  syncGovtIdInputMode();
+}
+
+function setupDobPicker() {
+  const dobInput = document.getElementById('dob');
+  const daySelect = document.getElementById('dob_day');
+  const monthSelect = document.getElementById('dob_month');
+  const yearSelect = document.getElementById('dob_year');
+  const badge = document.getElementById('dobStatusBadge');
+
+  if (!dobInput || !daySelect || !monthSelect || !yearSelect) return;
+
+  // 1. Populate Day options (01 to 31) if needed
+  if (daySelect.options.length <= 1) {
+    for (let d = 1; d <= 31; d++) {
+      const val = d < 10 ? '0' + d : String(d);
+      const opt = document.createElement('option');
+      opt.value = val;
+      opt.textContent = val;
+      daySelect.appendChild(opt);
+    }
+  }
+
+  // 2. Populate Year options (from 2008 down to 1930 — 18+ years old)
+  if (yearSelect.options.length <= 1) {
+    const currentYear = new Date().getFullYear();
+    const maxYear = currentYear - 18;
+    const minYear = 1930;
+    for (let y = maxYear; y >= minYear; y--) {
+      const opt = document.createElement('option');
+      opt.value = String(y);
+      opt.textContent = String(y);
+      yearSelect.appendChild(opt);
+    }
+  }
+
+  function syncDropdownsToInput() {
+    const day = daySelect.value;
+    const month = monthSelect.value;
+    const year = yearSelect.value;
+
+    if (day && month && year) {
+      // Validate days in month (e.g. Feb, April, June, Sept, Nov)
+      const maxDaysInMonth = new Date(parseInt(year, 10), parseInt(month, 10), 0).getDate();
+      if (parseInt(day, 10) > maxDaysInMonth) {
+        daySelect.value = String(maxDaysInMonth < 10 ? '0' + maxDaysInMonth : maxDaysInMonth);
+      }
+      const finalDay = daySelect.value;
+      const isoDate = year + '-' + month + '-' + finalDay;
+      if (dobInput.value !== isoDate) {
+        dobInput.value = isoDate;
+        dobInput.dispatchEvent(new Event('input', { bubbles: true }));
+        dobInput.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      if (badge) {
+        const birthDate = new Date(isoDate);
+        const ageDifMs = Date.now() - birthDate.getTime();
+        const ageDate = new Date(ageDifMs);
+        const age = Math.abs(ageDate.getUTCFullYear() - 1970);
+        badge.classList.remove('hidden');
+        badge.style.color = age >= 18 ? '#10b981' : '#f43f5e';
+        badge.textContent = age >= 18
+          ? '✓ Age: ' + age + ' years (Eligible to make a Will)'
+          : '⚠️ Age: ' + age + ' years. Must be 18+ under Indian Succession Act.';
+      }
+    } else {
+      if (badge) badge.classList.add('hidden');
+    }
+  }
+
+  function syncInputToDropdowns() {
+    const val = dobInput.value ? dobInput.value.trim() : '';
+    if (val && val.includes('-')) {
+      const parts = val.split('-');
+      if (parts.length === 3) {
+        const [y, m, d] = parts;
+        if (yearSelect.value !== y) yearSelect.value = y;
+        if (monthSelect.value !== m) monthSelect.value = m;
+        if (daySelect.value !== d) daySelect.value = d;
+        syncDropdownsToInput();
+      }
+    }
+  }
+
+  daySelect.addEventListener('change', syncDropdownsToInput);
+  monthSelect.addEventListener('change', syncDropdownsToInput);
+  yearSelect.addEventListener('change', syncDropdownsToInput);
+
+  dobInput.addEventListener('change', syncInputToDropdowns);
+  dobInput.addEventListener('input', syncInputToDropdowns);
+
+  syncInputToDropdowns();
+}
+
+function setupMobileAndEmailValidation() {
+  const phoneInput = document.getElementById('phone');
+  const emailInput = document.getElementById('email');
+  const phoneBadge = document.getElementById('phoneStatusBadge');
+  const emailBadge = document.getElementById('emailStatusBadge');
+
+  if (phoneInput && phoneBadge) {
+    phoneInput.addEventListener('input', () => {
+      const country = getSelectedCountry();
+      const raw = phoneInput.value;
+      const cleaned = cleanLocalPhone(raw, country);
+      if (phoneInput.value !== cleaned) {
+        phoneInput.value = cleaned;
+      }
+
+      if (!cleaned) {
+        phoneBadge.classList.add('hidden');
+        return;
+      }
+
+      phoneBadge.classList.remove('hidden');
+      const result = validatePhone(cleaned, country);
+
+      if (result.isValid) {
+        phoneBadge.style.color = '#10b981';
+        phoneBadge.textContent = result.message;
+      } else {
+        phoneBadge.style.color = '#f43f5e';
+        phoneBadge.textContent = result.message;
+      }
+    });
+  }
+
+  if (emailInput && emailBadge) {
+    emailInput.addEventListener('input', () => {
+      const val = emailInput.value.trim();
+
+      if (!val) {
+        emailBadge.classList.add('hidden');
+        return;
+      }
+
+      emailBadge.classList.remove('hidden');
+
+      const typoWarning = getEmailTypoWarning(val);
+      if (typoWarning) {
+        emailBadge.style.color = '#f59e0b';
+        emailBadge.textContent = `⚠️ Typo Detected: ${typoWarning}`;
+        return;
+      }
+
+      if (isValidEmailFormat(val)) {
+        emailBadge.style.color = '#10b981';
+        emailBadge.textContent = `✓ Valid Email Address (${val})`;
+      } else {
+        emailBadge.style.color = '#f43f5e';
+        emailBadge.textContent = `⚠️ Please enter a valid email (e.g. ramesh@gmail.com).`;
+      }
+    });
+  }
+}
+
+if (typeof window !== 'undefined') { window.saveCurrentStepInputs = saveCurrentStepInputs; }

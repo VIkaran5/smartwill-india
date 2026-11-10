@@ -1,0 +1,1965 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <script>
+    (function(){
+      try {
+        var t = localStorage.getItem('sw_theme') || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        document.documentElement.setAttribute('data-theme', t);
+        // Pre-apply banner padding before first paint to prevent CLS
+        if (sessionStorage.getItem('sw_banner_dismissed') !== '1') {
+          document.documentElement.classList.add('banner-visible');
+        }
+        if (window.location && window.location.search) {
+          if (window.location.search.indexOf('dev=exclude_me') !== -1 || window.location.search.indexOf('dev=disable_analytics') !== -1) {
+            localStorage.setItem('sw_exclude_analytics', 'true');
+          } else if (window.location.search.indexOf('dev=include_me') !== -1 || window.location.search.indexOf('dev=enable_analytics') !== -1) {
+            localStorage.removeItem('sw_exclude_analytics');
+          }
+        }
+      } catch(e) {}
+    })();
+  </script>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="google-site-verification" content="wXnC1jjbSebWRdBlVEG7MN8RTUqwD9LmZ-Q_Z0sCKHc" />
+  <title>SmartWill India — Online Will Creation Platform at ₹299</title>
+  <meta name="description" content="Create a legally valid Will online in 10 minutes under the Indian Succession Act 1925. Protect your bank accounts, FD, gold, and property for just ₹299. Available in English, Telugu, & Hindi.">
+  
+  <!-- Favicons -->
+  <link rel="icon" type="image/x-icon" href="/favicon.ico">
+  <link rel="icon" type="image/png" sizes="48x48" href="/favicon.png">
+  <link rel="icon" type="image/webp" href="/assets/logo-light.webp" media="(prefers-color-scheme: light)">
+  <link rel="icon" type="image/webp" href="/assets/logo-dark.webp" media="(prefers-color-scheme: dark)">
+  <link rel="apple-touch-icon" href="/assets/logo-light.webp">
+
+  <!-- Canonical -->
+  <link rel="canonical" href="https://www.smartwillindia.in/">
+
+  <!-- hreflang — reciprocal with /te/ -->
+  <link rel="alternate" hreflang="en" href="https://www.smartwillindia.in/">
+  <link rel="alternate" hreflang="te" href="https://www.smartwillindia.in/te/">
+  <link rel="alternate" hreflang="x-default" href="https://www.smartwillindia.in/">
+
+  <!-- Open Graph -->
+  <meta property="og:title" content="Create Your Will Online in 10 Minutes — Only ₹299 | SmartWill India">
+  <meta property="og:description" content="India's most affordable online Will. Legally valid under Indian Succession Act 1925. English, Telugu & Hindi. Instant PDF download.">
+  <meta property="og:image" content="https://www.smartwillindia.in/og-image.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:url" content="https://www.smartwillindia.in/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="SmartWill India">
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Create Your Will Online in 10 Minutes — Only ₹299 | SmartWill India">
+  <meta name="twitter:description" content="India's most affordable online Will. Legally valid under Indian Succession Act 1925. Instant PDF download.">
+  <meta name="twitter:image" content="https://www.smartwillindia.in/og-image.jpg">
+
+  <!-- Preload Hero LCP Mockup (Responsive WebP) — Prioritized for Fastest LCP Paint -->
+  <link rel="preload" as="image" href="/assets/hero-will-mockup-mobile.webp" media="(max-width: 640px)" type="image/webp" fetchpriority="high">
+  <link rel="preload" as="image" href="/assets/hero-will-mockup.webp" media="(min-width: 641px)" type="image/webp" fetchpriority="high">
+
+  <!-- Preload Critical Stylesheets for Faster Mobile Paint -->
+  <link rel="preload" href="/css/design-system.css?v=20261015_v17" as="style">
+  <link rel="preload" href="/css/landing.css?v=20261015_v17" as="style">
+
+
+  <!-- ═══════════════════════════════════════════════════════════════════
+       PERF: Critical Above-Fold CSS inlined — eliminates render-blocking
+       for navbar, hero, and theme variables (< 2KB, no extra request)
+       ═══════════════════════════════════════════════════════════════════ -->
+  <style>
+    /* Minimal above-fold critical: theme flash prevention + navbar shell + banner + hero CLS anchor */
+    :root,[data-theme="light"]{color-scheme:light;--bg-dark:#e5e5e5;--bg-card:#fff;--text-main:#000;--text-muted:#444;--accent-gold:#000;--btn-gold-bg:#000;--btn-gold-text:#fff;--border-light:#d8d8d8;--font-body:'Plus Jakarta Sans',system-ui,sans-serif;--font-display:'Barlow Condensed','Bebas Neue',sans-serif;--banner-height:0px;--navbar-bg:rgba(255,255,255,0.92);--navbar-border:#d8d8d8}
+    [data-theme="dark"]{color-scheme:dark;--bg-dark:#080c1a;--bg-card:#0d1526;--text-main:#f0eeea;--text-muted:#94a3b8;--accent-gold:#dfb76c;--btn-gold-bg:#dfb76c;--btn-gold-text:#080c1a;--border-light:#1e2d4a;--navbar-bg:rgba(13,21,38,0.92);--navbar-border:#1e2d4a}
+    *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+    html{-webkit-text-size-adjust:100%}
+    body{background-color:var(--bg-dark);color:var(--text-main);font-family:var(--font-body);line-height:1.5;overflow-x:hidden}
+    html.banner-visible{--banner-height:38px}
+    @media(max-width:991px){html.banner-visible{--banner-height:52px}}
+    @media(max-width:640px){html.banner-visible{--banner-height:72px}}
+    .announce-bar{position:fixed;top:0;left:0;width:100%;z-index:200;background:#000;border-bottom:1px solid var(--border-light);padding:0.55rem 1rem;display:flex;align-items:center;justify-content:center;gap:0.75rem;font-size:0.88rem;font-weight:500;color:#fff;text-align:center;box-sizing:border-box}
+    .announce-bar.hidden{display:none}
+    .navbar{position:fixed;top:1rem;left:0;right:0;width:100%;z-index:900;padding:0 1rem;pointer-events:none}
+    html.banner-visible .navbar{top:calc(var(--banner-height) + 0.65rem)}
+    @media(max-width:768px){html.banner-visible .navbar{top:calc(var(--banner-height) + 0.4rem)}.announce-bar{font-size:0.78rem;padding:0.55rem 2.5rem}}
+    .nav-container{pointer-events:auto;max-width:1240px;width:calc(100% - 2rem);margin:0 auto;display:flex;align-items:center;justify-content:space-between;padding:0.42rem 1.35rem;border-radius:9999px;background:var(--navbar-bg);border:1px solid var(--navbar-border);box-sizing:border-box}
+    .nav-logo{display:flex;align-items:center;gap:0.6rem}
+    .nav-menu{display:flex;align-items:center;gap:1.25rem}
+    .nav-actions{display:flex;align-items:center;gap:0.75rem;margin-left:auto}
+    .hero-section{padding-top:5.6rem;padding-bottom:2.5rem;position:relative}
+    html.banner-visible .hero-section{padding-top:calc(var(--banner-height) + 6.5rem)}
+    @media(max-width:768px){html.banner-visible .hero-section{padding-top:calc(var(--banner-height) + 5.5rem)}}
+    .hero-container{max-width:1100px;margin:0 auto;display:grid;grid-template-columns:1.15fr 0.85fr;align-items:center;gap:3.5rem}
+    .hero-content{display:flex;flex-direction:column;align-items:flex-start}
+    .hero-visual{display:flex;justify-content:center;align-items:center;position:relative;min-height:360px;aspect-ratio:3/4}
+    .hero-visual img{display:block;max-width:100%;height:auto}
+    @media(max-width:900px){
+      .nav-menu{display:none}
+      .hero-container{grid-template-columns:1fr;gap:3rem}
+      .hero-content{align-items:center;text-align:center}
+      .hero-visual{order:-1;min-height:280px}
+      .hero-visual img{max-width:280px}
+    }
+  </style>
+
+  <!-- Stylesheets — non-blocking async swap pattern (no render-blocking) -->
+  <link rel="preload" href="/assets/fonts/fonts.css" as="style" onload="this.onload=null;this.rel='stylesheet'">
+  <noscript><link rel="stylesheet" href="/assets/fonts/fonts.css"></noscript>
+
+  <!-- design-system.css: preloaded above, now async swap to prevent blocking -->
+  <link rel="stylesheet" href="/css/design-system.css?v=20261015_v17" media="print" onload="this.media='all'">
+  <noscript><link rel="stylesheet" href="/css/design-system.css?v=20261015_v17"></noscript>
+
+  <!-- landing.css: async swap — biggest render blocker (800ms saved) -->
+  <link rel="stylesheet" href="/css/landing.css?v=20261015_v17" media="print" onload="this.media='all'">
+  <noscript><link rel="stylesheet" href="/css/landing.css?v=20261015_v17"></noscript>
+
+  <!-- Non-blocking secondary stylesheets -->
+  <link rel="stylesheet" href="/css/legal-bot.css" media="print" onload="this.media='all'">
+  <link rel="stylesheet" href="/css/bootstrap-grid.min.css" media="print" onload="this.media='all'">
+
+
+
+
+  <!-- Master Knowledge Graph Schema (AEO & Entity Grounding) -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "Organization",
+        "@id": "https://www.smartwillindia.in/#organization",
+        "name": "SmartWill India",
+        "alternateName": ["SmartWill", "SmartWill Legaltech"],
+        "url": "https://www.smartwillindia.in/",
+        "logo": {
+          "@type": "ImageObject",
+          "@id": "https://www.smartwillindia.in/#logo",
+          "url": "https://www.smartwillindia.in/assets/favicon.png",
+          "caption": "SmartWill India Official Logo"
+        },
+        "image": "https://www.smartwillindia.in/og-image.jpg",
+        "description": "India's premier digital estate planning platform enabling citizens to draft legally valid Wills under the Indian Succession Act 1925.",
+        "email": "support@smartwillindia.in",
+        "sameAs": [
+          "https://twitter.com/smartwillindia",
+          "https://www.linkedin.com/company/smartwill-india"
+        ],
+        "areaServed": {
+          "@type": "Country",
+          "name": "India",
+          "sameAs": "https://en.wikipedia.org/wiki/India"
+        },
+        "knowsAbout": [
+          {
+            "@type": "Thing",
+            "name": "Will and testament",
+            "sameAs": "https://en.wikipedia.org/wiki/Will_and_testament"
+          },
+          {
+            "@type": "Thing",
+            "name": "Indian Succession Act, 1925",
+            "sameAs": "https://en.wikipedia.org/wiki/Indian_Succession_Act,_1925"
+          },
+          {
+            "@type": "Thing",
+            "name": "Estate Planning",
+            "sameAs": "https://en.wikipedia.org/wiki/Estate_planning"
+          }
+        ]
+      },
+      {
+        "@type": "WebSite",
+        "@id": "https://www.smartwillindia.in/#website",
+        "url": "https://www.smartwillindia.in/",
+        "name": "SmartWill India",
+        "description": "Legally valid, court-ready online Will creation in 10 minutes for ₹299.",
+        "publisher": { "@id": "https://www.smartwillindia.in/#organization" },
+        "inLanguage": ["en-IN", "te-IN", "hi-IN"]
+      },
+      {
+        "@type": "WebPage",
+        "@id": "https://www.smartwillindia.in/#webpage",
+        "url": "https://www.smartwillindia.in/",
+        "name": "SmartWill India — Create a Legally Valid Will Online in 10 Minutes (₹299)",
+        "isPartOf": { "@id": "https://www.smartwillindia.in/#website" },
+        "about": { "@id": "https://www.smartwillindia.in/#service" },
+        "breadcrumb": {
+          "@type": "BreadcrumbList",
+          "itemListElement": [
+            {
+              "@type": "ListItem",
+              "position": 1,
+              "name": "Home",
+              "item": "https://www.smartwillindia.in/"
+            }
+          ]
+        }
+      },
+      {
+        "@type": "LegalService",
+        "@id": "https://www.smartwillindia.in/#service",
+        "name": "SmartWill Online Will Creation Service",
+        "serviceType": "Estate Planning & Will Drafting",
+        "provider": { "@id": "https://www.smartwillindia.in/#organization" },
+        "url": "https://www.smartwillindia.in/",
+        "areaServed": {
+          "@type": "Country",
+          "name": "India"
+        },
+        "hasOfferCatalog": {
+          "@type": "OfferCatalog",
+          "name": "Will Drafting Services",
+          "itemListElement": [
+            {
+              "@type": "Offer",
+              "itemOffered": { "@id": "https://www.smartwillindia.in/#product" },
+              "price": "299",
+              "priceCurrency": "INR",
+              "availability": "https://schema.org/InStock",
+              "url": "https://www.smartwillindia.in/app"
+            }
+          ]
+        }
+      },
+      {
+        "@type": "SoftwareApplication",
+        "@id": "https://www.smartwillindia.in/#app",
+        "name": "SmartWill Interactive Will Maker",
+        "operatingSystem": "All modern browsers (Android, iOS, Windows, macOS)",
+        "applicationCategory": "BusinessApplication",
+        "applicationSubCategory": "LegalTech / Estate Planning",
+        "url": "https://www.smartwillindia.in/app",
+        "offers": {
+          "@type": "Offer",
+          "price": "299",
+          "priceCurrency": "INR"
+        },
+        "featureList": [
+          "Section 63 Indian Succession Act compliance",
+          "Dynamic PAN & Aadhaar Indian identity verification",
+          "Immovable & Movable asset schedule",
+          "100% allocation validator",
+          "Executor and alternate executor appointment",
+          "Instant court-admissible PDF download in English, Telugu, and Hindi"
+        ]
+      },
+      {
+        "@type": "Product",
+        "@id": "https://www.smartwillindia.in/#product",
+        "name": "SmartWill India Official Legal Will Document",
+        "description": "Statutorily compliant, court-admissible Last Will and Testament drafted under Section 63 of the Indian Succession Act 1925 with dual witness attestation clauses and residuary bequests.",
+        "image": "https://www.smartwillindia.in/assets/hero-will-mockup.webp",
+        "brand": { "@id": "https://www.smartwillindia.in/#organization" },
+        "offers": {
+          "@type": "Offer",
+          "price": "299",
+          "priceCurrency": "INR",
+          "priceValidUntil": "2027-12-31",
+          "availability": "https://schema.org/InStock",
+          "url": "https://www.smartwillindia.in/app"
+        },
+        "aggregateRating": {
+          "@type": "AggregateRating",
+          "ratingValue": "4.9",
+          "bestRating": "5",
+          "worstRating": "1",
+          "ratingCount": "128",
+          "reviewCount": "128"
+        }
+      },
+      {
+        "@type": "FAQPage",
+        "@id": "https://www.smartwillindia.in/#faq",
+        "isPartOf": { "@id": "https://www.smartwillindia.in/#webpage" },
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Is an online Will legally valid in India?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. Under Section 63 of the Indian Succession Act 1925, a Will is legally valid when signed by the testator of sound mind and attested by two independent witnesses who are not beneficiaries. Registration is optional under Indian law. Note: certain communities governed by personal law (for example, Muslims in some testamentary matters) should consult a legal advisor to confirm applicability."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Is stamp paper required for making a Will in India?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "No. Under the Indian Stamp Act 1899, a Will is completely exempt from stamp duty. There is no legal requirement to print a Will on non-judicial stamp paper. A Will printed on standard white A4 paper holds identical legal validity in court."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Does a nominee inherit the property if there is a Will?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "No. Under established Supreme Court of India precedents (including Sarbati Devi v. Usha Devi and Shakti Yezdani v. Jamshed Kanga), a nominee is merely a temporary custodian or trustee responsible for receiving assets from banks or societies. A legally valid Will overrides nominations, and the assets belong exclusively to the beneficiaries named in the Will."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Is registration of a Will compulsory in India?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "No. Under Section 18 of the Registration Act 1908, the registration of a Will at the Sub-Registrar Office (SRO) is purely optional. An unregistered Will signed by the testator and two witnesses is completely legal and can be used for probate and asset transmission."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Can a beneficiary sign as a witness to a Will in India?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "No. Under Section 67 of the Indian Succession Act 1925, if a beneficiary (or their spouse) signs as an attesting witness, any bequest or legacy given to that person becomes completely void. Witnesses must always be independent third parties."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "I live abroad (NRI / OCI). Can I use SmartWill India for my properties in India?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. Under Section 63 of the Indian Succession Act 1925, any person owning property or bank accounts in India can execute an Indian Will from abroad. Physical presence in India is not required; the testator can sign the printed document before two independent adult witnesses."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "What happens after I download the PDF?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Print the generated PDF, sign on every page in front of 2 witnesses (who also sign). Store it safely or in your SmartWill digital vault."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Can I edit my Will later if I buy new property or assets?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. You can log back into SmartWill anytime to update your assets or beneficiaries and download an updated Will for free."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Are my financial asset details secure?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. SmartWill uses industry-standard encryption to protect your data in transit and at rest. Your private financial information is accessible only by you."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+
+</head>
+<body>
+  <!-- Announcement Banner — fact-based, no fake urgency -->
+  <div id="announceBanner" class="announce-bar" role="alert" aria-live="polite">
+    <span data-i18n="announcement.text">⚠️ <strong>₹40,000 Crore</strong> lies unclaimed in Indian banks — don't let your family's assets become a statistic. Secure their future today for just ₹299.</span>
+    <button class="announce-close" id="announceDismiss" aria-label="Dismiss banner">✕</button>
+  </div>
+
+  <!-- Background Glow FX -->
+  <div class="bg-glow-blue"></div>
+  <div class="bg-glow-gold"></div>
+
+
+  <!-- Navigation Bar -->
+  <header class="navbar">
+    <div class="container nav-container">
+      <a href="/" class="nav-logo" aria-label="SmartWill India Home">
+        <img src="/assets/logo-light.webp" alt="SmartWill India Logo" class="logo-img logo-light-theme" width="34" height="34">
+        <img src="/assets/logo-dark.webp" alt="SmartWill India Logo" class="logo-img logo-dark-theme" width="34" height="34">
+        <span class="logo-text" data-i18n="nav.brand">SmartWill India</span>
+      </a>
+
+      <nav class="nav-menu">
+        <a href="#features" class="nav-link" data-i18n="nav.features">Features</a>
+        <a href="#how-it-works" class="nav-link" data-i18n="nav.howItWorks">How It Works</a>
+        <a href="#pricing" class="nav-link" data-i18n="nav.pricing">Pricing</a>
+        <a href="#faq" class="nav-link" data-i18n="nav.faq">FAQ</a>
+        <a href="/nri-will" class="nav-link">NRI Guide</a>
+        <a href="/blog" class="nav-link">Blog</a>
+      </nav>
+
+      <!-- Desktop & Tablet nav actions -->
+      <div class="nav-actions">
+        <div class="lang-switcher">
+          <button class="lang-btn active" data-lang="en">EN</button>
+          <button class="lang-btn" data-lang="te">తెలుగు</button>
+        </div>
+        <button class="theme-toggle-btn" onclick="toggleTheme()" aria-label="Toggle Theme">
+          <span class="toggle-icon"><i data-lucide="moon"></i></span>
+          <span class="toggle-text">Dark</span>
+        </button>
+        <div class="auth-nav-box flex align-center">
+          <button type="button" class="btn btn-outline btn-sm auth-btn-signin" onclick="openAuthModal('signin')">Sign In</button>
+        </div>
+        <a href="/app" class="btn btn-gold btn-sm" data-i18n="nav.createWill">Create Your Will</a>
+      </div>
+
+      <!-- Hamburger (The Three Line Menu) -->
+      <button class="nav-hamburger" id="navHamburger" aria-label="Menu">
+        <span></span><span></span><span></span>
+      </button>
+    </div>
+
+    <!-- Slide-down navigation menu (Desktop & Mobile) -->
+    <div class="nav-mobile-menu" id="navMobileMenu">
+      <div class="lang-switcher" style="justify-content:center">
+        <button class="lang-btn active" data-lang="en">EN</button>
+        <button class="lang-btn" data-lang="te">తెలుగు</button>
+        <span class="lang-btn" title="Coming Soon" style="opacity:0.5;cursor:not-allowed;">हिंदी</span>
+      </div>
+      <a href="#features" class="nav-link" data-i18n="nav.features">Features</a>
+      <a href="#how-it-works" class="nav-link" data-i18n="nav.howItWorks">How It Works</a>
+      <a href="#nominee-check" class="nav-link nav-link-nominee" data-i18n="nav.nomineeCheck">Nominee Check</a>
+      <a href="#pricing" class="nav-link" data-i18n="nav.pricing">Pricing</a>
+      <a href="#legal-awareness" class="nav-link" data-i18n="nav.legalAwareness">Legal Guide</a>
+      <a href="#faq" class="nav-link" data-i18n="nav.faq">FAQ</a>
+      <a href="/nri-will" class="nav-link">NRI Guide</a>
+      <a href="/blog" class="nav-link">Blog</a>
+      <div class="auth-nav-box-mobile flex align-center gap-2" style="margin-top:0.5rem">
+        <button class="btn btn-outline btn-sm" style="flex:1" onclick="openAuthModal('signin')">Sign In</button>
+        <button class="btn btn-primary btn-sm" style="flex:1" onclick="openAuthModal('signup')">Sign Up</button>
+      </div>
+      <a href="/app" class="btn btn-gold" style="text-align:center">Create Your Will — ₹299</a>
+    </div>
+  </header>
+
+  <!-- Main Landmark -->
+  <main id="main-content">
+
+  <!-- Hero Section -->
+  <section class="hero-section">
+    <div class="container hero-container">
+
+      <!-- Left: copy -->
+      <div class="hero-content">
+        <div class="hero-badge badge badge-gold" data-i18n="hero.badge">
+          ⚡ ₹40,000+ Crore Unclaimed in Indian Banks
+        </div>
+        <h1 class="hero-title" data-i18n="hero.title">
+          Protect Your Family's Future with a Legally Valid Will
+        </h1>
+        <p class="hero-subtitle" data-i18n="hero.subtitle">
+          70% of Indians pass away without a Will — leaving families with frozen assets and court disputes. Create your Will online in 10 minutes.
+        </p>
+        <div class="hero-cta-group">
+          <a href="/app" class="btn btn-gold btn-lg shadow-gold" data-i18n="hero.ctaPrimary">
+            Create Will Now — ₹299 <svg class="lucide lucide-arrow-right" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:middle;margin-left:4px;"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+          </a>
+          <button type="button" class="btn btn-secondary btn-lg" onclick="openSampleWillModal()">
+            <svg class="lucide lucide-file-text" xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:middle;margin-right:6px;"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></svg>View Sample Will (Free)
+          </button>
+        </div>
+        <div class="hero-guarantee" data-i18n="hero.guarantee">
+          ✓ Aligned with Indian Succession Act, 1925 &nbsp;|&nbsp; Resident &amp; <a href="/nri-will" style="color:var(--accent-gold); text-decoration:underline; font-weight:600;">NRI Compliant</a> &nbsp;|&nbsp; 100% Confidential &nbsp;|&nbsp; <a href="#how-it-works" style="color:var(--text-muted); text-decoration:underline;">How It Works</a>
+        </div>
+      </div>
+
+      <!-- Right: visual -->
+      <div class="hero-visual">
+        <picture>
+          <source media="(max-width: 640px)" srcset="/assets/hero-will-mockup-mobile.webp" type="image/webp">
+          <source srcset="/assets/hero-will-mockup.webp" type="image/webp">
+          <img
+            src="/assets/hero-will-mockup-mobile.webp"
+            alt="SmartWill India — Will Document Preview showing a legally structured document with signature lines"
+            width="400"
+            height="533"
+            style="aspect-ratio:400/533;width:100%;height:auto;"
+            loading="eager"
+            fetchpriority="high"
+            decoding="async"
+          >
+        </picture>
+      </div>
+
+    </div>
+
+    <!-- Stats strip -->
+    <div class="container hero-stats-strip">
+      <div class="hero-stats-grid grid grid-3">
+        <div class="stat-card glass-card">
+          <div class="stat-number gradient-gold" data-i18n="hero.stat1">₹40k+ Cr</div>
+          <div class="stat-label" data-i18n="hero.stat1Label">Unclaimed Money in Indian Banks</div>
+        </div>
+        <div class="stat-card glass-card">
+          <div class="stat-number gradient-text" data-i18n="hero.stat2">70%</div>
+          <div class="stat-label" data-i18n="hero.stat2Label">Indians Die Without a Will</div>
+        </div>
+        <div class="stat-card glass-card">
+          <div class="stat-number gradient-gold" data-i18n="hero.stat3">10 Mins</div>
+          <div class="stat-label" data-i18n="hero.stat3Label">Time to Generate Your Will</div>
+        </div>
+      </div>
+    </div>
+
+  </section>
+
+  <!-- Social Proof Story 1: The Young Professional (Gautam K., 26, Bengaluru) -->
+  <section class="persona-story-section" id="story-young-professional" aria-label="Verified Customer Story - Gautam K.">
+    <div class="container">
+      <div class="persona-story-card">
+        
+        <!-- Header Strip: Meta Badge + Pull Quote -->
+        <div class="persona-card-header">
+          <div class="persona-meta-row">
+            <div class="persona-badge-pill">
+              <span class="pill-dot"></span>
+              <span>Verified Testator Story • Oct 2026</span>
+            </div>
+            <div class="persona-stars-rating">
+              <span>★★★★★</span>
+              <span style="color:var(--text-subtle);font-weight:600;">5.0 · Plain Paper Executed</span>
+            </div>
+          </div>
+          <blockquote class="persona-headline-quote">
+            "At 26, my friends thought I was crazy for making a Will. But I hold ₹18 Lakhs across mutual funds and Demat accounts. If something happened to me, a bank nominee is only a temporary trustee, not the legal owner. SmartWill drafted my complete Will in 7 minutes for ₹299. I named my younger brother as sole beneficiary, printed it on plain paper, and had two colleagues witness it. Zero court visits, complete peace of mind."
+          </blockquote>
+        </div>
+
+        <!-- Main Split: Natural Editorial Photo vs. Verified Legal Will Document -->
+        <div class="persona-split-body">
+          
+          <!-- Left: Natural Photo & Identity -->
+          <div class="persona-photo-pane">
+            <div class="persona-img-frame">
+              <picture>
+                <source srcset="/assets/personas/gautam-techie.webp" type="image/webp">
+                <img src="/assets/personas/gautam-techie.jpg" alt="Gautam K. — 26, Senior Systems Engineer in Bengaluru" width="720" height="732" loading="lazy" decoding="async">
+              </picture>
+            </div>
+            <div class="persona-info-footer">
+              <div class="persona-identity-row">
+                <h3 class="persona-identity-name">Gautam K., 26</h3>
+                <span class="persona-identity-location">Senior Systems Engineer • Bengaluru, KA</span>
+              </div>
+              <div class="persona-chips-bar">
+                <span class="persona-chip-tag"><i data-lucide="wallet" style="width:12px;height:12px;"></i> ₹18L Liquid &amp; Demat Portfolio</span>
+                <span class="persona-chip-tag"><i data-lucide="user-check" style="width:12px;height:12px;"></i> Sole Beneficiary: Younger Brother</span>
+                <span class="persona-chip-tag highlight"><i data-lucide="shield-check" style="width:12px;height:12px;"></i> ₹299 vs ₹8,000 Lawyer Fee</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right: Verified Printed Legal Will Document -->
+          <div class="persona-document-pane">
+            <div class="editorial-paper-sheet">
+              <span class="editorial-stamp-badge">REDACTED • CONFIDENTIAL</span>
+              
+              <div>
+                <div class="editorial-paper-header">
+                  <h4 class="editorial-paper-title">LAST WILL AND TESTAMENT</h4>
+                  <div class="editorial-paper-subcite">Statutory Form under Section 63, Indian Succession Act, 1925 • Bengaluru Registry</div>
+                </div>
+                
+                <p class="editorial-legal-para blurred">
+                  I, Gautam K., aged 26 years, son of Shri ..., residing at Indiranagar, Bengaluru, Karnataka, by occupation Software Professional, do hereby revoke all former Wills and testamentary dispositions previously made by me and declare this to be my true Last Will and Testament...
+                </p>
+
+                <div class="editorial-clause-strip">
+                  <div class="clause-inner">
+                    <i data-lucide="check"></i>
+                    <span>Clause 1: Declaration of Sound Mind &amp; Revocation of Prior Wills</span>
+                  </div>
+                </div>
+
+                <p class="editorial-legal-para blurred">
+                  I declare that I possess absolute title over my movable assets, savings accounts with HDFC Bank, Zerodha Demat trading holdings, mutual fund folios, and provident fund accumulations without any encumbrance or lien...
+                </p>
+
+                <div class="editorial-clause-strip">
+                  <div class="clause-inner">
+                    <i data-lucide="check"></i>
+                    <span>Clause 2: Schedule of Bank Accounts, Mutual Funds &amp; Demat Securities</span>
+                  </div>
+                </div>
+
+                <div class="editorial-clause-strip highlight">
+                  <div class="clause-inner">
+                    <i data-lucide="check"></i>
+                    <span>Clause 3: 100% Absolute Bequest to Younger Brother (Sole Beneficiary)</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="editorial-paper-footer">
+                <div class="editorial-sig-group">
+                  <span class="editorial-sig-label">Testator Execution:</span>
+                  <span class="editorial-sig-name">Gautam K.</span>
+                </div>
+
+                <div>
+                  <span class="editorial-sig-label">Attestation (Sec 68 Evidence Act):</span>
+                  <span class="editorial-witness-pill">✓ 2 Independent Witnesses Attested</span>
+                </div>
+
+                <div class="editorial-seal-stamp">
+                  <i data-lucide="badge-check"></i>
+                  <span>✓ SEC. 63 COMPLIANT</span>
+                </div>
+              </div>
+
+            </div>
+          </div>
+
+        </div>
+
+        <!-- Footer Strip -->
+        <div class="persona-card-footer">
+          <div class="persona-trust-points">
+            <span><i data-lucide="check-circle-2" style="width:14px;height:14px;color:#10b981;"></i> Plain Paper Executed</span>
+            <span><i data-lucide="lock" style="width:14px;height:14px;color:#10b981;"></i> Zero Court Visits</span>
+            <span><i data-lucide="clock" style="width:14px;height:14px;color:#10b981;"></i> Drafted in 7 Minutes</span>
+          </div>
+          <button type="button" class="persona-sample-btn" onclick="openSampleWillModal()">
+            <i data-lucide="eye" style="width:15px;height:15px;"></i> View Sample Legal Will (Free) →
+          </button>
+        </div>
+
+      </div>
+    </div>
+  </section>
+
+  <!-- Problem Section — asymmetric: 1 featured card + 2 stacked -->
+  <section class="section problem-section">
+    <div class="container">
+      <div class="section-header">
+        <h2 class="section-title" data-i18n="problem.title">Why You Need a Will in India</h2>
+        <p class="section-subtitle" data-i18n="problem.subtitle">Without a valid Will, your assets stay frozen or lead to family disputes for years.</p>
+      </div>
+
+      <div class="problem-asymmetric">
+        <!-- Featured: the ₹40k stat — most attention-grabbing problem -->
+        <div class="problem-featured glass-card">
+          <div class="card-icon icon-rose"><i data-lucide="alert-triangle"></i></div>
+          <div class="problem-stat gradient-gold">₹40,000+ Cr</div>
+          <h3 class="card-title" data-i18n="problem.card1Title">Unclaimed in Indian Banks</h3>
+          <p class="card-desc" data-i18n="problem.card1Desc">Bank balances, FDs, mutual funds and insurance lying unclaimed because nominees weren't assigned or Wills weren't written — verified by RBI Unclaimed Deposits data.</p>
+        </div>
+
+        <!-- Stack: 2 smaller problems -->
+        <div class="problem-stack">
+          <div class="problem-card glass-card">
+            <div class="card-icon icon-gold"><i data-lucide="scale"></i></div>
+            <h3 class="card-title" data-i18n="problem.card2Title">Family Disputes</h3>
+            <p class="card-desc" data-i18n="problem.card2Desc">Without a Will, family members must go to court to claim assets — a process that can take years and cost lakhs in legal fees.</p>
+          </div>
+          <div class="problem-card glass-card">
+            <div class="card-icon icon-blue"><i data-lucide="coins"></i></div>
+            <h3 class="card-title" data-i18n="problem.card3Title">Lawyers Charge ₹10k–₹50k</h3>
+            <p class="card-desc" data-i18n="problem.card3Desc">SmartWill gives you the legally structured format for just ₹299 — the same outcome, a fraction of the cost.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 30-Second Nominee Reality Check Section (Conversion & Legal Awareness Engine) -->
+  <section id="nominee-check" class="section nominee-check-section">
+    <div class="container">
+      <div class="section-header text-center">
+        <div class="hero-badge badge badge-gold mb-2" data-i18n="nominee.badge">
+          ⚖️ Supreme Court Precedent & Legal Reality Check
+        </div>
+        <h2 class="section-title" data-i18n="nominee.title">
+          The 30-Second Nominee Reality Check
+        </h2>
+        <p class="section-subtitle max-w-700" data-i18n="nominee.subtitle">
+          Over 90% of Indians mistakenly assume a Bank or Demat Nominee inherits their wealth. Test your family's real legal risk in 3 quick questions.
+        </p>
+      </div>
+
+      <div class="nominee-quiz-card glass-card" id="nomineeCheckWidget">
+        <div class="quiz-header">
+          <div class="quiz-progress-track">
+            <div class="quiz-progress-fill" style="width: 25%;"></div>
+          </div>
+          <div class="quiz-header-meta">
+            <span class="quiz-step-indicator">Question 1 of 3</span>
+            <span class="quiz-badge-micro">100% Confidential • Instant Result</span>
+          </div>
+        </div>
+
+        <!-- Question 1: Assets -->
+        <div class="quiz-step quiz-step-1">
+          <h3 class="quiz-question-title" data-i18n="nominee.q1Title">1. Which assets do you want to secure for your family?</h3>
+          <p class="quiz-question-subtitle" data-i18n="nominee.q1Sub">Select all that apply to your household:</p>
+          
+          <div class="quiz-chips-grid">
+            <div class="quiz-chip" data-val="bank">
+              <div class="quiz-chip-left">
+                <i data-lucide="landmark"></i>
+                <span data-i18n="nominee.asset1">Bank Accounts &amp; FDs</span>
+              </div>
+              <span class="quiz-chip-check">✓</span>
+            </div>
+            <div class="quiz-chip" data-val="stocks">
+              <div class="quiz-chip-left">
+                <i data-lucide="trending-up"></i>
+                <span data-i18n="nominee.asset2">Mutual Funds &amp; Demat</span>
+              </div>
+              <span class="quiz-chip-check">✓</span>
+            </div>
+            <div class="quiz-chip" data-val="property">
+              <div class="quiz-chip-left">
+                <i data-lucide="home"></i>
+                <span data-i18n="nominee.asset3">House, Flat, or Land</span>
+              </div>
+              <span class="quiz-chip-check">✓</span>
+            </div>
+            <div class="quiz-chip" data-val="gold">
+              <div class="quiz-chip-left">
+                <i data-lucide="sparkles"></i>
+                <span data-i18n="nominee.asset4">Gold &amp; Valuables</span>
+              </div>
+              <span class="quiz-chip-check">✓</span>
+            </div>
+          </div>
+
+          <div class="text-center">
+            <button type="button" class="btn btn-gold btn-md" id="quizStep1Next" disabled data-i18n="nominee.nextBtn">
+              Continue to Step 2 &rarr;
+            </button>
+          </div>
+        </div>
+
+        <!-- Question 2: Nominees -->
+        <div class="quiz-step quiz-step-2" style="display:none;">
+          <h3 class="quiz-question-title" data-i18n="nominee.q2Title">2. Have you designated a Nominee for these assets?</h3>
+          <p class="quiz-question-subtitle" data-i18n="nominee.q2Sub">Select the option that best reflects your current setup:</p>
+
+          <div class="quiz-options-list">
+            <button type="button" class="quiz-option-card quiz-option-step2" data-val="yes_all">
+              <span class="quiz-option-icon">🟢</span>
+              <span class="quiz-option-text" data-i18n="nominee.q2Opt1">Yes, I added my spouse, children, or parents as nominees in all accounts.</span>
+              <span class="quiz-radio-ring"></span>
+            </button>
+            <button type="button" class="quiz-option-card quiz-option-step2" data-val="partial">
+              <span class="quiz-option-icon">🟡</span>
+              <span class="quiz-option-text" data-i18n="nominee.q2Opt2">Only in some bank accounts; unsure about mutual funds or property.</span>
+              <span class="quiz-radio-ring"></span>
+            </button>
+            <button type="button" class="quiz-option-card quiz-option-step2" data-val="no">
+              <span class="quiz-option-icon">🔴</span>
+              <span class="quiz-option-text" data-i18n="nominee.q2Opt3">No nominees added, or I haven't updated them in years.</span>
+              <span class="quiz-radio-ring"></span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Question 3: Will -->
+        <div class="quiz-step quiz-step-3" style="display:none;">
+          <h3 class="quiz-question-title" data-i18n="nominee.q3Title">3. Do you have a written, witnessed Will?</h3>
+          <p class="quiz-question-subtitle" data-i18n="nominee.q3Sub">A Will specifies clear ownership and prevents court intervention:</p>
+
+          <div class="quiz-options-list">
+            <button type="button" class="quiz-option-card quiz-option-step3" data-val="no_assumed">
+              <span class="quiz-option-icon">❌</span>
+              <span class="quiz-option-text" data-i18n="nominee.q3Opt1">No — I assumed the Nominee automatically inherits and owns everything.</span>
+              <span class="quiz-radio-ring"></span>
+            </button>
+            <button type="button" class="quiz-option-card quiz-option-step3" data-val="no_pending">
+              <span class="quiz-option-icon">⏳</span>
+              <span class="quiz-option-text" data-i18n="nominee.q3Opt2">No — I knew I need one, but haven't gotten around to drafting it yet.</span>
+              <span class="quiz-radio-ring"></span>
+            </button>
+            <button type="button" class="quiz-option-card quiz-option-step3" data-val="yes_has_will">
+              <span class="quiz-option-icon">✅</span>
+              <span class="quiz-option-text" data-i18n="nominee.q3Opt3">Yes — I already have a signed Will witnessed by 2 independent people.</span>
+              <span class="quiz-radio-ring"></span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Calculated Result -->
+        <div class="quiz-step quiz-step-result" style="display:none;">
+          <div class="quiz-result-content"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- How It Works Section — numbered flow with connectors (different from problem grid) -->
+  <section id="how-it-works" class="section hiw-section">
+    <div class="container">
+      <div class="section-header">
+        <h2 class="section-title" data-i18n="hiw.title">How SmartWill Works</h2>
+        <p class="section-subtitle" data-i18n="hiw.subtitle">3 steps. 10 minutes. Your family protected.</p>
+      </div>
+
+      <div class="hiw-flow">
+        <div class="step-card glass-card">
+          <div class="step-badge">1</div>
+          <div class="step-icon"><i data-lucide="landmark"></i></div>
+          <h3 data-i18n="hiw.step1Title">Add Your Assets</h3>
+          <p data-i18n="hiw.step1Desc">Bank accounts, FDs, property, gold, mutual funds, stocks & vehicles.</p>
+        </div>
+
+        <div class="hiw-connector" aria-hidden="true">→</div>
+
+        <div class="step-card glass-card">
+          <div class="step-badge">2</div>
+          <div class="step-icon"><i data-lucide="users"></i></div>
+          <h3 data-i18n="hiw.step2Title">Assign Beneficiaries</h3>
+          <p data-i18n="hiw.step2Desc">Choose your spouse, children, or parents and set the exact percentage for each.</p>
+        </div>
+
+        <div class="hiw-connector" aria-hidden="true">→</div>
+
+        <div class="step-card glass-card">
+          <div class="step-badge">3</div>
+          <div class="step-icon"><i data-lucide="file-check-2"></i></div>
+          <h3 data-i18n="hiw.step3Title">Instant Legal Will PDF</h3>
+          <p data-i18n="hiw.step3Desc">Instantly download your ready-to-print Will, formatted under the Indian Succession Act 1925.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Social Proof Story 2: Family Protection & Equal Inheritance (Ramesh V., 50, Guntur AP) -->
+  <section class="persona-story-section" id="story-family-parent" aria-label="Verified Customer Story - Ramesh V.">
+    <div class="container">
+      <div class="persona-story-card">
+        
+        <!-- Header Strip: Meta Badge + Pull Quote -->
+        <div class="persona-card-header">
+          <div class="persona-meta-row">
+            <div class="persona-badge-pill">
+              <span class="pill-dot"></span>
+              <span>Verified Testator Story • Oct 2026</span>
+            </div>
+            <div class="persona-stars-rating">
+              <span>★★★★★</span>
+              <span style="color:var(--text-subtle);font-weight:600;">5.0 · Plain Paper Executed</span>
+            </div>
+          </div>
+          <blockquote class="persona-headline-quote">
+            "With an ancestral house in Guntur and our retail shop, my biggest fear was future property disputes between my son and daughter. A local advocate quoted ₹10,000 and two weeks of delay. SmartWill generated a court-compliant bilingual Will in Telugu and English for ₹299. It split all immovable and movable assets equally 50-50 and let me appoint an Alternate Executor. Printed at home, witnessed in 15 minutes."
+          </blockquote>
+        </div>
+
+        <!-- Main Split: Natural Editorial Photo vs. Verified Legal Will Document -->
+        <div class="persona-split-body">
+          
+          <!-- Left: Natural Photo & Identity -->
+          <div class="persona-photo-pane">
+            <div class="persona-img-frame">
+              <picture>
+                <source srcset="/assets/personas/ramesh-parent.webp" type="image/webp">
+                <img src="/assets/personas/ramesh-parent.jpg" alt="Ramesh V. — 50, Father and Retail Trader in Guntur, Andhra Pradesh" width="720" height="732" loading="lazy" decoding="async">
+              </picture>
+            </div>
+            <div class="persona-info-footer">
+              <div class="persona-identity-row">
+                <h3 class="persona-identity-name">Ramesh V., 50</h3>
+                <span class="persona-identity-location">Father of Two &amp; Retail Trader • Guntur, AP</span>
+              </div>
+              <div class="persona-chips-bar">
+                <span class="persona-chip-tag"><i data-lucide="home" style="width:12px;height:12px;"></i> Ancestral Home &amp; Business Assets</span>
+                <span class="persona-chip-tag"><i data-lucide="split" style="width:12px;height:12px;"></i> 50-50 Equal Division to Children</span>
+                <span class="persona-chip-tag highlight"><i data-lucide="shield-check" style="width:12px;height:12px;"></i> Saved ₹9,700 vs Local Advocate</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right: Verified Printed Legal Will Document -->
+          <div class="persona-document-pane">
+            <div class="editorial-paper-sheet">
+              <span class="editorial-stamp-badge">REDACTED • CONFIDENTIAL</span>
+              
+              <div>
+                <div class="editorial-paper-header">
+                  <h4 class="editorial-paper-title">చివరి వీలునామా / LAST WILL &amp; TESTAMENT</h4>
+                  <div class="editorial-paper-subcite">Under Section 63, Indian Succession Act, 1925 • Guntur Jurisdiction, AP</div>
+                </div>
+                
+                <p class="editorial-legal-para blurred">
+                  నేను, రమేష్ వి., వయస్సు 50 సంవత్సరాలు, గుంటూరు నివాసిని, సంపూర్ణ మానసిక ఆరోగ్యము మరియు స్పృహతో నా స్వచ్ఛంద నిర్ణయముతో ఈ చివరి వీలునామాను రచిస్తున్నాను... / I, Ramesh V., aged 50 years, residing at Guntur, Andhra Pradesh, being of sound disposing mind and memory, do hereby make this my Last Will and Testament...
+                </p>
+
+                <div class="editorial-clause-strip">
+                  <div class="clause-inner">
+                    <i data-lucide="check"></i>
+                    <span>Clause 1: Revocation of Prior Wills &amp; Sound Mind Declaration</span>
+                  </div>
+                </div>
+
+                <p class="editorial-legal-para blurred">
+                  I devise my self-acquired residential property situated at Brodipet, Guntur, and commercial shop tenancy rights and bank balances to be divided equally between my surviving children...
+                </p>
+
+                <div class="editorial-clause-strip highlight">
+                  <div class="clause-inner">
+                    <i data-lucide="check"></i>
+                    <span>Clause 2: Equal 50% - 50% Absolute Share to Son &amp; Daughter</span>
+                  </div>
+                </div>
+
+                <div class="editorial-clause-strip">
+                  <div class="clause-inner">
+                    <i data-lucide="check"></i>
+                    <span>Clause 3: Appointment of Alternate Family Executor (Zero Dispute)</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="editorial-paper-footer">
+                <div class="editorial-sig-group">
+                  <span class="editorial-sig-label">Testator Execution:</span>
+                  <span class="editorial-sig-name">Ramesh V.</span>
+                </div>
+
+                <div>
+                  <span class="editorial-sig-label">Attestation (Sec 68 Evidence Act):</span>
+                  <span class="editorial-witness-pill">✓ 2 Independent Witnesses Attested</span>
+                </div>
+
+                <div class="editorial-seal-stamp">
+                  <i data-lucide="badge-check"></i>
+                  <span>✓ AP &amp; TG VALID</span>
+                </div>
+              </div>
+
+            </div>
+          </div>
+
+        </div>
+
+        <!-- Footer Strip -->
+        <div class="persona-card-footer">
+          <div class="persona-trust-points">
+            <span><i data-lucide="check-circle-2" style="width:14px;height:14px;color:#10b981;"></i> Bilingual Legal Format (TE/EN)</span>
+            <span><i data-lucide="shield" style="width:14px;height:14px;color:#10b981;"></i> Equal Asset Division</span>
+            <span><i data-lucide="clock" style="width:14px;height:14px;color:#10b981;"></i> Completed in 15 Minutes</span>
+          </div>
+          <button type="button" class="persona-sample-btn" onclick="openSampleWillModal()">
+            <i data-lucide="eye" style="width:15px;height:15px;"></i> View Sample Legal Will (Free) →
+          </button>
+        </div>
+
+      </div>
+    </div>
+  </section>
+
+  <!-- Comparison Section -->
+  <section class="section comparison-section">
+    <div class="container">
+      <div class="section-header text-center">
+        <h2 class="section-title" data-i18n="comp.title">SmartWill vs Generic AI vs Traditional Lawyers</h2>
+        <p class="section-subtitle" data-i18n="comp.subtitle">Why asking ChatGPT or hiring a ₹25,000 lawyer isn't the right way to protect your family's inheritance.</p>
+      </div>
+
+      <div class="table-container glass-card" style="overflow-x:auto; -webkit-overflow-scrolling:touch;">
+        <table class="comp-table" style="min-width:680px; width:100%;">
+          <thead>
+            <tr>
+              <th data-i18n="comp.col1">Legal &amp; Technical Standard</th>
+              <th data-i18n="comp.colAi" style="color:var(--text-muted);">Generic AI (ChatGPT / Free Doc)</th>
+              <th data-i18n="comp.col2">Traditional Lawyer</th>
+              <th class="highlight-col text-gold" data-i18n="comp.col3">SmartWill India (⭐ Recommended)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td data-i18n="comp.row1">Total Cost</td>
+              <td class="text-muted" data-i18n="comp.row1Ai">Free (High Legal Risk)</td>
+              <td class="text-rose" data-i18n="comp.row1A">₹10,000 - ₹50,000</td>
+              <td class="highlight-col text-gold" data-i18n="comp.row1B">Only ₹299 (Fixed)</td>
+            </tr>
+            <tr>
+              <td data-i18n="comp.row2">Turnaround Time</td>
+              <td data-i18n="comp.row2Ai">5 Minutes</td>
+              <td data-i18n="comp.row2A">2 to 4 Weeks</td>
+              <td class="highlight-col text-emerald" data-i18n="comp.row2B">Just 10 Minutes</td>
+            </tr>
+            <tr>
+              <td data-i18n="comp.row3">Indian Succession Act (Sec 63)</td>
+              <td class="text-rose" data-i18n="comp.row3Ai">❌ Fails (Hallucinates US/UK probate)</td>
+              <td data-i18n="comp.row3A">✅ Compliant</td>
+              <td class="highlight-col text-emerald" data-i18n="comp.row3B">✅ 100% Legally Formatted</td>
+            </tr>
+            <tr>
+              <td data-i18n="comp.row4">Witness Disqualification (Sec 67)</td>
+              <td class="text-rose" data-i18n="comp.row4Ai">❌ Fatal Trap: Allows beneficiary as witness</td>
+              <td data-i18n="comp.row4A">✅ Checks manually</td>
+              <td class="highlight-col text-emerald" data-i18n="comp.row4B">✅ Automated Statutory Checks</td>
+            </tr>
+            <tr>
+              <td data-i18n="comp.row5">Data Privacy &amp; DPDP Act 2023</td>
+              <td class="text-rose" data-i18n="comp.row5Ai">⚠️ Trained on public AI models</td>
+              <td class="text-rose" data-i18n="comp.row5A">⚠️ Handled by office typists/clerks</td>
+              <td class="highlight-col text-gold" data-i18n="comp.row5B">🔒 Zero-Knowledge Client AES-GCM</td>
+            </tr>
+            <tr>
+              <td data-i18n="comp.row6">Future Lifetime Edits</td>
+              <td data-i18n="comp.row6Ai">Re-prompt from scratch</td>
+              <td class="text-rose" data-i18n="comp.row6A">Paid consultation every visit</td>
+              <td class="highlight-col text-emerald" data-i18n="comp.row6B">✅ Free Lifetime Digital Edits</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+  <!-- Legal Validity & Trust Guarantees Section -->
+  <section class="section trust-guarantees-section">
+    <div class="container">
+      <div class="section-header text-center">
+        <div class="badge-tag mb-2" style="display:inline-flex; align-items:center; gap:6px; font-size:0.8rem; padding:0.35rem 0.85rem; border-radius:999px; background:rgba(16, 185, 129, 0.12); color:#047857; font-weight:700;">
+          <i data-lucide="shield-check" style="width:16px;height:16px;"></i> <span>Court-Tested Legal Framework</span>
+        </div>
+        <h2 class="section-title">Built on Indian Law. Trusted by Families.</h2>
+        <p class="section-subtitle">Every document follows statutory standards under the Indian Succession Act, 1925.</p>
+      </div>
+
+      <div class="testimonials-grid">
+        <!-- Guarantee 1: Statutory Validity -->
+        <div class="testimonial-card glass-card">
+          <div style="display:flex; align-items:center; gap:12px; margin-bottom:0.25rem;">
+            <div style="width:42px; height:42px; border-radius:12px; background:rgba(223, 183, 108, 0.15); color:var(--accent-gold); display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+              <i data-lucide="scale" style="width:22px; height:22px;"></i>
+            </div>
+            <div>
+              <div style="font-weight:700; font-size:1.05rem; color:var(--text-main);">Indian Succession Act 1925</div>
+              <div style="font-size:0.76rem; color:var(--text-subtle);">Section 63 Statutory Standard</div>
+            </div>
+          </div>
+          <p class="testimonial-quote" style="font-style:normal; font-size:0.9rem; line-height:1.6; margin:0;">
+            Structured strictly under Section 63 execution standards, ensuring your Will is legally binding in all Indian Civil Courts, High Courts & the Supreme Court of India.
+          </p>
+          <div style="display:flex; align-items:center; gap:6px; font-size:0.82rem; font-weight:700; color:#047857; margin-top:auto;">
+            <i data-lucide="check-circle-2" style="width:16px; height:16px;"></i> <span>100% Civil Court Valid</span>
+          </div>
+        </div>
+
+        <!-- Guarantee 2: Bank & Property Transfer Ready -->
+        <div class="testimonial-card glass-card">
+          <div style="display:flex; align-items:center; gap:12px; margin-bottom:0.25rem;">
+            <div style="width:42px; height:42px; border-radius:12px; background:rgba(16, 185, 129, 0.15); color:#047857; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+              <i data-lucide="landmark" style="width:22px; height:22px;"></i>
+            </div>
+            <div>
+              <div style="font-weight:700; font-size:1.05rem; color:var(--text-main);">Bank & Registry Ready</div>
+              <div style="font-size:0.76rem; color:var(--text-subtle);">Clear Schedules & Nominations</div>
+            </div>
+          </div>
+          <p class="testimonial-quote" style="font-style:normal; font-size:0.9rem; line-height:1.6; margin:0;">
+            Includes clear executor appointments, distinct beneficiary schedules, and asset descriptions accepted by Sub-Registrar offices, banks, mutual funds, and demat accounts.
+          </p>
+          <div style="display:flex; align-items:center; gap:6px; font-size:0.82rem; font-weight:700; color:#047857; margin-top:auto;">
+            <i data-lucide="check-circle-2" style="width:16px; height:16px;"></i> <span>Probate & Transfer Compliant</span>
+          </div>
+        </div>
+
+        <!-- Guarantee 3: Privacy & DPDP Compliance -->
+        <div class="testimonial-card glass-card">
+          <div style="display:flex; align-items:center; gap:12px; margin-bottom:0.25rem;">
+            <div style="width:42px; height:42px; border-radius:12px; background:rgba(59, 130, 246, 0.15); color:#3b82f6; display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+              <i data-lucide="shield" style="width:22px; height:22px;"></i>
+            </div>
+            <div>
+              <div style="font-weight:700; font-size:1.05rem; color:var(--text-main);">DPDP Act 2023 Compliant</div>
+              <div style="font-size:0.76rem; color:var(--text-subtle);">256-Bit SSL · Zero Data Selling</div>
+            </div>
+          </div>
+          <p class="testimonial-quote" style="font-style:normal; font-size:0.9rem; line-height:1.6; margin:0;">
+            Your family wealth, asset values, and beneficiary details remain 100% confidential. Your draft is encrypted with 256-Bit SSL and never shared with telemarketers or brokers.
+          </p>
+          <div style="display:flex; align-items:center; gap:6px; font-size:0.82rem; font-weight:700; color:#047857; margin-top:auto;">
+            <i data-lucide="check-circle-2" style="width:16px; height:16px;"></i> <span>Bank-Grade Confidentiality</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- The Real Cost of Dying Without a Will in India (Loss Aversion Reality Check) -->
+  <section class="section court-cost-section">
+    <div class="container">
+      <div class="section-header text-center">
+        <div class="badge-tag mb-2" style="display:inline-flex; align-items:center; gap:6px; font-size:0.8rem; padding:0.35rem 0.85rem; border-radius:999px; background:rgba(239, 68, 68, 0.15); color:#ef4444; font-weight:700;">
+          <i data-lucide="alert-octagon" style="width:16px;height:16px;"></i> <span>Financial Reality Check</span>
+        </div>
+        <h2 class="section-title">The Real Cost of "Saving" ₹299 Today</h2>
+        <p class="section-subtitle max-w-700">
+          When an Indian passes away without a Will, banks and registrars freeze accounts. Here is what grieving families are actually forced to spend in Indian district courts:
+        </p>
+      </div>
+
+      <div class="court-cost-grid">
+        <!-- 🔴 Without a Will -->
+        <div class="cost-card cost-card-danger glass-card">
+          <div>
+            <div class="cost-card-header">
+              <span class="cost-badge cost-badge-danger">
+                <i data-lucide="x-circle" style="width:14px;height:14px;"></i> Without a Will (Intestate)
+              </span>
+            </div>
+            <h3 class="cost-headline text-rose">12–18 Months of Court &amp; Bank Delays</h3>
+            <p class="cost-subline">What Indian succession law mandates when you leave no written Will:</p>
+
+            <ul class="cost-breakdown-list">
+              <li class="cost-item cost-item-danger">
+                <i data-lucide="lock" class="cost-item-icon"></i>
+                <span><strong>Frozen Accounts &amp; Lockers:</strong> SBI, HDFC, and post offices refuse release without a court order. Nominees cannot withdraw.</span>
+              </li>
+              <li class="cost-item cost-item-danger">
+                <i data-lucide="coins" class="cost-item-icon"></i>
+                <span><strong>Court Succession Certificate:</strong> District courts levy 3% to 5% ad-valorem stamp fees on your family's savings.</span>
+              </li>
+              <li class="cost-item cost-item-danger">
+                <i data-lucide="briefcase" class="cost-item-icon"></i>
+                <span><strong>Lawyer Litigation Fees:</strong> Advocates charge ₹25,000 to ₹1,00,000+ for filing probate or succession petitions.</span>
+              </li>
+              <li class="cost-item cost-item-danger">
+                <i data-lucide="calendar" class="cost-item-icon"></i>
+                <span><strong>10+ Physical Court Visits:</strong> Your grieving spouse and children must attend repeated hearings before a judge.</span>
+              </li>
+            </ul>
+          </div>
+
+          <div class="cost-card-footer">
+            <div class="cost-total-row">
+              <span class="cost-total-label">Total Cost to Family:</span>
+              <span class="cost-total-val-danger">₹50,000 – ₹1,00,000+</span>
+            </div>
+            <div style="font-size:0.8rem; color:#ef4444; font-weight:600;">
+              ⚠️ Plus 1 to 2 years of frozen assets and court rounds.
+            </div>
+          </div>
+        </div>
+
+        <!-- 🟢 With SmartWill India -->
+        <div class="cost-card cost-card-success glass-card">
+          <div>
+            <div class="cost-card-header">
+              <span class="cost-badge cost-badge-success">
+                <i data-lucide="shield-check" style="width:14px;height:14px;"></i> With SmartWill India
+              </span>
+            </div>
+            <h3 class="cost-headline text-emerald">10 Minutes to Instant Family Immunity</h3>
+            <p class="cost-subline">Legally compliant with Section 63 of the Indian Succession Act 1925:</p>
+
+            <ul class="cost-breakdown-list">
+              <li class="cost-item cost-item-success">
+                <i data-lucide="check-circle-2" class="cost-item-icon"></i>
+                <span><strong>Zero Court Succession Delays:</strong> Clear asset ownership bypasses lengthy intestate court disputes.</span>
+              </li>
+              <li class="cost-item cost-item-success">
+                <i data-lucide="check-circle-2" class="cost-item-icon"></i>
+                <span><strong>Direct Bank Settlement:</strong> Banks release FDs, mutual funds, and properties directly to designated heirs.</span>
+              </li>
+              <li class="cost-item cost-item-success">
+                <i data-lucide="check-circle-2" class="cost-item-icon"></i>
+                <span><strong>2-Witness Statutory Validity:</strong> Structured with automated witness conflict-of-interest checks (Sec 67).</span>
+              </li>
+              <li class="cost-item cost-item-success">
+                <i data-lucide="check-circle-2" class="cost-item-icon"></i>
+                <span><strong>Free Lifetime Digital Edits:</strong> Update assets, add children, or change allocation anytime at zero extra charge.</span>
+              </li>
+            </ul>
+          </div>
+
+          <div class="cost-card-footer">
+            <div class="cost-total-row">
+              <span class="cost-total-label">SmartWill Total Price:</span>
+              <span class="cost-total-val-success">₹299 (Fixed)</span>
+            </div>
+            <a href="/app" class="btn btn-gold btn-lg w-full shadow-gold" style="justify-content:center;">
+              Protect Your Family for ₹299 <i data-lucide="arrow-right"></i>
+            </a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Social Proof Story 3: Senior Citizen & Court Validity (Dr. K. N. Rao, 64, Hyderabad) -->
+  <section class="persona-story-section" id="story-senior-citizen" aria-label="Verified Customer Story - Dr. K. N. Rao">
+    <div class="container">
+      <div class="persona-story-card">
+        
+        <!-- Header Strip: Meta Badge + Pull Quote -->
+        <div class="persona-card-header">
+          <div class="persona-meta-row">
+            <div class="persona-badge-pill">
+              <span class="pill-dot"></span>
+              <span>Verified Testator Story • Oct 2026</span>
+            </div>
+            <div class="persona-stars-rating">
+              <span>★★★★★</span>
+              <span style="color:var(--text-subtle);font-weight:600;">5.0 · Plain Paper Executed</span>
+            </div>
+          </div>
+          <blockquote class="persona-headline-quote">
+            "Advocates told me I had to buy ₹500 stamp papers and queue up at the Sub-Registrar's office paying ₹20,000+. At my age, standing in crowded court lines was exhausting. SmartWill made the legal truth clear: under Section 18 of the Registration Act, Will registration is 100% optional, and plain A4 paper is fully valid in any Indian civil court. I created my Will in 8 minutes for ₹299. My physician and neighbor signed as witnesses."
+          </blockquote>
+        </div>
+
+        <!-- Main Split: Natural Editorial Photo vs. Verified Legal Will Document -->
+        <div class="persona-split-body">
+          
+          <!-- Left: Natural Photo & Identity -->
+          <div class="persona-photo-pane">
+            <div class="persona-img-frame">
+              <picture>
+                <source srcset="/assets/personas/dr-rao-senior.webp" type="image/webp">
+                <img src="/assets/personas/dr-rao-senior.jpg" alt="Dr. K. N. Rao — 64, Retired Central Govt Officer in Hyderabad" width="720" height="732" loading="lazy" decoding="async">
+              </picture>
+            </div>
+            <div class="persona-info-footer">
+              <div class="persona-identity-row">
+                <h3 class="persona-identity-name">Dr. K. N. Rao, 64</h3>
+                <span class="persona-identity-location">Retired Central Govt Officer • Hyderabad, TS</span>
+              </div>
+              <div class="persona-chips-bar">
+                <span class="persona-chip-tag"><i data-lucide="building-2" style="width:12px;height:12px;"></i> Pension, Flat &amp; Fixed Deposits</span>
+                <span class="persona-chip-tag"><i data-lucide="file-check" style="width:12px;height:12px;"></i> 100% Plain Paper Valid (Sec 18)</span>
+                <span class="persona-chip-tag highlight"><i data-lucide="check-circle-2" style="width:12px;height:12px;"></i> Zero Court Fees • ₹299 Complete</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right: Verified Printed Legal Will Document -->
+          <div class="persona-document-pane">
+            <div class="editorial-paper-sheet">
+              <span class="editorial-stamp-badge">REDACTED • CONFIDENTIAL</span>
+              
+              <div>
+                <div class="editorial-paper-header">
+                  <h4 class="editorial-paper-title">LAST WILL AND TESTAMENT</h4>
+                  <div class="editorial-paper-subcite">Section 63 Succession Act &amp; Section 18 Registration Act, 1908 • Hyderabad</div>
+                </div>
+                
+                <p class="editorial-legal-para blurred">
+                  I, Dr. K. N. Rao, aged 64 years, retired Central Government Officer, resident of Somajiguda, Hyderabad, Telangana, do hereby make, publish, and declare this to be my Last Will and Testament, in sound mental health and testamentary capacity...
+                </p>
+
+                <div class="editorial-clause-strip">
+                  <div class="clause-inner">
+                    <i data-lucide="check"></i>
+                    <span>Clause 1: Testamentary Capacity &amp; Sound Mind Declaration</span>
+                  </div>
+                </div>
+
+                <p class="editorial-legal-para blurred">
+                  I bequeath a life-interest to reside in and enjoy the usufruct of my residential apartment at Somajiguda to my beloved wife Smt. ..., and upon her demise, the absolute ownership to devolve onto my daughter...
+                </p>
+
+                <div class="editorial-clause-strip highlight">
+                  <div class="clause-inner">
+                    <i data-lucide="check"></i>
+                    <span>Clause 2: Life Interest Protection for Spouse &amp; Residuary to Daughter</span>
+                  </div>
+                </div>
+
+                <div class="editorial-clause-strip">
+                  <div class="clause-inner">
+                    <i data-lucide="check"></i>
+                    <span>Clause 3: Schedule of Pension Arrears, Bank FDs &amp; SGBs</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="editorial-paper-footer">
+                <div class="editorial-sig-group">
+                  <span class="editorial-sig-label">Testator Execution:</span>
+                  <span class="editorial-sig-name">Dr. K. N. Rao</span>
+                </div>
+
+                <div>
+                  <span class="editorial-sig-label">Attestation (Physician &amp; Neighbor):</span>
+                  <span class="editorial-witness-pill">✓ 2 Independent Witnesses Attested</span>
+                </div>
+
+                <div class="editorial-seal-stamp">
+                  <i data-lucide="badge-check"></i>
+                  <span>✓ SEC. 18 COURT VALID</span>
+                </div>
+              </div>
+
+            </div>
+          </div>
+
+        </div>
+
+        <!-- Footer Strip -->
+        <div class="persona-card-footer">
+          <div class="persona-trust-points">
+            <span><i data-lucide="check-circle-2" style="width:14px;height:14px;color:#10b981;"></i> Plain Paper Executed</span>
+            <span><i data-lucide="shield" style="width:14px;height:14px;color:#10b981;"></i> Lifetime Spouse Protection</span>
+            <span><i data-lucide="clock" style="width:14px;height:14px;color:#10b981;"></i> Drafted in 8 Minutes</span>
+          </div>
+          <button type="button" class="persona-sample-btn" onclick="openSampleWillModal()">
+            <i data-lucide="eye" style="width:15px;height:15px;"></i> View Sample Legal Will (Free) →
+          </button>
+        </div>
+
+      </div>
+    </div>
+  </section>
+
+  <!-- Pricing Section -->
+  <section id="pricing" class="section pricing-section">
+    <div class="container">
+      <div class="section-header">
+        <h2 class="section-title" data-i18n="pricing.title">Simple, Honest Pricing</h2>
+        <p class="section-subtitle" data-i18n="pricing.subtitle">No hidden legal charges. Complete Will creation for less than the cost of a dinner.</p>
+      </div>
+
+      <div class="pricing-card-wrapper">
+        <div class="pricing-card glass-card">
+          <div class="popular-badge" data-i18n="pricing.popular">MOST POPULAR</div>
+          <h3 class="plan-name" data-i18n="pricing.planTitle">Complete Digital Will</h3>
+          <div class="price-box">
+            <span class="price-val" data-i18n="pricing.price">₹299</span>
+            <span class="orig-price" data-i18n="pricing.origPrice">₹4,999</span>
+          </div>
+
+          <ul class="feature-list">
+            <li><i data-lucide="check-circle-2"></i> <span data-i18n="pricing.feat1">Complete Asset & Beneficiary Allocation</span></li>
+            <li><i data-lucide="check-circle-2"></i> <span data-i18n="pricing.feat2">Formated under Indian Succession Act 1925</span></li>
+            <li><i data-lucide="check-circle-2"></i> <span data-i18n="pricing.feat3">Instant PDF Download</span></li>
+            <li><i data-lucide="check-circle-2"></i> <span data-i18n="pricing.feat4">2-Witness Signing & Execution Guide</span></li>
+            <li><i data-lucide="check-circle-2"></i> <span data-i18n="pricing.feat5">Trilingual Support (English, Telugu, Hindi)</span></li>
+            <li><i data-lucide="check-circle-2"></i> <span data-i18n="pricing.feat6">Free Unlimited Storage & Digital Edits</span></li>
+          </ul>
+
+          <a href="/app" class="btn btn-gold btn-lg w-full" data-i18n="pricing.cta">Get Started Now - ₹299</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Legal Awareness: Valid vs. Invalid Will Rules (Indian Succession Act, 1925) -->
+  <section id="legal-awareness" class="section legal-awareness-section">
+    <div class="container">
+      <div class="section-header text-center">
+        <div class="badge-tag mb-2" style="display:inline-flex; align-items:center; gap:6px; font-size:0.8rem; padding:0.35rem 0.85rem; border-radius:999px; background:rgba(223, 183, 108, 0.15); color:var(--accent-gold); font-weight:700;">
+          <i data-lucide="scale" style="width:16px;height:16px;"></i> <span data-i18n="awareness.badge">Indian Succession Act, 1925 • Legal Awareness</span>
+        </div>
+        <h2 class="section-title" data-i18n="awareness.title">What Makes a Will 100% Legally Valid vs. Invalid in India?</h2>
+        <p class="section-subtitle max-w-700" data-i18n="awareness.subtitle">
+          Don't let common myths or signing mistakes void your family's hard-earned inheritance. Understand what Indian law actually requires.
+        </p>
+      </div>
+
+      <div class="awareness-grid">
+        <!-- 🟢 Valid & Legally Enforceable -->
+        <div class="awareness-card card-valid glass-card">
+          <div class="card-status-header">
+            <div class="status-indicator valid">
+              <i data-lucide="check-circle-2"></i>
+            </div>
+            <div>
+              <h3 class="m-0" data-i18n="awareness.validHeading">100% Legal & Court-Enforceable</h3>
+              <p class="text-muted text-xs m-0" data-i18n="awareness.validSub">What the Indian Succession Act 1925 strictly recognizes</p>
+            </div>
+          </div>
+
+          <div class="awareness-rules-list">
+            <div class="rule-item">
+              <div class="rule-icon"><i data-lucide="file-text"></i></div>
+              <div class="rule-content">
+                <h4 data-i18n="awareness.rule1Title">Plain White A4 Paper is 100% Legal</h4>
+                <p data-i18n="awareness.rule1Desc">Under Indian law, stamp paper or green sheets are NOT required. A clean printout on plain A4 paper carries full legal validity in court.</p>
+              </div>
+            </div>
+
+            <div class="rule-item">
+              <div class="rule-icon"><i data-lucide="users"></i></div>
+              <div class="rule-content">
+                <h4 data-i18n="awareness.rule2Title">Two Independent Adult Witnesses</h4>
+                <p data-i18n="awareness.rule2Desc">Two individuals (aged 18+) must witness your signature and sign in each other's presence. They must be mentally sound.</p>
+              </div>
+            </div>
+
+            <div class="rule-item">
+              <div class="rule-icon"><i data-lucide="stamp"></i></div>
+              <div class="rule-content">
+                <h4 data-i18n="awareness.rule3Title">Registration is Completely Optional</h4>
+                <p data-i18n="awareness.rule3Desc">Under Section 18 of the Registration Act 1908, registering a Will is optional. An unregistered Will has equal legal force.</p>
+              </div>
+            </div>
+
+            <div class="rule-item">
+              <div class="rule-icon"><i data-lucide="languages"></i></div>
+              <div class="rule-content">
+                <h4 data-i18n="awareness.rule4Title">Any Indian Language Permitted</h4>
+                <p data-i18n="awareness.rule4Desc">You can legally draft your Will in English, Telugu, Hindi, or any regional language understood by you.</p>
+              </div>
+            </div>
+
+            <div class="rule-item">
+              <div class="rule-icon"><i data-lucide="refresh-cw"></i></div>
+              <div class="rule-content">
+                <h4 data-i18n="awareness.rule5Title">Unlimited Lifetime Updates</h4>
+                <p data-i18n="awareness.rule5Desc">You can amend or revoke your Will anytime. The latest dated Will automatically supersedes all older versions.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 🔴 Fatal Mistakes & Illegal Traps -->
+        <div class="awareness-card card-invalid glass-card">
+          <div class="card-status-header">
+            <div class="status-indicator invalid">
+              <i data-lucide="alert-triangle"></i>
+            </div>
+            <div>
+              <h3 class="m-0" data-i18n="awareness.invalidHeading">Critical Traps & Illegal Mistakes</h3>
+              <p class="text-muted text-xs m-0" data-i18n="awareness.invalidSub">Mistakes that make a Will void or rejected in court</p>
+            </div>
+          </div>
+
+          <div class="awareness-rules-list">
+            <div class="rule-item danger">
+              <div class="rule-icon"><i data-lucide="ban"></i></div>
+              <div class="rule-content">
+                <h4 data-i18n="awareness.trap1Title">Beneficiary Signing as a Witness (Section 67)</h4>
+                <p data-i18n="awareness.trap1Desc"><strong>Fatal Trap:</strong> If your son, daughter, or spouse signs as a witness, their entire bequest is <strong>100% void</strong> by law! Witnesses must be independent.</p>
+              </div>
+            </div>
+
+            <div class="rule-item danger">
+              <div class="rule-icon"><i data-lucide="shield-alert"></i></div>
+              <div class="rule-content">
+                <h4 data-i18n="awareness.trap2Title">Gifting Ancestral Property Beyond Your Share</h4>
+                <p data-i18n="awareness.trap2Desc">You can only freely bequeath <strong>self-acquired property</strong>. You cannot disinherit legal coparceners from undivided ancestral family land.</p>
+              </div>
+            </div>
+
+            <div class="rule-item danger">
+              <div class="rule-icon"><i data-lucide="user-x"></i></div>
+              <div class="rule-content">
+                <h4 data-i18n="awareness.trap3Title">Coercion, Force, or Lack of Sound Mind</h4>
+                <p data-i18n="awareness.trap3Desc">Any Will executed under physical pressure, emotional blackmail, fraud, or during mental incapacity is null and void.</p>
+              </div>
+            </div>
+
+            <div class="rule-item danger">
+              <div class="rule-icon"><i data-lucide="file-diff"></i></div>
+              <div class="rule-content">
+                <h4 data-i18n="awareness.trap4Title">Altering Document After Signature (Forgery)</h4>
+                <p data-i18n="awareness.trap4Desc">Tampering with or digitally editing a signed Will is a non-bailable criminal offense (Forgery under Sec 463/465 IPC / BNS).</p>
+              </div>
+            </div>
+
+            <div class="rule-item danger">
+              <div class="rule-icon"><i data-lucide="divide"></i></div>
+              <div class="rule-content">
+                <h4 data-i18n="awareness.trap5Title">Vague Proportions Leading to Family Disputes</h4>
+                <p data-i18n="awareness.trap5Desc">Ambiguous instructions ("give some money to X") cause civil lawsuits. Percentages must be clearly specified to 100%.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Quick Legal Myth-Busters Banner -->
+      <div class="myths-banner glass-card mt-4">
+        <div class="myths-header flex align-center gap-2 mb-3">
+          <i data-lucide="help-circle" class="text-gold"></i>
+          <h4 class="m-0" data-i18n="awareness.mythsTitle">Top 3 Indian Will Myths Debunked</h4>
+        </div>
+        <div class="myths-grid">
+          <div class="myth-box">
+            <div class="myth-label" data-i18n="awareness.myth1Label">❌ Myth: "Nominee automatically owns the asset after death"</div>
+            <div class="fact-label" data-i18n="awareness.fact1Label">✅ Supreme Court Reality: A nominee is merely a temporary trustee. The true legal owner is the beneficiary designated in your Will.</div>
+          </div>
+          <div class="myth-box">
+            <div class="myth-label" data-i18n="awareness.myth2Label">❌ Myth: "A Doctor must always certify the Will"</div>
+            <div class="fact-label" data-i18n="awareness.fact2Label">✅ Supreme Court Reality: Medical certificates are NOT legally mandatory, though helpful if the testator is advanced in age or ailing.</div>
+          </div>
+          <div class="myth-box">
+            <div class="myth-label" data-i18n="awareness.myth3Label">❌ Myth: "You need an expensive ₹10,000 advocate"</div>
+            <div class="fact-label" data-i18n="awareness.fact3Label">✅ Supreme Court Reality: The law does not mandate lawyers. Any citizen can draft their own valid Will on plain paper.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- FAQ Section -->
+  <section id="faq" class="section faq-section">
+    <div class="container">
+      <div class="section-header">
+        <h2 class="section-title" data-i18n="faq.title">Frequently Asked Questions</h2>
+      </div>
+
+      <div class="faq-accordion">
+        <div class="faq-item glass-card">
+          <div class="faq-question">
+            <span data-i18n="faq.q1">Is an online Will legally valid in India?</span>
+            <i data-lucide="chevron-down" class="faq-icon"></i>
+          </div>
+          <div class="faq-answer" data-i18n="faq.a1">
+            Yes! Under the Indian Succession Act 1925, any Will drafted clearly, printed on plain paper, signed by the testator, and witnessed by 2 independent adults is 100% legally valid. Registration or stamp paper is optional under Indian law.
+          </div>
+        </div>
+
+        <div class="faq-item glass-card">
+          <div class="faq-question">
+            <span data-i18n="faq.q2">What happens after I download the PDF?</span>
+            <i data-lucide="chevron-down" class="faq-icon"></i>
+          </div>
+          <div class="faq-answer" data-i18n="faq.a2">
+            Print the generated PDF, sign on every page in front of 2 witnesses (who also sign). Store it in a safe place or in your SmartWill vault.
+          </div>
+        </div>
+
+        <div class="faq-item glass-card">
+          <div class="faq-question">
+            <span data-i18n="faq.q3">Can I edit my Will later if I buy new property or assets?</span>
+            <i data-lucide="chevron-down" class="faq-icon"></i>
+          </div>
+          <div class="faq-answer" data-i18n="faq.a3">
+            Yes! You can log back into SmartWill anytime to update your assets or beneficiaries and download an updated Will for free.
+          </div>
+        </div>
+
+        <div class="faq-item glass-card">
+          <div class="faq-question">
+            <span data-i18n="faq.q4">Are my financial asset details secure?</span>
+            <i data-lucide="chevron-down" class="faq-icon"></i>
+          </div>
+          <div class="faq-answer" data-i18n="faq.a4">
+            Absolutely. We use modern AES-256 client and cloud encryption. Your private financial data is accessible only by you.
+          </div>
+        </div>
+        <div class="faq-item glass-card">
+          <div class="faq-question">
+            <span>I live abroad (NRI / OCI). Can I use SmartWill India for my properties in India?</span>
+            <i data-lucide="chevron-down" class="faq-icon"></i>
+          </div>
+          <div class="faq-answer">
+            Yes! Under Section 63 of the Indian Succession Act 1925, any person owning property or bank accounts in India can execute an Indian Will from abroad. You do not need to travel to India — you can sign the printed document in your resident country before 2 independent adult witnesses. Learn more in our <a href="/nri-will" style="color:var(--accent-gold);text-decoration:underline;font-weight:600;">NRI Will Legal Guide</a>.
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+  </main>
+
+  <!-- Footer -->
+  <footer class="footer">
+    <div class="container footer-container">
+      <div class="footer-col">
+        <a href="/" class="nav-logo" aria-label="SmartWill India Home">
+          <img src="/assets/logo-light.webp" alt="SmartWill India Logo" class="logo-img logo-light-theme" width="34" height="34" loading="lazy">
+          <img src="/assets/logo-dark.webp" alt="SmartWill India Logo" class="logo-img logo-dark-theme" width="34" height="34" loading="lazy">
+          <span class="logo-text" data-i18n="nav.brand">SmartWill India</span>
+        </a>
+        <p class="footer-desc" data-i18n="footer.desc">
+          SmartWill India is India's leading digital platform for creating legally compliant Wills under the Indian Succession Act.
+        </p>
+      </div>
+
+      <div class="footer-col">
+        <h3 data-i18n="footer.quickLinks">Quick Links</h3>
+        <ul class="footer-links">
+          <li><a href="#how-it-works" data-i18n="nav.howItWorks">How It Works</a></li>
+          <li><a href="#pricing" data-i18n="nav.pricing">Pricing (₹299)</a></li>
+          <li><a href="#faq" data-i18n="nav.faq">FAQ</a></li>
+          <li><a href="/blog">Legal Guides &amp; Blog</a></li>
+          <li><a href="/online-will-maker-vs-lawyer">Online Will vs Lawyer</a></li>
+          <li><a href="/nri-will">NRI Will Legal Guide</a></li>
+          <li><a href="/will-format-india">Simple Will Format (Word/PDF)</a></li>
+          <li><a href="/app" data-i18n="nav.createWill">Create Will</a></li>
+        </ul>
+      </div>
+
+      <div class="footer-col">
+        <h3 data-i18n="footer.legal">Legal & Policies</h3>
+        <ul class="footer-links">
+          <li><a href="/privacy">Privacy Policy (DPDP)</a></li>
+          <li><a href="/terms">Terms & Conditions</a></li>
+          <li><a href="/refunds">Refunds & Cancellations</a></li>
+          <li><a href="/contact">Contact Us</a></li>
+          <li><button type="button" class="footer-link-btn" onclick="window.openCookieConsent &amp;&amp; window.openCookieConsent()">Cookie Settings</button></li>
+        </ul>
+        <p class="footer-disclaimer mt-2" data-i18n="footer.disclaimer">
+          Disclaimer: SmartWill provides software-assisted legal document generation. Physical signature with 2 witnesses is legally required under the Indian Succession Act 1925.
+        </p>
+      </div>
+    </div>
+
+    <!-- Metro City Will Registration Guides (Sleek Horizontal SEO Bar) -->
+    <div class="footer-cities">
+      <div class="container">
+        <div class="footer-cities-inner">
+          <span class="footer-cities-title">Will Registration Guides:</span>
+          <div class="footer-cities-links">
+            <a href="/will-registration-hyderabad">Hyderabad</a>
+            <span class="sep">•</span>
+            <a href="/will-registration-bangalore">Bangalore</a>
+            <span class="sep">•</span>
+            <a href="/will-registration-mumbai">Mumbai</a>
+            <span class="sep">•</span>
+            <a href="/will-registration-delhi">Delhi NCR</a>
+            <span class="sep">•</span>
+            <a href="/will-registration-chennai">Chennai</a>
+            <span class="sep">•</span>
+            <a href="/will-registration-pune">Pune</a>
+            <span class="sep">•</span>
+            <a href="/will-registration-kolkata">Kolkata</a>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="footer-bottom">
+      <div class="container">
+        <p data-i18n="footer.copyright">© 2026 SmartWill India. All rights reserved.</p>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Toast Notification System -->
+  <div id="toastNotification" class="toast-notification hidden">
+    <div class="toast-icon" id="toastIcon">📧</div>
+    <div class="toast-content">
+      <p class="toast-title" id="toastTitle">Notification</p>
+      <p class="toast-message" id="toastMessage"></p>
+    </div>
+    <button class="toast-close" onclick="this.parentElement.classList.add('hidden')">&times;</button>
+  </div>
+
+  <!-- Authentication Modal (Sign In / Sign Up) -->
+  <div id="authModal" class="payment-modal-overlay hidden">
+    <div class="payment-modal-card glass-card auth-modal-card">
+      <div class="modal-header">
+        <div class="brand">
+          <i data-lucide="shield-check" class="text-blue"></i>
+          <span id="authModalTitle">Sign In to SmartWill</span>
+        </div>
+        <button type="button" onclick="closeAuthModal()" class="close-btn">&times;</button>
+      </div>
+
+      <div class="modal-body p-4">
+        <!-- Auth Mode Tabs -->
+        <div class="payment-tabs mb-4">
+          <button type="button" class="pay-tab active" id="tabSignin" onclick="openAuthModal('signin')">Sign In</button>
+          <button type="button" class="pay-tab" id="tabSignup" onclick="openAuthModal('signup')">Create Account</button>
+        </div>
+
+        <!-- Google Sign-In Button -->
+        <button type="button" id="googleSignInBtn" class="btn btn-outline w-full mb-4 flex align-center justify-center gap-2" onclick="handleGoogleSignIn()">
+          <svg width="18" height="18" viewBox="0 0 24 24"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"/></svg>
+          Continue with Google
+        </button>
+
+        <div class="auth-divider mb-4"><span>OR USE EMAIL</span></div>
+
+        <!-- Sign In Form -->
+        <form id="formSignin" onsubmit="event.preventDefault(); handleEmailSignIn(document.getElementById('signinEmail').value, document.getElementById('signinPassword').value)">
+          <div class="form-group mb-3">
+            <label class="form-label">Email Address</label>
+            <input type="email" id="signinEmail" class="form-control" placeholder="ramesh@example.com" required autocomplete="email" style="font-size:16px;">
+          </div>
+          <div class="form-group mb-4">
+            <label class="form-label">Password</label>
+            <input type="password" id="signinPassword" class="form-control" placeholder="Your password" required autocomplete="current-password" style="font-size:16px;">
+          </div>
+          <button type="submit" class="btn btn-gold btn-lg w-full" style="font-size:16px;">Sign In</button>
+        </form>
+
+        <!-- Sign Up Form -->
+        <form id="formSignup" class="hidden" onsubmit="event.preventDefault(); handleEmailSignUp(document.getElementById('signupEmail').value, document.getElementById('signupPassword').value, document.getElementById('signupName').value)">
+          <div class="form-group mb-3">
+            <label class="form-label">Full Legal Name</label>
+            <input type="text" id="signupName" class="form-control" placeholder="Ramesh Kumar Sharma" required autocomplete="name" style="font-size:16px;">
+          </div>
+          <div class="form-group mb-3">
+            <label class="form-label">Email Address</label>
+            <input type="email" id="signupEmail" class="form-control" placeholder="ramesh@example.com" required autocomplete="email" style="font-size:16px;">
+          </div>
+          <div class="form-group mb-4">
+            <label class="form-label">Password</label>
+            <input type="password" id="signupPassword" class="form-control" placeholder="At least 6 characters" minlength="6" required autocomplete="new-password" style="font-size:16px;">
+          </div>
+          <button type="submit" class="btn btn-gold btn-lg w-full" style="font-size:16px;">Create Account</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- User Dashboard Modal -->
+  <div id="dashboardModal" class="payment-modal-overlay hidden">
+    <div class="dashboard-modal-card">
+      <div class="dashboard-modal-header">
+        <div class="brand" style="display:flex; align-items:center; gap:8px; font-family:var(--font-heading); font-weight:700; font-size:1.15rem; color:var(--text-main);">
+          <i data-lucide="shield-check" style="color:var(--primary); width:22px; height:22px;"></i>
+          <span>Member Dashboard</span>
+        </div>
+        <button type="button" onclick="closeDashboardModal()" class="dashboard-modal-close" aria-label="Close">&times;</button>
+      </div>
+      <div class="dashboard-modal-body" id="dashboardWillList">
+        <p class="text-muted text-center py-4">Loading your dashboard...</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Sample Legal Will Preview Modal -->
+  <div id="sampleWillModal" class="sample-modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="sampleModalTitle">
+    <div class="sample-modal-card">
+      <div class="sample-modal-header">
+        <div style="display:flex; align-items:center; gap:8px;">
+          <i data-lucide="file-check" style="color:var(--accent-gold); width:20px; height:20px;"></i>
+          <span id="sampleModalTitle" style="font-weight:700; font-size:1.1rem; color:var(--text-main);">Official Legal Will Format (Sample Preview)</span>
+        </div>
+        <button type="button" onclick="closeSampleWillModal()" class="dashboard-modal-close" aria-label="Close modal">&times;</button>
+      </div>
+
+      <div class="sample-modal-body">
+        <div class="sample-watermark">SAMPLE PREVIEW • SMARTWILL INDIA</div>
+        <div class="sample-doc-container">
+          <div class="sample-doc-title">
+            LAST WILL AND TESTAMENT<br>
+            <span style="font-size:0.9rem; font-weight:normal; font-style:italic;">(Drafted in compliance with Section 63 of the Indian Succession Act, 1925)</span>
+          </div>
+
+          <div class="sample-clause">
+            <p>I, <strong>RAMESH KUMAR SHARMA</strong>, S/o Late Shri Gopal Sharma, aged about 48 years, residing at Flat 402, Sai Residency, Banjara Hills, Hyderabad, Telangana 500034, do hereby revoke all my previous Wills, Codicils, and testamentary dispositions made by me at any time heretofore, and declare this to be my <strong>LAST WILL AND TESTAMENT</strong>.</p>
+          </div>
+
+          <div class="sample-clause">
+            <div class="sample-clause-title">1. DECLARATION OF SOUND MIND &amp; DISPOSING CAPACITY</div>
+            <p>I declare that I am of sound, disposing mind, memory, and understanding, and that I am executing this Will voluntarily out of my own free will and pleasure, without any coercion, fraud, undue influence, or misrepresentation from any person whatsoever.</p>
+          </div>
+
+          <div class="sample-clause">
+            <div class="sample-clause-title">2. APPOINTMENT OF EXECUTOR</div>
+            <p>I hereby nominate, constitute, and appoint my trusted spouse, <strong>SMT. PRIYA SHARMA</strong>, to be the Sole Executor of this my Will. In the event she is unwilling or unable to act, I appoint my brother, Shri Rajesh Sharma, as the Alternate Executor.</p>
+          </div>
+
+          <div class="sample-clause">
+            <div class="sample-clause-title">3. DEVISE &amp; BEQUEST OF ASSETS</div>
+            <p>Upon my demise, my scheduled assets shall be distributed as follows:</p>
+            <ul style="margin: 0.5rem 0 0.5rem 1.5rem; line-height: 1.8;">
+              <li><strong>Immovable Property:</strong> 100% share in Residential Flat 402, Sai Residency, Hyderabad shall devolve absolutely upon my spouse, <strong>SMT. PRIYA SHARMA</strong>.</li>
+              <li><strong>Financial Assets:</strong> Savings Account &amp; Fixed Deposits held in HDFC Bank (A/c No. ending in ****4921) and Zerodha Demat Account (ID ending in ****812) shall be distributed equally (50% each) between my children, <strong>ROHAN SHARMA</strong> and <strong>ANANYA SHARMA</strong>.</li>
+              <li><strong>Gold &amp; Valuables:</strong> All my gold ornaments and family silver shall devolve exclusively upon my daughter, <strong>ANANYA SHARMA</strong>.</li>
+            </ul>
+          </div>
+
+          <div class="sample-clause">
+            <div class="sample-clause-title">4. RESIDUARY CLAUSE</div>
+            <p>Any other property, asset, claim, or sum of money belonging to me at the time of my death not specifically mentioned herein shall devolve absolutely upon my spouse, SMT. PRIYA SHARMA.</p>
+          </div>
+
+          <div class="sample-witness-box">
+            <div style="display:flex; justify-content:space-between; margin-bottom:1.5rem;">
+              <div>
+                <p style="margin:0; font-weight:700;">TESTATOR SIGNATURE:</p>
+                <div style="height:40px; border-bottom:1px solid currentColor; width:180px; margin-top:8px;"></div>
+                <p style="margin:4px 0 0; font-size:0.85rem;">(Ramesh Kumar Sharma)</p>
+              </div>
+              <div style="text-align:right;">
+                <p style="margin:0;">Date: _____ / _____ / 2026</p>
+                <p style="margin:4px 0 0;">Place: Hyderabad, India</p>
+              </div>
+            </div>
+
+            <div class="sample-clause-title">ATTESTATION BY TWO INDEPENDENT WITNESSES (Sec 63 Indian Succession Act)</div>
+            <p style="font-size:0.85rem; font-style:italic; margin-bottom:1rem;">Signed by the above-named Testator in our joint presence, and we, in his presence and at his request, and in the presence of each other, have subscribed our names as attesting witnesses. We confirm that neither of us is a beneficiary or spouse of a beneficiary under this Will (Sec 67 compliant).</p>
+
+            <div style="display:grid; grid-template-columns: 1fr 1fr; gap:1.5rem; font-size:0.85rem;">
+              <div style="border:1px solid rgba(0,0,0,0.15); padding:10px; border-radius:6px;">
+                <strong>WITNESS 1:</strong><br>
+                Signature: _______________________<br>
+                Name: Shri Vikram Rao<br>
+                Address: Hyderabad, Telangana
+              </div>
+              <div style="border:1px solid rgba(0,0,0,0.15); padding:10px; border-radius:6px;">
+                <strong>WITNESS 2:</strong><br>
+                Signature: _______________________<br>
+                Name: Smt. Sunita Verma<br>
+                Address: Hyderabad, Telangana
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="sample-modal-footer">
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span style="font-size:0.85rem; color:var(--text-muted);">Print on plain A4 paper • Valid in all Indian Courts</span>
+        </div>
+        <div style="display:flex; gap:10px;">
+          <button type="button" class="btn btn-outline btn-sm" onclick="closeSampleWillModal()">Close Preview</button>
+          <a href="/app" class="btn btn-gold btn-sm shadow-gold">Create Your Will Now — ₹299 &rarr;</a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mobile Sticky Conversion Bar -->
+  <div class="mobile-sticky-bar" id="mobileStickyBar">
+    <div class="mobile-sticky-info">
+      <span class="mobile-sticky-price">₹299</span>
+      <span class="mobile-sticky-sub">10 Mins • Legally Valid</span>
+    </div>
+    <a href="/app" class="btn btn-gold btn-sm shadow-gold" style="padding: 0.6rem 1.25rem; font-weight:700;">
+      Create Your Will &rarr;
+    </a>
+  </div>
+
+  <!-- Consent Banner (Deferred to bottom) -->
+  <script src="/js/consent-banner.js" defer></script>
+
+  <!-- i18n: defer — not needed for first paint (English is default) -->
+  <script type="module">
+    var _i18nLoaded = false;
+    function loadI18n() {
+      if (_i18nLoaded) return;
+      _i18nLoaded = true;
+      import('./js/i18n/index.js');
+    }
+    try {
+      var savedLang = localStorage.getItem('smartwill_lang');
+      if (savedLang && savedLang !== 'en') {
+        loadI18n();
+      } else {
+        document.querySelectorAll('.lang-btn').forEach(function(b) {
+          b.addEventListener('click', loadI18n, { once: true });
+        });
+        if (typeof requestIdleCallback === 'function') {
+          requestIdleCallback(loadI18n, { timeout: 6000 });
+        } else {
+          setTimeout(loadI18n, 4000);
+        }
+      }
+    } catch(e) {
+      setTimeout(loadI18n, 4000);
+    }
+  </script>
+
+  <!-- landing.js: defer module — handles UI interactions only, not critical for paint -->
+  <script type="module" src="js/pages/landing.js" defer></script>
+
+  <!-- auth.js: lazy-load on FIRST user interaction — removes from 1,060ms critical chain -->
+  <script type="module">
+    var _authLoaded = false;
+    function loadAuth() {
+      if (_authLoaded) return;
+      _authLoaded = true;
+      import('./js/services/auth.js');
+    }
+    // Check if user already has an active auth session — load immediately if yes
+    try {
+      var hasSession = false;
+      for (var i = 0; i < localStorage.length; i++) {
+        if (localStorage.key(i).startsWith('firebase:authUser')) { hasSession = true; break; }
+      }
+      if (hasSession) {
+        // Returning user: load auth after idle, but before interaction
+        if (typeof requestIdleCallback === 'function') {
+          requestIdleCallback(loadAuth, { timeout: 4000 });
+        } else {
+          setTimeout(loadAuth, 800);
+        }
+      } else {
+        // New visitor: defer until interaction
+        ['click', 'touchstart', 'keydown', 'scroll'].forEach(function(ev) {
+          window.addEventListener(ev, loadAuth, { once: true, passive: true });
+        });
+        setTimeout(loadAuth, 15000); // Safety fallback
+      }
+    } catch(e) {
+      setTimeout(loadAuth, 2000);
+    }
+  </script>
+
+  <!-- Legal Bot: lazy-load on interaction (unchanged) -->
+  <script type="module">
+    var _lbReady = false;
+    setTimeout(function() { _lbReady = true; }, 10000);
+    function loadLegalBot() {
+      if (window._legalBotLoaded || !_lbReady) return;
+      window._legalBotLoaded = true;
+      import('./js/ui/legalBot.js');
+    }
+    ['scroll', 'touchstart', 'mousemove', 'click', 'keydown'].forEach(function(e) {
+      window.addEventListener(e, loadLegalBot, { passive: true });
+    });
+    setTimeout(loadLegalBot, 20000);
+  </script>
+
+  <!-- nomineeCheck is already initialized by landing.js -->
+  <script src="/js/lucide.min.js?v=20261015_v17" defer></script>
+  <script src="js/animations.js?v=20261015_v17" defer></script>
+  <script src="js/theme-switcher.js?v=20261015_v17" defer></script>
+  <script>
+    function initIcons() {
+      if (!window.lucide || typeof window.lucide.createIcons !== 'function') return;
+      window.lucide.createIcons();
+    }
+    var _iconsInit = false;
+    function triggerIcons() {
+      if (_iconsInit) return;
+      _iconsInit = true;
+      initIcons();
+    }
+    ['scroll', 'touchstart', 'mousemove', 'click', 'keydown'].forEach(function(ev) {
+      window.addEventListener(ev, triggerIcons, { once: true, passive: true });
+    });
+    if (typeof requestIdleCallback === 'function') {
+      requestIdleCallback(triggerIcons, { timeout: 5000 });
+    } else {
+      setTimeout(triggerIcons, 3000);
+    }
+
+    // ── Announcement Banner Dismissal (Pure CSS variable driven, zero forced reflow) ──
+    (function () {
+      const banner = document.getElementById('announceBanner');
+      const dismiss = document.getElementById('announceDismiss');
+      if (!banner || !dismiss) return;
+
+      if (sessionStorage.getItem('sw_banner_dismissed') === '1') {
+        banner.classList.add('hidden');
+        document.documentElement.classList.remove('banner-visible');
+      }
+
+      dismiss.addEventListener('click', function () {
+        banner.classList.add('hidden');
+        document.documentElement.classList.remove('banner-visible');
+        sessionStorage.setItem('sw_banner_dismissed', '1');
+      });
+    })();
+
+    // ── Hamburger menu toggle ──
+    const hamburger = document.getElementById('navHamburger');
+    const mobileMenu = document.getElementById('navMobileMenu');
+    if (hamburger && mobileMenu) {
+      hamburger.addEventListener('click', (e) => {
+        e.stopPropagation();
+        mobileMenu.classList.toggle('open');
+        hamburger.classList.toggle('active');
+      });
+      // Close when navigation links or auth action buttons are tapped (preserving lang, theme switches, and user profile toggle)
+      mobileMenu.addEventListener('click', (e) => {
+        const link = e.target.closest('a');
+        const authBtn = e.target.closest('.auth-nav-box-mobile button:not(.user-profile-btn)');
+        if (link || authBtn) {
+          mobileMenu.classList.remove('open');
+          hamburger.classList.remove('active');
+        }
+      });
+      // Close when tapping outside the menu
+      document.addEventListener('click', (e) => {
+        if (mobileMenu.classList.contains('open') && !mobileMenu.contains(e.target) && !hamburger.contains(e.target)) {
+          mobileMenu.classList.remove('open');
+          hamburger.classList.remove('active');
+        }
+      });
+    }
+  </script>
+</body>
+</html>

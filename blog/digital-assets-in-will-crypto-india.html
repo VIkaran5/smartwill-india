@@ -1,0 +1,705 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <script>
+    (function(){
+      try {
+        var t = localStorage.getItem('sw_theme') || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        document.documentElement.setAttribute('data-theme', t);
+      } catch(e) {}
+    })();
+  </script>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <!-- Global DPDP Act 2023 Consent & GA4 Gate -->
+  <script src="/js/consent-banner.js" defer></script>
+  <meta name="google-site-verification" content="wXnC1jjbSebWRdBlVEG7MN8RTUqwD9LmZ-Q_Z0sCKHc" />
+  <title>Digital Assets &amp; Crypto in Your Will in India (2026)</title>
+  <meta name="description" content="How to pass crypto, digital accounts, cloud photos, and online business assets to your family in India. Legal guidelines under IT Act and succession rules.">
+  <link rel="canonical" href="https://www.smartwillindia.in/blog/digital-assets-in-will-crypto-india">
+
+  <!-- Open Graph -->
+  <meta property="og:title" content="Digital Assets &amp; Crypto in Your Will in India: Complete Guide (2026)">
+  <meta property="og:description" content="Learn how to include cryptocurrency, demat investments, cloud storage, and digital accounts in your Will without violating the IT Act 2000.">
+  <meta property="og:url" content="https://www.smartwillindia.in/blog/digital-assets-in-will-crypto-india">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="SmartWill India">
+  <meta property="og:image" content="https://www.smartwillindia.in/og-image.jpg">
+  <meta name="twitter:card" content="summary_large_image">
+
+  <!-- Schema.org Article & FAQ Structured Data -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "Article",
+        "headline": "Digital Assets & Crypto in Your Will in India: Complete Guide (2026)",
+        "description": "Comprehensive legal guide on bequeathing cryptocurrencies, cloud data, digital business assets, and online accounts in a Will under Indian law.",
+        "image": "https://www.smartwillindia.in/og-image.jpg",
+        "url": "https://www.smartwillindia.in/blog/digital-assets-in-will-crypto-india",
+        "datePublished": "2026-09-29T00:00:00+05:30",
+        "dateModified": "2026-09-29T00:00:00+05:30",
+        "author": { "@type": "Organization", "name": "SmartWill India Legal Desk", "url": "https://www.smartwillindia.in/" },
+        "publisher": { "@type": "Organization", "name": "SmartWill India", "url": "https://www.smartwillindia.in/" }
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Can cryptocurrency (Bitcoin, Ethereum) be legally passed through a Will in India?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. Cryptocurrencies and Virtual Digital Assets (VDAs) are recognized as moveable property under Section 2(47A) of the Income Tax Act, 1961. You can legally bequeath crypto holdings to your designated beneficiaries in your Will."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Should you write private wallet seed phrases or passwords inside your Will?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "No! Never write private keys, seed phrases, or passwords directly inside the body of a Will. Wills may be viewed by witnesses or become public records if registered or probated. Instead, detail the asset name and wallet location in the Will, and store access credentials in a separate, encrypted digital memorandum or password manager shared with the executor."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "What happens to social media and email accounts after death in India?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Major tech companies have specific legacy tools: Google Inactive Account Manager, Apple Legacy Contact, and Meta Memorialization. You can appoint an executor in your Will with explicit legal authority to manage or close your digital presence under the Information Technology Act 2000."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+
+  <!-- Favicons — Dual Theme -->
+  <link rel="icon" type="image/webp" href="/assets/logo-light.webp" media="(prefers-color-scheme: light)">
+  <link rel="icon" type="image/webp" href="/assets/logo-dark.webp" media="(prefers-color-scheme: dark)">
+  <link rel="apple-touch-icon" href="/assets/logo-light.webp">
+
+  <!-- Stylesheets -->
+  <link rel="stylesheet" href="/assets/fonts/fonts.css">
+  <link rel="stylesheet" href="/css/bootstrap-grid.min.css">
+  <link rel="stylesheet" href="/css/design-system.css">
+  <link rel="stylesheet" href="/css/landing.css">
+  <link rel="stylesheet" href="/css/legal-bot.css">
+  <script src="https://unpkg.com/lucide@1.47.0/dist/umd/lucide.min.js" defer></script>
+  <style>
+    body { 
+      background-color: var(--bg-dark); 
+      color: var(--text-main); 
+      font-family: 'Plus Jakarta Sans', var(--font-body, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif); 
+      -webkit-font-smoothing: antialiased;
+      margin: 0;
+      padding: 0;
+    }
+    h1, h2, h3, h4, .article-title, .logo-text, .footer-title {
+      font-family: 'Plus Jakarta Sans', sans-serif !important;
+      text-transform: none !important;
+    }
+    .article-header { 
+      padding: 7.5rem 0 2.5rem; 
+      border-bottom: 1px solid var(--border-light); 
+      background: linear-gradient(180deg, rgba(223, 183, 108, 0.04) 0%, transparent 100%);
+    }
+    .article-tag { 
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.8rem; 
+      font-weight: 700; 
+      letter-spacing: 0.05em; 
+      text-transform: uppercase; 
+      color: var(--accent-gold, #dfb76c); 
+      margin-bottom: 1rem; 
+      background: rgba(223, 183, 108, 0.1);
+      border: 1px solid rgba(223, 183, 108, 0.25);
+      border-radius: 9999px;
+      padding: 0.35rem 0.95rem;
+    }
+    [data-theme="light"] .article-tag { 
+      color: #b45309; 
+      background: rgba(180, 83, 9, 0.08);
+      border-color: rgba(180, 83, 9, 0.25);
+    }
+    .article-title { 
+      font-size: clamp(2rem, 4.5vw, 2.9rem); 
+      font-weight: 700; 
+      line-height: 1.22; 
+      margin-bottom: 1.15rem; 
+      color: var(--text-main); 
+      text-wrap: balance;
+    }
+    .article-meta { 
+      display: flex; 
+      flex-wrap: wrap; 
+      gap: 1.5rem; 
+      font-size: 0.9rem; 
+      color: var(--text-muted); 
+      border-top: 1px solid var(--border-light); 
+      padding-top: 1.25rem; 
+    }
+    .article-meta span { 
+      display: flex; 
+      align-items: center; 
+      gap: 0.4rem; 
+    }
+
+    /* ── Main Editorial 2-Column Grid Layout ── */
+    .article-body { 
+      padding: 3.5rem 0 5rem; 
+    }
+    .article-content { 
+      font-size: 1.05rem; 
+      line-height: 1.78; 
+      color: var(--text-main); 
+    }
+    .article-content h2 { 
+      font-size: 1.55rem; 
+      font-weight: 700; 
+      margin: 2.75rem 0 1.15rem; 
+      color: var(--text-main); 
+      padding-bottom: 0.5rem; 
+      border-bottom: 1px solid var(--border-light); 
+      text-wrap: balance; 
+    }
+    .article-content h3 { 
+      font-size: 1.25rem; 
+      font-weight: 700; 
+      margin: 1.75rem 0 0.75rem; 
+      color: var(--accent-gold, #dfb76c); 
+    }
+    [data-theme="light"] .article-content h3 { 
+      color: #92400e; 
+    }
+    .article-content p { 
+      margin-bottom: 1.35rem; 
+      text-wrap: pretty;
+      line-height: 1.85; 
+      color: var(--text-main); 
+    }
+    .article-content ul, .article-content ol { 
+      margin-bottom: 1.5rem; 
+      padding-left: 1.5rem; 
+      line-height: 1.85; 
+      color: var(--text-main); 
+    }
+    .article-content li { 
+      margin-bottom: 0.6rem; 
+    }
+
+    /* ── Alerts & Callouts ── */
+    .callout { 
+      background: var(--bg-surface); 
+      border-left: 4px solid var(--primary, #dfb76c); 
+      border-radius: 0 var(--radius-sm, 8px) var(--radius-sm, 8px) 0; 
+      padding: 1.35rem 1.6rem; 
+      margin: 2rem 0; 
+    }
+    .callout p { color: var(--text-main); margin-bottom: 0; }
+    .callout-success { 
+      background: rgba(16, 185, 129, 0.08); 
+      border-left: 4px solid #10b981; 
+      border-radius: 0 var(--radius-sm, 8px) var(--radius-sm, 8px) 0; 
+      padding: 1.35rem 1.6rem; 
+      margin: 2rem 0; 
+    }
+    .callout-success p { color: var(--text-main); margin-bottom: 0; }
+    .callout-alert, .callout-danger { 
+      background: rgba(239, 68, 68, 0.08); 
+      border-left: 4px solid #ef4444; 
+      border-radius: 0 var(--radius-sm, 8px) var(--radius-sm, 8px) 0; 
+      padding: 1.35rem 1.6rem; 
+      margin: 2rem 0; 
+    }
+    .callout-alert p, .callout-danger p { color: var(--text-main); margin-bottom: 0; }
+
+    /* ── Stat Box ── */
+    .stat-box { 
+      background: var(--bg-card); 
+      border: 1px solid var(--border-light); 
+      border-radius: var(--radius-md, 14px); 
+      padding: 1.75rem; 
+      margin: 2rem 0; 
+      display: grid; 
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); 
+      gap: 1.5rem; 
+      text-align: center; 
+    }
+    .stat-number { font-size: 2.2rem; font-weight: 800; color: var(--primary, #dfb76c); line-height: 1.1; margin-bottom: 0.4rem; }
+    [data-theme="light"] .stat-number { color: #b45309; }
+    .stat-label { font-size: 0.85rem; color: var(--text-muted); line-height: 1.4; }
+
+    /* ── Responsive Comparison Table ── */
+    .comparison-table-wrapper {
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      margin: 2rem 0;
+      border: 1px solid var(--border-light);
+      border-radius: 12px;
+      background: var(--bg-card);
+    }
+    .table-custom {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.95rem;
+      min-width: 580px;
+    }
+    .table-custom th, .table-custom td {
+      border: 1px solid var(--border-light);
+      padding: 14px 18px;
+      text-align: left;
+    }
+    .table-custom th {
+      background: var(--bg-surface);
+      font-weight: 700;
+      color: var(--text-main);
+    }
+
+    /* ── FAQ Cards ── */
+    .faq-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-light);
+      border-radius: 10px;
+      padding: 1.5rem;
+      margin-bottom: 1.25rem;
+    }
+    .faq-card h3 {
+      font-size: 1.15rem;
+      font-weight: 700;
+      margin-bottom: 0.5rem;
+      color: var(--text-main);
+    }
+    .faq-card p {
+      color: var(--text-muted);
+      margin-bottom: 0;
+      line-height: 1.65;
+    }
+
+    /* ── Sticky Sidebar Styles ── */
+    .article-sidebar { 
+      position: sticky; 
+      top: 6.5rem; 
+    }
+    .sidebar-card { 
+      background: var(--bg-card); 
+      border: 1px solid var(--border-light); 
+      border-radius: var(--radius-md, 16px); 
+      padding: 1.75rem; 
+      margin-bottom: 1.75rem; 
+    }
+    .sidebar-card h4 { 
+      font-size: 1.15rem; 
+      font-weight: 700; 
+      margin-bottom: 1rem; 
+      color: var(--text-main); 
+    }
+    .sidebar-card ul { 
+      list-style: none; 
+      padding: 0; 
+      margin: 0; 
+    }
+    .sidebar-card li { 
+      margin-bottom: 0.75rem; 
+    }
+    .sidebar-card ul a, .sidebar-card li a { 
+      color: var(--text-muted); 
+      text-decoration: none; 
+      font-size: 0.95rem; 
+      transition: color 0.2s ease; 
+    }
+    .sidebar-card ul a:hover, .sidebar-card li a:hover { 
+      color: var(--accent-gold, #dfb76c); 
+    }
+    .cta-card { 
+      background: linear-gradient(135deg, rgba(223, 183, 108, 0.15), rgba(223, 183, 108, 0.05)); 
+      border: 1.5px solid var(--accent-gold, #dfb76c); 
+      text-align: center; 
+      border-radius: var(--radius-md, 16px);
+      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.05);
+    }
+    .cta-card .btn, .cta-card .btn-gold { 
+      font-weight: 700 !important;
+      padding: 0.75rem 1.5rem !important;
+      border-radius: var(--radius-sm, 10px) !important;
+      transition: transform 0.2s ease, box-shadow 0.2s ease !important;
+    }
+    .cta-card .btn:hover, .cta-card .btn-gold:hover {
+      transform: translateY(-2px) !important;
+    }
+
+    @media (max-width: 991px) {
+      .article-header { padding: 6.5rem 0 2.5rem; }
+      .article-sidebar { margin-top: 3rem; position: static; }
+    }
+  </style>
+</head>
+<body>
+  <!-- Header Navbar -->
+  <header class="navbar">
+    <div class="container nav-container">
+      <a href="/" class="nav-logo" aria-label="SmartWill India Home">
+        <img src="/assets/logo-light.webp" alt="SmartWill India Logo" class="logo-img logo-light-theme" width="34" height="34">
+        <img src="/assets/logo-dark.webp" alt="SmartWill India Logo" class="logo-img logo-dark-theme" width="34" height="34">
+        <span class="logo-text">SmartWill India</span>
+      </a>
+
+      <nav class="nav-menu d-none d-md-flex">
+        <a href="/" class="nav-link">Home</a>
+        <a href="/#features" class="nav-link">Features</a>
+        <a href="/#how-it-works" class="nav-link">How It Works</a>
+        <a href="/#pricing" class="nav-link">Pricing</a>
+        <a href="/blog" class="nav-link">Blog</a>
+      </nav>
+
+      <div class="nav-actions d-none d-md-flex">
+        <button class="theme-toggle-btn" onclick="toggleTheme()" aria-label="Toggle Theme">
+          <span class="toggle-icon"><i data-lucide="moon"></i></span>
+          <span class="toggle-text">Dark</span>
+        </button>
+        <a href="/app" class="btn btn-gold btn-sm">Create Will &mdash; &#x20B9;299</a>
+      </div>
+
+      <!-- Hamburger (mobile only) -->
+      <button class="nav-hamburger d-flex d-md-none" id="navHamburger" aria-label="Menu">
+        <span></span><span></span><span></span>
+      </button>
+    </div>
+
+    <!-- Mobile slide-down menu -->
+    <div class="nav-mobile-menu" id="navMobileMenu">
+      <a href="/" class="nav-link">Home</a>
+      <a href="/#features" class="nav-link">Features</a>
+      <a href="/#how-it-works" class="nav-link">How It Works</a>
+      <a href="/#pricing" class="nav-link">Pricing</a>
+      <a href="/blog" class="nav-link">Blog</a>
+      <a href="/app" class="btn btn-gold" style="text-align:center">Create Will &mdash; &#x20B9;299</a>
+    </div>
+  </header>
+
+  <main>
+    <article class="article-header">
+      <div class="container">
+        <nav aria-label="breadcrumb" style="margin-bottom:1.5rem; font-size:0.88rem;">
+          <a href="/" style="color:var(--text-muted); text-decoration:none;">Home</a> &nbsp;&gt;&nbsp; 
+          <a href="/blog" style="color:var(--text-muted); text-decoration:none;">Blog</a> &nbsp;&gt;&nbsp; 
+          <span style="color:var(--accent-gold, #dfb76c);">Digital Assets &amp; Crypto</span>
+        </nav>
+        <div class="article-tag">
+          <i data-lucide="cpu" style="width:14px; height:14px;"></i>
+          <span>Tech &amp; Modern Estate Planning</span>
+        </div>
+        <h1 class="article-title">Digital Assets &amp; Crypto in Your Will in India: Complete Guide (2026)</h1>
+        <p class="article-subtitle" style="font-size:1.12rem; line-height:1.68; color:var(--text-muted); max-width:820px; margin-bottom:1.75rem;">
+          How to protect and pass on Bitcoin, Web3 wallets, domain names, creator channels, and cloud archives under Indian succession law without compromising passwords or seed phrases.
+        </p>
+        <div class="article-meta">
+          <span><i data-lucide="shield-check" style="width:16px; height:16px; color:var(--accent-gold, #dfb76c);"></i> SmartWill India Legal Desk</span>
+          <span><i data-lucide="calendar" style="width:16px; height:16px;"></i> Updated September 2026</span>
+          <span><i data-lucide="clock" style="width:16px; height:16px;"></i> 8 min read</span>
+          <span><i data-lucide="binary" style="width:16px; height:16px;"></i> IT Act 2000 &amp; Finance Act 2022</span>
+        </div>
+      </div>
+    </article>
+
+    <section class="article-body">
+      <div class="container">
+        <div class="row g-lg-5">
+          <!-- Main Content Column (8 cols) -->
+          <div class="col-lg-8">
+            <article class="article-content">
+
+              <p>
+                Today, a significant portion of our lives and wealth exists entirely in the digital realm: cryptocurrency portfolios, demat share accounts, domain names, YouTube channels, cloud photo archives, and SaaS business subscriptions.
+              </p>
+              <p>
+                Yet, when an individual passes away in India without a digital succession plan, billions of rupees in cryptocurrencies and irrecoverable family memories become permanently locked behind two-factor authentication (2FA) and encryption keys.
+              </p>
+              
+              <div class="callout">
+                <p>
+                  <strong>The Modern Dilemma:</strong> Traditional Wills written decades ago only considered physical land, cash, and gold. How do you bequeath cryptocurrencies and digital accounts under Indian succession law without violating privacy or cybersecurity regulations?
+                </p>
+              </div>
+
+              <div class="stat-box">
+                <div>
+                  <div class="stat-number">0%</div>
+                  <div class="stat-label">Inheritance Tax on Crypto under Sec 56(2)(x)</div>
+                </div>
+                <div>
+                  <div class="stat-number">2-Doc</div>
+                  <div class="stat-label">System: Will + Secret Digital Access Letter</div>
+                </div>
+                <div>
+                  <div class="stat-number">IT Act</div>
+                  <div class="stat-label">Governs Digital Data &amp; Electronic Records</div>
+                </div>
+              </div>
+
+              <h2>What Qualifies as a "Digital Asset" in India?</h2>
+              <p>
+                Under the <strong>Information Technology Act, 2000</strong> and the <strong>Finance Act, 2022</strong>, digital assets broadly fall into three categories:
+              </p>
+              <ol>
+                <li>
+                  <strong>Financial Digital Assets:</strong> Virtual Digital Assets (VDAs) such as Bitcoin, Ethereum, and NFTs; balances on crypto exchanges (CoinDCX, CoinSwitch, Binance, WazirX); digital wallets (Paytm, PhonePe); and reward points.
+                </li>
+                <li>
+                  <strong>Digital Business &amp; Intellectual Property:</strong> Website domain names, software codebases (GitHub), YouTube creator channels, affiliate accounts, and monetized blogs.
+                </li>
+                <li>
+                  <strong>Personal Digital Footprint:</strong> Cloud storage (Google Drive, Apple iCloud), email archives (Gmail, Outlook), social media accounts, and digital family photos.
+                </li>
+              </ol>
+
+              <h2>The Golden Rule: Never Put Passwords in a Will</h2>
+              <div class="callout-alert">
+                <p>
+                  <strong>Critical Security Best Practice:</strong> Never write private keys, recovery seed phrases, passwords, or PINs inside your Will. Why? A Will may be read by attesting witnesses, viewed by registrar clerks, or submitted to courts during probate where it becomes a public record!
+                </p>
+              </div>
+              <p>
+                Instead, use the <strong>Two-Document System</strong>:
+              </p>
+              <ul>
+                <li><strong>Document 1 (The Legal Will):</strong> Declares ownership of the assets and legally names who inherits them (e.g., <em>"I bequeath all my cryptocurrency holdings stored on CoinDCX and cold storage hardware wallets to my wife, Anita."</em>).</li>
+                <li><strong>Document 2 (The Confidential Digital Access Letter):</strong> A private, encrypted document stored in a password manager (like Bitwarden or 1Password) or safe locker, containing instructions on how the executor can retrieve the keys post-demise.</li>
+              </ul>
+
+              <h2>Digital Asset Succession Framework</h2>
+              
+              <div class="comparison-table-wrapper">
+                <table class="table-custom">
+                  <thead>
+                    <tr>
+                      <th>Asset Category</th>
+                      <th>How to Specify in Will</th>
+                      <th>Transfer Mechanism Post-Demise</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td><strong>Indian Crypto Exchanges</strong></td>
+                      <td>Mention exchange name &amp; registered email</td>
+                      <td>Executor presents Will + Death Cert to exchange KYC</td>
+                    </tr>
+                    <tr>
+                      <td><strong>Self-Custody Hardware Wallets</strong></td>
+                      <td>Identify hardware model (e.g., Ledger Nano)</td>
+                      <td>Encrypted seed phrase instructions to executor</td>
+                    </tr>
+                    <tr>
+                      <td><strong>Google &amp; Cloud Drive</strong></td>
+                      <td>General digital asset clause</td>
+                      <td>Setup Google Inactive Account Manager in advance</td>
+                    </tr>
+                    <tr>
+                      <td><strong>Apple iCloud &amp; iPhone</strong></td>
+                      <td>Bequeath Apple digital data</td>
+                      <td>Configure Apple Legacy Contact via Apple ID settings</td>
+                    </tr>
+                    <tr>
+                      <td><strong>Creator Monetization (YouTube)</strong></td>
+                      <td>Bequeath AdSense revenue &amp; channel ownership</td>
+                      <td>Google AdSense transfer protocol + Will probate</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <h2>Empowering the Digital Executor</h2>
+              <p>
+                In your SmartWill, you can grant your executor explicit powers to handle digital data:
+              </p>
+              <ul>
+                <li>Authority to access, download, or delete personal digital accounts under the Information Technology Act 2000.</li>
+                <li>Power to liquidate or transfer cryptocurrencies and digital investments to designated bank accounts.</li>
+                <li>Right to permanently delete or archive sensitive personal files and emails.</li>
+              </ul>
+
+              <h2>Frequently Asked Questions (FAQs)</h2>
+              
+              <div class="faq-card">
+                <h3>Is cryptocurrency taxable when inherited through a Will in India?</h3>
+                <p>
+                  Under Section 56(2)(x) of the Income Tax Act 1961, assets (including VDAs and cryptocurrencies) received under a Will or by way of inheritance are <strong>completely exempt from income tax</strong> at the time of receipt. Capital gains tax only applies when the beneficiary eventually sells the crypto.
+                </p>
+              </div>
+
+              <div class="faq-card">
+                <h3>What happens to a deceased person's WhatsApp and Instagram accounts?</h3>
+                <p>
+                  Meta permits immediate family members or the legal executor to request memorialization or permanent deletion of the deceased's account upon submitting a death certificate and proof of authority.
+                </p>
+              </div>
+
+              <div class="faq-card">
+                <h3>Can an online Will generated by SmartWill cover digital assets?</h3>
+                <p>
+                  Yes. SmartWill India allows you to categorize both traditional financial assets (bank FDs, mutual funds, flats) and modern digital assets with comprehensive residuary clauses protecting future digital earnings.
+                </p>
+              </div>
+
+            </article>
+          </div>
+
+          <!-- Sticky Sidebar Column (4 cols) -->
+          <div class="col-lg-4">
+            <aside class="article-sidebar">
+              <!-- Primary CTA Card -->
+              <div class="sidebar-card cta-card">
+                <div style="font-size:2rem; margin-bottom:0.75rem;">&#x1f4bb;</div>
+                <h4 style="font-size:1.25rem; font-weight:700; margin-bottom:0.5rem; color:var(--text-main);">Protect Your Digital Wealth</h4>
+                <p style="font-size:0.9rem; color:var(--text-muted); margin-bottom:1.25rem; line-height:1.55;">
+                  Don't let your crypto and cloud memories get locked forever. Draft your ISA 1925 compliant digital Will in just 10 minutes.
+                </p>
+                <a href="/app" class="btn btn-gold w-100" style="display:block; text-align:center;">
+                  Create Will &mdash; &#x20B9;299 &rarr;
+                </a>
+                <div style="font-size:0.75rem; color:var(--text-muted); margin-top:0.75rem;">
+                  &check; Zero Password Risk &bull; Tax Exempt &bull; Instant PDF
+                </div>
+              </div>
+
+              <!-- Digital Assets Checklist Card -->
+              <div class="sidebar-card">
+                <h4><i data-lucide="check-circle-2" style="width:16px; height:16px; color:var(--accent-gold, #dfb76c); vertical-align:middle; margin-right:4px;"></i> Digital Checklist</h4>
+                <ul>
+                  <li>&bull; <strong>No Passwords:</strong> Never put seed phrases in Will</li>
+                  <li>&bull; <strong>Two-Doc System:</strong> Will + Access Letter</li>
+                  <li>&bull; <strong>Digital Executor:</strong> Authorized under IT Act</li>
+                  <li>&bull; <strong>Cloud Inactive Mgr:</strong> Setup Google/Apple Legacy</li>
+                  <li>&bull; <strong>Tax-Free:</strong> 0% tax under Section 56(2)(x)</li>
+                </ul>
+              </div>
+
+              <!-- Related Guides Card -->
+              <div class="sidebar-card">
+                <h4><i data-lucide="book-open" style="width:16px; height:16px; color:var(--accent-gold, #dfb76c); vertical-align:middle; margin-right:4px;"></i> Related Legal Guides</h4>
+                <ul>
+                  <li><a href="/blog/how-to-include-bank-accounts-mutual-funds-in-will">&rarr; Bank Accounts &amp; Demat in Will</a></li>
+                  <li><a href="/blog/rules-for-making-will-in-india">&rarr; Rules for Making a Will in India</a></li>
+                  <li><a href="/blog/who-can-be-a-witness-to-a-will-in-india">&rarr; Who Can Be a Witness to a Will?</a></li>
+                  <li><a href="/blog/is-stamp-paper-required-for-will-india">&rarr; Is Stamp Paper Required for Will?</a></li>
+                  <li><a href="/blog/what-happens-without-will-india">&rarr; What Happens Without a Will?</a></li>
+                </ul>
+              </div>
+            </aside>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bottom Full-Width CTA Banner -->
+    <section class="blog-cta-section" style="background:linear-gradient(135deg, rgba(223, 183, 108, 0.12) 0%, rgba(223, 183, 108, 0.04) 100%); border-top:1px solid rgba(223, 183, 108, 0.25); border-bottom:1px solid rgba(223, 183, 108, 0.25); padding:4rem 0; text-align:center;">
+      <div class="container">
+        <h2 style="font-size:clamp(1.8rem, 3.5vw, 2.5rem); font-weight:700; margin-bottom:1rem; color:var(--text-main);">
+          Secure Your Crypto &amp; Digital Portfolio in 10 Minutes
+        </h2>
+        <p style="font-size:1.1rem; color:var(--text-muted); max-width:650px; margin:0 auto 2rem; line-height:1.65;">
+          Protect both traditional and modern digital wealth with full compliance under the Indian Succession Act, 1925.
+        </p>
+        <a href="/app" class="btn btn-gold btn-lg shadow-gold" style="padding:0.9rem 2.5rem; font-weight:700; font-size:1.1rem;">
+          Start Drafting Your Will &mdash; &#x20B9;299 &rarr;
+        </a>
+      </div>
+    </section>
+  </main>
+
+  <!-- Modern Footer -->
+  <footer class="footer">
+    <div class="container footer-container">
+      <div class="footer-col">
+        <a href="/" class="nav-logo" aria-label="SmartWill India Home">
+          <img src="/assets/logo-light.webp" alt="SmartWill India Logo" class="logo-img logo-light-theme" width="34" height="34" loading="lazy">
+          <img src="/assets/logo-dark.webp" alt="SmartWill India Logo" class="logo-img logo-dark-theme" width="34" height="34" loading="lazy">
+          <span class="logo-text">SmartWill India</span>
+        </a>
+        <p class="footer-desc">
+          India's most affordable digital estate planning platform. Legally compliant under the Indian Succession Act, 1925.
+        </p>
+      </div>
+
+      <div class="footer-col">
+        <h4 class="footer-title">Platform</h4>
+        <ul class="footer-links">
+          <li><a href="/#how-it-works">How It Works</a></li>
+          <li><a href="/#pricing">Pricing (&#x20B9;299)</a></li>
+          <li><a href="/te/">తెలుగు వెర్షన్ (Telugu)</a></li>
+          <li><a href="/blog">Legal Guides</a></li>
+          <li><a href="/online-will-maker-vs-lawyer">Online Will vs Lawyer</a></li>
+        </ul>
+      </div>
+
+      <div class="footer-col">
+        <h4 class="footer-title">Legal &amp; Privacy</h4>
+        <ul class="footer-links">
+          <li><a href="/privacy">DPDP Act Privacy Policy</a></li>
+          <li><a href="/terms">Terms of Service</a></li>
+          <li><a href="/refunds">Refund Policy</a></li>
+          <li><a href="/contact">Contact Helpdesk</a></li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="footer-bottom">
+      <div class="container footer-bottom-container">
+        <p>&copy; 2026 SmartWill India. All rights reserved. Indian Succession Act 1925 Compliant.</p>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Mobile Sticky Conversion Bar -->
+  <div class="mobile-sticky-bar" id="mobileStickyBar">
+    <div class="mobile-sticky-info">
+      <span class="mobile-sticky-price">&#x20B9;299</span>
+      <span class="mobile-sticky-sub">10 Mins &bull; Legally Valid</span>
+    </div>
+    <a href="/app" class="btn btn-gold btn-sm shadow-gold" style="padding: 0.6rem 1.25rem; font-weight:700;">
+      Create Your Will &rarr;
+    </a>
+  </div>
+
+  <script src="/js/theme-switcher.js" defer></script>
+  <script type="module" src="/js/ui/legalBot.js"></script>
+  <script>
+    function initIcons() {
+      if (window.lucide && typeof window.lucide.createIcons === 'function') {
+        window.lucide.createIcons();
+      }
+    }
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', initIcons);
+    } else {
+      initIcons();
+    }
+
+    const hamburger = document.getElementById('navHamburger');
+    const mobileMenu = document.getElementById('navMobileMenu');
+    if (hamburger && mobileMenu) {
+      hamburger.addEventListener('click', (e) => {
+        e.stopPropagation();
+        mobileMenu.classList.toggle('open');
+        hamburger.classList.toggle('active');
+      });
+      mobileMenu.querySelectorAll('a').forEach(el => {
+        el.addEventListener('click', () => {
+          mobileMenu.classList.remove('open');
+          hamburger.classList.remove('active');
+        });
+      });
+      document.addEventListener('click', (e) => {
+        if (mobileMenu.classList.contains('open') && !mobileMenu.contains(e.target) && !hamburger.contains(e.target)) {
+          mobileMenu.classList.remove('open');
+          hamburger.classList.remove('active');
+        }
+      });
+    }
+  </script>
+</body>
+</html>

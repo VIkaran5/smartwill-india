@@ -1,0 +1,246 @@
+#!/usr/bin/env node
+'use strict';
+
+// Run with:
+// FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 GCLOUD_PROJECT=smartwill-india \
+//   firebase emulators:exec --only firestore "node tests/integration/referralConcurrencyEmulator.cjs"
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const admin = require('firebase-admin');
+
+if (!process.env.FIRESTORE_EMULATOR_HOST) {
+  throw new Error('FIRESTORE_EMULATOR_HOST is required; refusing to run against production.');
+}
+if (!admin.apps.length) {
+  admin.initializeApp({ projectId: process.env.GCLOUD_PROJECT || 'smartwill-india' });
+}
+const db = admin.firestore();
+
+// Load handlers only after the emulator environment and Admin app are configured.
+const createOrderHandler = require('../../api/create-order.js');
+const verifyPaymentHandler = require('../../api/verify-payment.js');
+
+function makeRes() {
+  return {
+    statusCode: 200,
+    body: null,
+    status(code) { this.statusCode = code; return this; },
+    json(value) { this.body = value; return this; },
+    end() { return this; },
+    setHeader() {}
+  };
+}
+
+function makeReq(body = {}) {
+  return { method: 'POST', headers: {}, body, socket: { remoteAddress: '127.0.0.1' } };
+}
+
+function createTransactionBarrier(baseDb, expectedTransactions = 2) {
+  let arrived = 0;
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  return {
+    collection: baseDb.collection.bind(baseDb),
+    runTransaction: async (callback, options) => {
+      arrived++;
+      if (arrived === expectedTransactions) release();
+      await gate;
+      return baseDb.runTransaction(callback, options);
+    }
+  };
+}
+
+async function reset(uid) {
+  // Delete only this suite's uniquely named test user's records. Never wipe
+  // unrelated data from a developer's shared local Firestore Emulator.
+  const ordersSnap = await db.collection('orders').where('uid', '==', uid).get();
+  const reservationsSnap = await db.collection('orderReservations').where('uid', '==', uid).get();
+  const batch = db.batch();
+  for (const orderDoc of ordersSnap.docs) {
+    batch.delete(orderDoc.ref);
+    batch.delete(db.collection('auditLogs').doc(orderDoc.id));
+    batch.delete(db.collection('auditLogs').doc(`reconcile_${orderDoc.id}`));
+    batch.delete(db.collection('auditLogs').doc(`credit_reservation_${orderDoc.id}`));
+  }
+  for (const reservationDoc of reservationsSnap.docs) batch.delete(reservationDoc.ref);
+  batch.delete(db.collection('users').doc(uid));
+  batch.delete(db.collection('referralCredits').doc(uid));
+  await batch.commit();
+}
+
+async function createOrder(uid, willId, cashfreeBehavior = 'success', tracker = null, dbOverride = db) {
+  const req = makeReq({
+    name: 'Referral Test User',
+    phone: '9876543210',
+    willId
+  });
+  const res = makeRes();
+  await createOrderHandler(req, res, {
+    db: dbOverride,
+    skipRateLimit: true,
+    verifyAuth: async () => ({ uid, email: `${uid}@example.test` }),
+    cashfree: { appId: 'emulator-app', secretKey: 'emulator-secret' },
+    fetch: async (_url, options) => {
+      if (tracker) tracker.calls = (tracker.calls || 0) + 1;
+      const payload = JSON.parse(options.body);
+      if (cashfreeBehavior === 'failure') {
+        return { ok: false, status: 400, json: async () => ({ message: 'controlled gateway rejection' }) };
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          order_id: payload.order_id,
+          payment_session_id: `session-${payload.order_id}`
+        })
+      };
+    }
+  });
+  return { res, orderId: res.body?.order_id };
+}
+
+async function settleOrder(uid, orderId) {
+  const orderSnap = await db.collection('orders').doc(orderId).get();
+  assert.equal(orderSnap.exists, true, `order ${orderId} must exist`);
+  const order = orderSnap.data();
+  const req = makeReq({ order_id: orderId });
+  const res = makeRes();
+  await verifyPaymentHandler(req, res, {
+    db,
+    skipRateLimit: true,
+    verifyAuth: async () => ({ uid }),
+    cashfree: { appId: 'emulator-app', secretKey: 'emulator-secret' },
+    fetch: async () => ({
+      ok: true,
+      json: async () => ({
+        order_id: orderId,
+        order_status: 'PAID',
+        order_amount: order.expectedAmount,
+        order_currency: 'INR',
+        customer_details: { customer_id: uid }
+      })
+    })
+  });
+  return res;
+}
+
+async function main() {
+  const apiHelper = fs.readFileSync(path.join(__dirname, '../../api/_lib/referral-helpers.js'));
+  const functionHelper = fs.readFileSync(path.join(__dirname, '../../functions/referral-helpers.js'));
+  assert.deepEqual(apiHelper, functionHelper, 'API and Functions referral helpers must remain byte-identical');
+
+  // TEST 1: Different Wills, same ₹50 balance, simultaneous order creation.
+  const uid = 'emulator-referral-race';
+  await reset(uid);
+  await db.collection('users').doc(uid).set({});
+  await db.collection('referralCredits').doc(uid).set({ balance: 50, totalEarned: 50, totalReferred: 1 });
+  const [a, b] = await Promise.all([
+    createOrder(uid, 'will-race-A'),
+    createOrder(uid, 'will-race-B')
+  ]);
+  assert.equal(a.res.statusCode, 200);
+  assert.equal(b.res.statusCode, 200);
+  const orderA = (await db.collection('orders').doc(a.orderId).get()).data();
+  const orderB = (await db.collection('orders').doc(b.orderId).get()).data();
+  assert.equal(orderA.creditRedeemed + orderB.creditRedeemed, 50, 'only one order may reserve ₹50');
+  assert.equal([orderA.expectedAmount, orderB.expectedAmount].sort((x, y) => x - y).join(','), '249,299');
+  const creditAfterCreate = (await db.collection('referralCredits').doc(uid).get()).data();
+  const discountedOrder = orderA.creditRedeemed === 50 ? orderA : orderB;
+  assert.equal(creditAfterCreate.creditPendingOrderId, discountedOrder.orderId);
+
+  // Both gateway payments may succeed, but only the reservation owner deducts credit.
+  const [settledA, settledB] = await Promise.all([
+    settleOrder(uid, a.orderId),
+    settleOrder(uid, b.orderId)
+  ]);
+  assert.equal(settledA.statusCode, 200);
+  assert.equal(settledB.statusCode, 200);
+  const [paidA, paidB, finalCredit] = await Promise.all([
+    db.collection('orders').doc(a.orderId).get(),
+    db.collection('orders').doc(b.orderId).get(),
+    db.collection('referralCredits').doc(uid).get()
+  ]);
+  assert.equal(paidA.data().status, 'PAID');
+  assert.equal(paidB.data().status, 'PAID');
+  assert.equal(finalCredit.data().balance, 0);
+  assert.equal(finalCredit.data().creditPendingOrderId, null);
+  console.log('PASS TEST 1: concurrent different-Will orders redeem at most ₹50 total');
+
+  // TEST 2: Same-Will concurrency is serialized independently of referral balance.
+  for (const balance of [0, 49, 50, 100]) {
+    const sameUid = `emulator-same-will-${balance}`;
+    await reset(sameUid);
+    await db.collection('users').doc(sameUid).set({});
+    await db.collection('referralCredits').doc(sameUid).set({
+      balance, totalEarned: balance, totalReferred: balance > 0 ? 1 : 0
+    });
+    const tracker = { calls: 0 };
+    // Hold both requests immediately before their Firestore transactions so
+    // both pre-transaction legacy lookups finish before either order commits.
+    const concurrentDb = createTransactionBarrier(db, 2);
+    const sameResults = await Promise.all([
+      createOrder(sameUid, 'will-same', 'success', tracker, concurrentDb),
+      createOrder(sameUid, 'will-same', 'success', tracker, concurrentDb)
+    ]);
+    assert(sameResults.every(x => x.res.statusCode === 200 || x.res.statusCode === 409));
+    const sameOrders = await db.collection('orders').where('uid', '==', sameUid).get();
+    assert.equal(sameOrders.size, 1, `balance ₹${balance}: same-Will concurrency must create exactly one order`);
+    assert.equal(tracker.calls, 1, `balance ₹${balance}: Cashfree must be initialized exactly once`);
+    const reservationDocs = await db.collection('orderReservations').where('uid', '==', sameUid).get();
+    assert.equal(reservationDocs.size, 1, `balance ₹${balance}: exactly one user-Will reservation must exist`);
+    assert.equal(reservationDocs.docs[0].data().pendingOrderId, sameOrders.docs[0].id);
+    const expectedCredit = balance >= 50 ? 50 : 0;
+    assert.equal(sameOrders.docs[0].data().creditRedeemed, expectedCredit);
+  }
+  console.log('PASS TEST 2: same-Will concurrent checkout is atomic at ₹0, ₹49, ₹50 and ₹100 balances');
+
+  // TEST 3: Gateway initialization failure marks order FAILED and releases its reservation.
+  const failUid = 'emulator-referral-gateway-fail';
+  await reset(failUid);
+  await db.collection('users').doc(failUid).set({});
+  await db.collection('referralCredits').doc(failUid).set({ balance: 50, totalEarned: 50, totalReferred: 1 });
+  const failed = await createOrder(failUid, 'will-gateway-fail', 'failure');
+  assert.equal(failed.res.statusCode, 400);
+  const failedOrders = await db.collection('orders').where('uid', '==', failUid).get();
+  assert.equal(failedOrders.size, 1);
+  assert.equal(failedOrders.docs[0].data().status, 'FAILED');
+  const released = (await db.collection('referralCredits').doc(failUid).get()).data();
+  assert.equal(released.balance, 50);
+  assert.equal(released.creditPendingOrderId, null);
+  const failedReservationDocs = await db.collection('orderReservations').where('uid', '==', failUid).get();
+  assert.equal(failedReservationDocs.size, 0, 'definitive Cashfree rejection must release the user-Will reservation');
+  console.log('PASS TEST 3: Cashfree initialization failure releases only its own reservations');
+
+  // TEST 4: Settlement refuses a credit reservation owned by another order.
+  const mismatchUid = 'emulator-referral-mismatch';
+  await reset(mismatchUid);
+  await db.collection('users').doc(mismatchUid).set({});
+  await db.collection('referralCredits').doc(mismatchUid).set({
+    balance: 50, creditPendingOrderId: 'order-owner-B'
+  });
+  await db.collection('orders').doc('order-owner-A').set({
+    orderId: 'order-owner-A', uid: mismatchUid, willId: 'will-A',
+    status: 'PENDING', amount: 249, expectedAmount: 249, creditRedeemed: 50, currency: 'INR'
+  });
+  const mismatchRes = await settleOrder(mismatchUid, 'order-owner-A');
+  assert.equal(mismatchRes.statusCode, 409);
+  assert.equal(mismatchRes.body.code, 'ERR_CREDIT_RESERVATION_MISMATCH');
+  const mismatchOrder = (await db.collection('orders').doc('order-owner-A').get()).data();
+  assert.equal(mismatchOrder.status, 'PENDING', 'failed transaction must not mark order PAID');
+  assert.equal((await db.collection('referralCredits').doc(mismatchUid).get()).data().balance, 50);
+  console.log('PASS TEST 4: mismatched reservation fails closed and transaction rolls back');
+
+  console.log('ALL REFERRAL CREDIT EMULATOR TESTS PASSED');
+}
+
+main()
+  .then(async () => {
+    await admin.app().delete();
+    process.exitCode = 0;
+  })
+  .catch(async (error) => {
+    console.error('REFERRAL CREDIT EMULATOR TEST FAILED:', error);
+    await admin.app().delete().catch(() => {});
+    process.exitCode = 1;
+  });

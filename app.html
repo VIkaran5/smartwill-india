@@ -1,0 +1,1174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <script>
+    (function(){
+      try {
+        var t = localStorage.getItem('sw_theme') || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        document.documentElement.setAttribute('data-theme', t);
+        if (window.location && window.location.search) {
+          if (window.location.search.indexOf('dev=exclude_me') !== -1 || window.location.search.indexOf('dev=disable_analytics') !== -1) {
+            localStorage.setItem('sw_exclude_analytics', 'true');
+          } else if (window.location.search.indexOf('dev=include_me') !== -1 || window.location.search.indexOf('dev=enable_analytics') !== -1) {
+            localStorage.removeItem('sw_exclude_analytics');
+          }
+        }
+      } catch(e) {}
+    })();
+  </script>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <!-- Global DPDP Act 2023 Consent & GA4 Gate -->
+  <script src="/js/consent-banner.js" defer></script>
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="theme-color" content="#e5e5e5">
+  <title>Create Your Legal Will — SmartWill India</title>
+  <meta name="description" content="Generate your legally valid Indian Will online in 10 minutes. Step-by-step wizard for assets, beneficiaries, and digital signature instructions under Indian Succession Act 1925.">
+  <!-- Favicons — Dual Theme -->
+  <link rel="icon" type="image/webp" href="/assets/logo-light.webp" media="(prefers-color-scheme: light)">
+  <link rel="icon" type="image/webp" href="/assets/logo-dark.webp" media="(prefers-color-scheme: dark)">
+  <link rel="apple-touch-icon" href="/assets/logo-light.webp">
+
+  <link rel="canonical" href="https://www.smartwillindia.in/app">
+  <!-- Capacitor Runtime — must be first script loaded -->
+  <script src="capacitor.js"></script>
+  
+  <!-- Resource Hints for CDNs & Performance -->
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+  <link rel="preconnect" href="https://unpkg.com" crossorigin>
+  <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
+  <link rel="preconnect" href="https://sdk.cashfree.com" crossorigin>
+  <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+  <link rel="dns-prefetch" href="https://cdn.jsdelivr.net">
+  <link rel="dns-prefetch" href="https://unpkg.com">
+  <link rel="dns-prefetch" href="https://cdnjs.cloudflare.com">
+  <link rel="dns-prefetch" href="https://sdk.cashfree.com">
+  <link rel="dns-prefetch" href="https://www.gstatic.com">
+
+  <!-- Stylesheets — local font sheet first to eliminate @import round-trips -->
+  <link rel="stylesheet" href="/assets/fonts/fonts.css">
+  <link rel="stylesheet" href="/css/bootstrap-grid.min.css">
+  <link rel="stylesheet" href="css/design-system.css">
+  <link rel="stylesheet" href="css/app.css">
+  <link rel="stylesheet" href="css/legal-bot.css">
+
+  <!-- Deferred non-critical scripts with Subresource Integrity (SRI) for supply chain security -->
+  <script src="https://unpkg.com/lucide@1.47.0/dist/umd/lucide.min.js" integrity="sha384-v15JX+vZHMR3T6LQR9N6e6wIKrKOdNTbdj8j+e5irqq3L9gCauJz2vGlUzomWyUp" crossorigin="anonymous" defer></script>
+  <!-- jsPDF CDN for generating Will PDF -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" integrity="sha384-JcnsjUPPylna1s1fvi1u12X5qjY5OL56iySh75FdtrwhO/SWXgMjoVqcKyIIWOLk" crossorigin="anonymous" defer></script>
+  <!-- html2canvas CDN for rendering Telugu & Hindi PDF documents perfectly -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js" integrity="sha384-ZZ1pncU3bQe8y31yfZdMFdSpttDoPmOZg2wguVK9almUodir1PghgT0eY7Mrty8H" crossorigin="anonymous" defer></script>
+  <!-- EmailJS SDK for sending Will PDF to user's email -->
+  <script src="https://cdn.jsdelivr.net/npm/@emailjs/browser@4/dist/email.min.js" integrity="sha384-SALc35EccAf6RzGw4iNsyj7kTPr33K7RoGzYu+7heZhT8s0GZouafRiCg1qy44AS" crossorigin="anonymous" defer></script>
+  <!-- Cashfree Payment Gateway V3 SDK for live GPay/PhonePe/UPI/Card checkout -->
+  <!-- Note (VULN-003): Cashfree serves /js/v3/cashfree.js from an unversioned URL that they update
+       server-side. SRI hash cannot be pinned. crossorigin="anonymous" also cannot be used because
+       sdk.cashfree.com does not serve Access-Control-Allow-Origin headers, causing silent script block. -->
+  <script src="https://sdk.cashfree.com/js/v3/cashfree.js" defer></script>
+  <!-- Firebase SDK V10 for Authentication & User Cloud Sync -->
+  <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js" integrity="sha384-4gq9w/AGf72FXdNQ3Kn3EqWP7633NbCMjpYHt8YCZyXf23o2opcuAr4cif41tLrC" crossorigin="anonymous" defer></script>
+  <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js" integrity="sha384-xtdq4MQqPj1dB5DQsuw9O7dh4kHhMP/Wp5u8O1jiaWiou13ZfJIgiccjtVK2pBhL" crossorigin="anonymous" defer></script>
+  <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js" integrity="sha384-Qgqc/HETq5lqJnRDqWnV1AZGw3pgMYNUVaqLLN1W/55XuWK94epwbCQrOvdoh1Zo" crossorigin="anonymous" defer></script>
+  <!-- WebApplication Structured Data (AEO & Entity Grounding) -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebApplication",
+        "@id": "https://www.smartwillindia.in/app#app",
+        "name": "SmartWill India Will Creation Application",
+        "url": "https://www.smartwillindia.in/app",
+        "applicationCategory": "BusinessApplication",
+        "applicationSubCategory": "LegalTech / Estate Planning",
+        "operatingSystem": "All modern web browsers",
+        "browserRequirements": "Requires JavaScript. Requires HTML5.",
+        "description": "5-step reactive legal estate planning wizard for drafting Indian Wills under Section 63 of the Indian Succession Act 1925.",
+        "creator": {
+          "@type": "Organization",
+          "@id": "https://www.smartwillindia.in/#organization",
+          "name": "SmartWill India",
+          "url": "https://www.smartwillindia.in/"
+        },
+        "offers": {
+          "@type": "Offer",
+          "price": "299",
+          "priceCurrency": "INR",
+          "availability": "https://schema.org/InStock",
+          "url": "https://www.smartwillindia.in/app"
+        },
+        "featureList": [
+          "Section 63 Indian Succession Act compliance",
+          "Dynamic PAN & Aadhaar Indian identity verification",
+          "Immovable & Movable asset schedule",
+          "100% allocation validator",
+          "Executor and alternate executor appointment",
+          "Instant court-admissible PDF download in English, Telugu, and Hindi"
+        ]
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <h1 class="sr-only" style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);border:0">Create Your Legally Valid Will Online — SmartWill India</h1>
+  <!-- Header Navbar -->
+  <header class="app-header">
+    <div class="container app-nav-container">
+      <a href="/" class="nav-logo" aria-label="SmartWill India Home">
+        <img src="/assets/logo-light.webp" alt="SmartWill India Logo" class="logo-img logo-light-theme" width="34" height="34">
+        <img src="/assets/logo-dark.webp" alt="SmartWill India Logo" class="logo-img logo-dark-theme" width="34" height="34">
+        <span class="logo-text" data-i18n="nav.brand">SmartWill India</span>
+      </a>
+
+      <!-- Single Canonical Language Switcher -->
+      <div class="lang-switcher" id="langSwitcherContainer">
+        <button class="lang-btn active" data-lang="en">EN</button>
+        <button class="lang-btn" data-lang="te">తెలుగు</button>
+        <button class="lang-btn" data-lang="hi">हिंदी</button>
+      </div>
+
+      <!-- Desktop right nav -->
+      <div class="app-nav-right d-none d-md-flex">
+        <button class="theme-toggle-btn" onclick="toggleTheme()" aria-label="Toggle Theme">
+          <span class="toggle-icon"><i data-lucide="moon"></i></span>
+          <span class="toggle-text">Dark</span>
+        </button>
+        <div class="auth-nav-box flex align-center gap-2"></div>
+        <a href="/" class="btn btn-outline btn-sm" data-i18n="nav.home">Home</a>
+      </div>
+
+      <!-- Mobile hamburger (visible only on mobile) -->
+      <button class="nav-hamburger d-flex d-md-none" id="appNavHamburger" aria-label="Menu">
+        <span></span><span></span><span></span>
+      </button>
+    </div>
+
+    <!-- Mobile slide-down menu for app wizard -->
+    <div class="nav-mobile-menu" id="appNavMobileMenu">
+      <div style="display:flex; justify-content:center; align-items:center; gap:0.75rem;">
+        <button class="theme-toggle-btn" onclick="toggleTheme()" aria-label="Toggle Theme">
+          <span class="toggle-icon"><i data-lucide="moon"></i></span>
+          <span class="toggle-text">Dark</span>
+        </button>
+      </div>
+      <div class="auth-nav-box-mobile flex align-center gap-2" style="margin-top:0.25rem;">
+        <button class="btn btn-outline btn-sm" style="flex:1" onclick="openAuthModal('signin')">Sign In</button>
+        <button class="btn btn-primary btn-sm" style="flex:1" onclick="openAuthModal('signup')">Sign Up</button>
+      </div>
+      <a href="/" class="btn btn-secondary btn-sm" style="text-align:center; display:flex; align-items:center; justify-content:center; gap:6px;">
+        <i data-lucide="arrow-left" style="width:16px;height:16px;"></i> Back to Home
+      </a>
+    </div>
+  </header>
+
+  <!-- App Main Wizard Container -->
+  <main class="app-main">
+    <div class="container">
+      <!-- Progress Stepper with Bounded Track -->
+      <div class="stepper-wrapper glass-card">
+        <div class="stepper-track">
+          <div class="stepper-progress-bar" id="progressBar"></div>
+        </div>
+        <div class="step-item active" data-step="1" onclick="goToStep(1)">
+          <div class="step-number">1</div>
+          <span class="step-label" data-i18n="step.1">1. Personal</span>
+        </div>
+        <div class="step-item" data-step="2" onclick="goToStep(2)">
+          <div class="step-number">2</div>
+          <span class="step-label" data-i18n="step.2">2. Assets</span>
+        </div>
+        <div class="step-item" data-step="3" onclick="goToStep(3)">
+          <div class="step-number">3</div>
+          <span class="step-label" data-i18n="step.3">3. Family</span>
+        </div>
+        <div class="step-item" data-step="4" onclick="goToStep(4)">
+          <div class="step-number">4</div>
+          <span class="step-label" data-i18n="step.4">4. Allocation</span>
+        </div>
+        <div class="step-item" data-step="5" onclick="goToStep(5)">
+          <div class="step-number">5</div>
+          <span class="step-label" data-i18n="step.5">5. Review</span>
+        </div>
+        <div class="step-item" data-step="6" onclick="goToStep(6)">
+          <div class="step-number">6</div>
+          <span class="step-label" data-i18n="step.6">6. Payment & PDF</span>
+        </div>
+      </div>
+
+      <!-- Form Wizard Card -->
+      <div class="wizard-card glass-card">
+
+        <!-- STEP 1: Personal Information -->
+        <div class="wizard-step step-content active" id="step1">
+          <div class="step-header flex-between">
+            <div>
+              <h2 data-i18n="form.personalTitle">Personal & Legal Information</h2>
+              <p data-i18n="form.personalSubtitle">Enter your legal details exactly as printed on your official Identity Documents.</p>
+            </div>
+            <button type="button" id="resetDataBtn" class="btn btn-outline btn-sm text-rose" data-i18n="btn.reset">
+              🗑️ Clear Data & Start Fresh
+            </button>
+          </div>
+
+          <!-- DPDP Act 2023 Consent Notice & Checkbox -->
+          <div class="consent-box p-3 mb-4" style="background: var(--bg-surface); border: 1px solid var(--border-light); border-radius: var(--radius-md);">
+            <label style="display:flex; align-items:flex-start; gap:10px; font-size: 0.88rem; color: var(--text-main); cursor:pointer; margin:0;">
+              <input type="checkbox" id="dpdpConsentCheckbox" style="margin-top: 3px; accent-color: var(--primary); width:18px; height:18px; flex-shrink:0;">
+              <span style="line-height: 1.5;">
+                <strong style="color: var(--text-main);">DPDP Act 2023 Notice &amp; Consent:</strong> I consent to SmartWill India processing my personal, financial, and family details solely for the purpose of generating my legal Will document. I understand my data is protected under the <a href="/privacy" target="_blank" style="color: var(--primary); font-weight:700; text-decoration:underline;">Privacy Policy</a> and can be erased upon request.
+              </span>
+            </label>
+          </div>
+
+          <!-- NRI / Overseas Resident Toggle -->
+          <div class="nri-toggle-box p-3 mb-4" style="background: rgba(223, 183, 108, 0.08); border: 1px solid var(--accent-gold); border-radius: var(--radius-md);">
+            <label style="display:flex; align-items:flex-start; gap:10px; font-size: 0.88rem; color: var(--text-main); cursor:pointer; margin:0;">
+              <input type="checkbox" id="nriPlanCheckbox" style="margin-top: 3px; accent-color: var(--accent-gold); width:18px; height:18px; flex-shrink:0;">
+              <span style="line-height: 1.5;">
+                <strong style="color: var(--text-main);">🌐 I am a Non-Resident Indian (NRI / OCI / Living Abroad):</strong> Check this if you reside outside India (e.g. Canada, USA, UK, UAE). Enables international phone formats, foreign witness attestation, and NRE/NRO & UPI payment support.
+              </span>
+            </label>
+          </div>
+
+          <div class="grid grid-2">
+            <div class="form-group">
+              <label class="form-label"><span data-i18n="form.fullName">Full Legal Name</span> <span class="required">*</span></label>
+              <input type="text" id="fullName" class="form-control" placeholder="e.g. Ramesh Kumar Sharma" required data-i18n-placeholder="form.fullNamePlaceholder">
+            </div>
+
+            <div class="form-group">
+              <label class="form-label"><span data-i18n="form.fatherName">Father's / Spouse's Legal Name</span> <span class="text-muted text-xs" style="font-weight: normal;">(Crucial for revenue records)</span></label>
+              <input type="text" id="fatherName" class="form-control" placeholder="e.g. Late Shri Kailash Sharma" data-i18n-placeholder="form.fatherNamePlaceholder">
+            </div>
+
+            <div class="form-group">
+              <label class="form-label"><span data-i18n="form.dob">Date of Birth</span> <span class="required">*</span></label>
+              <div class="dob-dropdowns-row" style="display:grid;grid-template-columns:1fr 1.3fr 1.2fr;gap:0.5rem;">
+                <select id="dob_day" class="form-select" aria-label="Day of Birth" style="width:100%;font-size:16px;padding:0.6rem 0.5rem;">
+  <option value="" data-i18n="form.dobDay">Day</option>
+                  <option value="01">01</option>
+                  <option value="02">02</option>
+                  <option value="03">03</option>
+                  <option value="04">04</option>
+                  <option value="05">05</option>
+                  <option value="06">06</option>
+                  <option value="07">07</option>
+                  <option value="08">08</option>
+                  <option value="09">09</option>
+                  <option value="10">10</option>
+                  <option value="11">11</option>
+                  <option value="12">12</option>
+                  <option value="13">13</option>
+                  <option value="14">14</option>
+                  <option value="15">15</option>
+                  <option value="16">16</option>
+                  <option value="17">17</option>
+                  <option value="18">18</option>
+                  <option value="19">19</option>
+                  <option value="20">20</option>
+                  <option value="21">21</option>
+                  <option value="22">22</option>
+                  <option value="23">23</option>
+                  <option value="24">24</option>
+                  <option value="25">25</option>
+                  <option value="26">26</option>
+                  <option value="27">27</option>
+                  <option value="28">28</option>
+                  <option value="29">29</option>
+                  <option value="30">30</option>
+                  <option value="31">31</option>
+                </select>
+                <select id="dob_month" class="form-select" aria-label="Month of Birth" style="width:100%;font-size:16px;padding:0.6rem 0.5rem;">
+                  <option value="" data-i18n="form.dobMonth">Month</option>
+                  <option value="01">Jan (01)</option>
+                  <option value="02">Feb (02)</option>
+                  <option value="03">Mar (03)</option>
+                  <option value="04">Apr (04)</option>
+                  <option value="05">May (05)</option>
+                  <option value="06">Jun (06)</option>
+                  <option value="07">Jul (07)</option>
+                  <option value="08">Aug (08)</option>
+                  <option value="09">Sep (09)</option>
+                  <option value="10">Oct (10)</option>
+                  <option value="11">Nov (11)</option>
+                  <option value="12">Dec (12)</option>
+                </select>
+                <select id="dob_year" class="form-select" aria-label="Year of Birth" style="width:100%;font-size:16px;padding:0.6rem 0.5rem;">
+  <option value="" data-i18n="form.dobYear">Year</option>
+                  <option value="2008">2008</option>
+                  <option value="2007">2007</option>
+                  <option value="2006">2006</option>
+                  <option value="2005">2005</option>
+                  <option value="2004">2004</option>
+                  <option value="2003">2003</option>
+                  <option value="2002">2002</option>
+                  <option value="2001">2001</option>
+                  <option value="2000">2000</option>
+                  <option value="1999">1999</option>
+                  <option value="1998">1998</option>
+                  <option value="1997">1997</option>
+                  <option value="1996">1996</option>
+                  <option value="1995">1995</option>
+                  <option value="1994">1994</option>
+                  <option value="1993">1993</option>
+                  <option value="1992">1992</option>
+                  <option value="1991">1991</option>
+                  <option value="1990">1990</option>
+                  <option value="1989">1989</option>
+                  <option value="1988">1988</option>
+                  <option value="1987">1987</option>
+                  <option value="1986">1986</option>
+                  <option value="1985">1985</option>
+                  <option value="1984">1984</option>
+                  <option value="1983">1983</option>
+                  <option value="1982">1982</option>
+                  <option value="1981">1981</option>
+                  <option value="1980">1980</option>
+                  <option value="1979">1979</option>
+                  <option value="1978">1978</option>
+                  <option value="1977">1977</option>
+                  <option value="1976">1976</option>
+                  <option value="1975">1975</option>
+                  <option value="1974">1974</option>
+                  <option value="1973">1973</option>
+                  <option value="1972">1972</option>
+                  <option value="1971">1971</option>
+                  <option value="1970">1970</option>
+                  <option value="1969">1969</option>
+                  <option value="1968">1968</option>
+                  <option value="1967">1967</option>
+                  <option value="1966">1966</option>
+                  <option value="1965">1965</option>
+                  <option value="1964">1964</option>
+                  <option value="1963">1963</option>
+                  <option value="1962">1962</option>
+                  <option value="1961">1961</option>
+                  <option value="1960">1960</option>
+                  <option value="1959">1959</option>
+                  <option value="1958">1958</option>
+                  <option value="1957">1957</option>
+                  <option value="1956">1956</option>
+                  <option value="1955">1955</option>
+                  <option value="1954">1954</option>
+                  <option value="1953">1953</option>
+                  <option value="1952">1952</option>
+                  <option value="1951">1951</option>
+                  <option value="1950">1950</option>
+                  <option value="1949">1949</option>
+                  <option value="1948">1948</option>
+                  <option value="1947">1947</option>
+                  <option value="1946">1946</option>
+                  <option value="1945">1945</option>
+                  <option value="1944">1944</option>
+                  <option value="1943">1943</option>
+                  <option value="1942">1942</option>
+                  <option value="1941">1941</option>
+                  <option value="1940">1940</option>
+                  <option value="1939">1939</option>
+                  <option value="1938">1938</option>
+                  <option value="1937">1937</option>
+                  <option value="1936">1936</option>
+                  <option value="1935">1935</option>
+                  <option value="1934">1934</option>
+                  <option value="1933">1933</option>
+                  <option value="1932">1932</option>
+                  <option value="1931">1931</option>
+                  <option value="1930">1930</option>
+                </select>
+              </div>
+              <input type="date" id="dob" class="form-control" max="2008-12-31" required style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0.01;pointer-events:none;">
+              <div id="dobStatusBadge" class="text-xs mt-1 font-semibold hidden"></div>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label"><span data-i18n="form.gender">Gender</span> <span class="required">*</span></label>
+              <select id="gender" class="form-select" required>
+                <option value="Male" data-i18n="form.genderMale">Male</option>
+                <option value="Female" data-i18n="form.genderFemale">Female</option>
+                <option value="Other" data-i18n="form.genderOther">Other</option>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label"><span data-i18n="form.religion">Religion / Personal Law</span> <span class="required">*</span></label>
+              <select id="religion" class="form-select" required>
+                <option value="Hindu" data-i18n="form.religionHindu">Hindu / Sikh / Jain / Buddhist</option>
+                <option value="Muslim" data-i18n="form.religionMuslim">Muslim</option>
+                <option value="Christian" data-i18n="form.religionChristian">Christian / Parsi / Other</option>
+              </select>
+              <div id="muslimLawNote" class="text-xs mt-2 p-2 rounded hidden" style="background: rgba(223, 183, 108, 0.15); border-left: 3px solid #dfb76c; color: #475569;">
+                <i data-lucide="info" style="width:12px;height:12px;display:inline;"></i>
+                <strong>Muslim Testamentary Law Notice:</strong> Under Muslim Personal Law (Shariat) in India, testamentary bequests are limited to 1/3 of net assets to non-heirs; bequests to legal heirs or exceeding 1/3 require the consent of all other legal heirs post-demise.
+              </div>
+            </div>
+          </div>
+
+          <!-- Structured Govt ID Section -->
+          <div class="form-group">
+            <label class="form-label"><span data-i18n="form.govtIdType">Govt ID Type</span> <span class="required">*</span></label>
+            <select id="govtIdType" class="form-select" required style="width:100%;font-size:16px;">
+              <option value="PAN Card">PAN Card</option>
+              <option value="Aadhaar Card">Aadhaar Card (Last 4 Digits Only)</option>
+              <option value="Passport">Passport</option>
+              <option value="OCI Card">OCI Card (Overseas Citizen of India)</option>
+              <option value="Driving License">Driving License</option>
+              <option value="Voter ID">Voter ID</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label"><span data-i18n="form.govtIdDigits">Last 4 Digits / Chars</span> <span class="required">*</span></label>
+            <input type="text" id="govtIdDigits" class="form-control" placeholder="e.g. 719M or 482F" maxlength="4" inputmode="text" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" required style="width:100%;font-size:16px;" data-i18n-placeholder="form.govtIdDigitsPlaceholder">
+          </div>
+          <div id="govtIdStatusBadge" class="text-xs mt-1 font-semibold hidden"></div>
+
+          <div class="grid grid-2">
+            <div class="form-group">
+              <label class="form-label"><span data-i18n="form.phone">Mobile Number</span> <span class="required">*</span></label>
+              <div class="phone-input-group">
+                <!-- Country Trigger Button -->
+                <button type="button" id="countryCodeBtn" class="country-picker-btn" aria-haspopup="listbox" aria-expanded="false" title="Select Country (India +91)">
+                  <span class="country-flag" id="selectedCountryFlag">🇮🇳</span>
+                  <span class="country-dial-code" id="selectedCountryCode">+91</span>
+                  <svg class="chevron-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                </button>
+                <input type="hidden" id="countryCode" value="+91">
+
+                <!-- Phone Input Field -->
+                <input type="tel" id="phone" class="form-control" placeholder="98765 43210" maxlength="10" inputmode="numeric" autocomplete="tel-national" required data-i18n-placeholder="form.phonePlaceholder" style="flex: 1;">
+
+                <!-- Country Picker Dropdown Panel -->
+                <div id="countryDropdownPanel" class="country-dropdown-panel hidden" role="listbox">
+                  <div class="country-search-box">
+                    <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                    <input type="text" id="countrySearchInput" class="country-search-input" placeholder="Search country or code (+1, UAE, etc.)..." autocomplete="off">
+                    <button type="button" id="countrySearchClear" class="country-search-clear hidden" aria-label="Clear Search">&times;</button>
+                  </div>
+                  <div class="country-list" id="countryList">
+                    <!-- Populated dynamically by countryPicker.js -->
+                  </div>
+                </div>
+              </div>
+              <div id="phoneStatusBadge" class="text-xs mt-1 font-semibold hidden"></div>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label"><span data-i18n="form.email">Email Address</span> <span class="required">*</span></label>
+              <input type="email" id="email" class="form-control" placeholder="ramesh@gmail.com" autocomplete="email" required data-i18n-placeholder="form.emailPlaceholder">
+              <div id="emailStatusBadge" class="text-xs mt-1 font-semibold hidden"></div>
+            </div>
+          </div>
+
+          <!-- Structured Address Section ("As per Govt ID") -->
+          <div class="address-section-box glass-card p-3 mt-3">
+            <label class="form-label text-bold"><span data-i18n="form.addressTitle">Permanent Address (As per Govt ID)</span> <span class="required">*</span></label>
+            <p class="form-help-text" data-i18n="form.addressHelp">Enter address exactly as printed on your official document.</p>
+            
+            <div class="form-group mt-2">
+              <input type="text" id="addressLine1" class="form-control" placeholder="Door / Flat No., Street Name, Area" required data-i18n-placeholder="form.addressLine1">
+            </div>
+
+            <div class="grid grid-3">
+              <div class="form-group">
+                <input type="text" id="addressCity" class="form-control" placeholder="City / Town" required data-i18n-placeholder="form.addressCity">
+              </div>
+              <div class="form-group">
+                <input type="text" id="addressState" class="form-control" placeholder="State" required data-i18n-placeholder="form.addressState">
+              </div>
+              <div class="form-group">
+                <div class="pincode-input-group">
+                  <input type="text" id="addressPincode" class="form-control" placeholder="PIN Code" maxlength="12" inputmode="text" autocomplete="postal-code" required data-i18n-placeholder="form.addressPincode">
+                  <button type="button" id="btnVerifyPincode" class="btn btn-outline btn-verify-pin" data-i18n="form.verifyBtn">Verify</button>
+                </div>
+              </div>
+            </div>
+            <div id="pincodeStatusBadge" class="text-xs mt-1 font-semibold hidden"></div>
+          </div>
+        </div>
+
+        <!-- STEP 2: Assets -->
+        <div class="wizard-step step-content" id="step2">
+          <div class="step-header">
+            <h2 data-i18n="form.assetsTitle">Your Financial & Physical Assets</h2>
+            <p data-i18n="form.assetsSubtitle">List all your bank balances, properties, gold, and investments.</p>
+          </div>
+
+          <!-- Security Tip Alert Box -->
+          <div class="notice-box-blue">
+            <span class="notice-icon">🔒</span>
+            <div>
+              <strong class="notice-title" data-i18n="notice.bankingSecurityTitle">Banking Security Notice:</strong>
+              <span class="notice-desc" data-i18n="notice.bankingSecurityDesc">For bank accounts and FDs, enter only the Bank Name & Last 4 Digits (e.g. HDFC A/C: XXXX1234). Never enter full account numbers or passwords.</span>
+            </div>
+          </div>
+
+          <div id="assetsContainer" class="dynamic-rows">
+            <!-- Dynamic Asset Rows inserted by JS -->
+          </div>
+
+          <button type="button" id="addAssetBtn" class="btn btn-outline btn-sm mt-3" data-i18n="form.addAsset">
+            ＋ Add Another Asset
+          </button>
+        </div>
+
+        <!-- STEP 3: Beneficiaries -->
+        <div class="wizard-step step-content" id="step3">
+          <div class="step-header">
+            <h2 data-i18n="form.familyTitle">Beneficiaries (Family Members)</h2>
+            <p data-i18n="form.familySubtitle">Add family members or loved ones who will inherit your assets.</p>
+          </div>
+
+          <!-- Step 3 Legal Tip Alert Box -->
+          <div class="notice-box-blue">
+            <span class="notice-icon">⚖️</span>
+            <div>
+              <strong class="notice-title" data-i18n="notice.witnessRuleTitle">Indian Succession Act Rule:</strong>
+              <span class="notice-desc" data-i18n="notice.witnessRuleDesc">Beneficiaries can inherit any percentage, but under Section 67 of the Indian Succession Act 1925, a Beneficiary CANNOT act as one of your 2 Witnesses when signing the Will.</span>
+              <div class="text-xs mt-1" style="color:var(--text-muted); font-size: 0.8rem;" data-i18n="tip.fullLegalName">💡 Tip: Enter full legal names exactly as per Aadhaar / PAN to prevent bank verification delays.</div>
+            </div>
+          </div>
+
+          <div id="beneficiariesContainer" class="dynamic-rows">
+            <!-- Dynamic Beneficiary Cards inserted by JS -->
+          </div>
+
+          <button type="button" id="addBeneficiaryBtn" class="btn btn-outline btn-sm mt-3" data-i18n="form.addBeneficiary">
+            ＋ Add Another Beneficiary
+          </button>
+        </div>
+
+        <!-- STEP 4: Asset Allocation -->
+        <div class="wizard-step step-content" id="step4">
+          <div class="step-header">
+            <h2 data-i18n="form.allocTitle">Asset Allocation Percentage</h2>
+            <p data-i18n="form.allocSubtitle">Specify what percentage of each asset goes to which beneficiary (Total must equal 100%).</p>
+          </div>
+
+          <!-- Step 4 Legal Tip Alert Box -->
+          <div class="notice-box-blue">
+            <span class="notice-icon">💡</span>
+            <div>
+              <strong class="notice-title" data-i18n="notice.smartAllocTitle">Smart Allocation Rule:</strong>
+              <span class="notice-desc" data-i18n="notice.smartAllocDesc">Percentages for each asset must total exactly 100%. Click the ⚡ Split Equally button to divide any asset evenly in 1-click.</span>
+            </div>
+          </div>
+
+          <div id="allocationContainer" class="allocation-rows">
+            <!-- Dynamic Allocation sliders inserted by JS -->
+          </div>
+        </div>
+
+        <!-- STEP 5: Review & Executor -->
+        <div class="wizard-step step-content" id="step5">
+          <div class="step-header">
+            <h2 data-i18n="form.summaryTitle">Review & Verify Your Will</h2>
+            <p data-i18n="form.summarySubtitle">Please verify all details carefully before generating your document.</p>
+          </div>
+
+          <!-- Appoint Executor Box -->
+          <div class="executor-box glass-card mb-4">
+            <h3 class="mb-2" data-i18n="form.executorTitle">Appoint Will Executor</h3>
+            <p class="text-muted text-sm mb-3" data-i18n="form.executorHelp">The executor is the trusted person responsible for distributing your assets as written in this Will.</p>
+            <div class="grid grid-2">
+              <div class="form-group">
+                <label class="form-label" data-i18n="form.executorName">Executor Full Name</label>
+                <input type="text" id="executorName" class="form-control" placeholder="e.g. Suresh Sharma" data-i18n-placeholder="form.executorNamePlaceholder">
+              </div>
+              <div class="form-group">
+                <label class="form-label"><span data-i18n="form.executorRelation">Relationship to Testator</span> <span class="required">*</span></label>
+                <select id="executorRelation" class="form-select" required>
+                  <option value="" disabled selected data-i18n="form.selectRelationship">Select Relationship</option>
+                  <option value="Brother" data-i18n="form.relationBrother">Brother</option>
+                  <option value="Sister" data-i18n="form.relationSister">Sister</option>
+                  <option value="Spouse" data-i18n="form.relationSpouse">Spouse</option>
+                  <option value="Son" data-i18n="form.relationSon">Son</option>
+                  <option value="Daughter" data-i18n="form.relationDaughter">Daughter</option>
+                  <option value="Trusted Friend" data-i18n="form.relationTrustedFriend">Trusted Friend</option>
+                  <option value="Lawyer / Advocate" data-i18n="form.relationLawyer">Lawyer / Advocate</option>
+                  <option value="Other" data-i18n="form.relationOther">Other Relative / Friend</option>
+                </select>
+              </div>
+            </div>
+            <!-- Optional Executor Details for Legal Identification -->
+            <div class="grid grid-3 mt-2" style="gap:0.6rem;">
+              <div class="form-group">
+                <label class="form-label text-xs">Father's / Spouse's Name (Optional)</label>
+                <input type="text" id="executorFatherName" class="form-control" placeholder="e.g. Late Shri Kailash Sharma" autocomplete="off">
+              </div>
+              <div class="form-group">
+                <label class="form-label text-xs">Residential Address (Optional)</label>
+                <input type="text" id="executorAddress" class="form-control" placeholder="e.g. Flat 201, Srinivasa Towers, Habsiguda" autocomplete="off">
+              </div>
+              <div class="form-group">
+                <label class="form-label text-xs">Approx Age (Optional)</label>
+                <input type="number" id="executorAge" class="form-control" placeholder="e.g. 52" min="18" max="99" autocomplete="off">
+              </div>
+            </div>
+            <!-- Optional Alternate Executor -->
+            <div class="mt-3 pt-3" style="border-top: 1px dashed var(--border-light);">
+              <label class="form-label mb-2" style="font-weight: 600; font-size: 0.88rem;">
+                <span data-i18n="form.alternateExecutorTitle">Alternate Executor</span> 
+                <span class="text-muted text-xs" style="font-weight: normal;" data-i18n="form.alternateExecutorHelp">(Optional — acts if primary executor is unable or unwilling)</span>
+              </label>
+              <div class="grid grid-2">
+                <div class="form-group">
+                  <label class="form-label text-xs" data-i18n="form.alternateExecutorName">Alternate Executor Full Legal Name</label>
+                  <input type="text" id="alternateExecutorName" class="form-control" placeholder="e.g. Ramesh Verma" data-i18n-placeholder="form.alternateExecutorNamePlaceholder">
+                </div>
+                <div class="form-group">
+                  <label class="form-label text-xs" data-i18n="form.alternateExecutorRelation">Relationship to Testator</label>
+                  <select id="alternateExecutorRelation" class="form-select">
+                    <option value="" selected data-i18n="form.selectRelationship">Select Relationship (Optional)</option>
+                    <option value="Brother" data-i18n="form.relationBrother">Brother</option>
+                    <option value="Sister" data-i18n="form.relationSister">Sister</option>
+                    <option value="Spouse" data-i18n="form.relationSpouse">Spouse</option>
+                    <option value="Son" data-i18n="form.relationSon">Son</option>
+                    <option value="Daughter" data-i18n="form.relationDaughter">Daughter</option>
+                    <option value="Trusted Friend" data-i18n="form.relationTrustedFriend">Trusted Friend</option>
+                    <option value="Lawyer / Advocate" data-i18n="form.relationLawyer">Lawyer / Advocate</option>
+                    <option value="Other" data-i18n="form.relationOther">Other Relative / Friend</option>
+                  </select>
+                </div>
+              </div>
+              <div class="grid grid-3 mt-2" style="gap:0.6rem;">
+                <div class="form-group">
+                  <label class="form-label text-xs">Father's / Spouse's Name (Optional)</label>
+                  <input type="text" id="altExecutorFatherName" class="form-control" placeholder="e.g. Shri R.P. Kumar" autocomplete="off">
+                </div>
+                <div class="form-group">
+                  <label class="form-label text-xs">Residential Address (Optional)</label>
+                  <input type="text" id="altExecutorAddress" class="form-control" placeholder="e.g. House No. 12-5-84/2, Tarnaka" autocomplete="off">
+                </div>
+                <div class="form-group">
+                  <label class="form-label text-xs">Approx Age (Optional)</label>
+                  <input type="number" id="altExecutorAge" class="form-control" placeholder="e.g. 49" min="18" max="99" autocomplete="off">
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Will Summary Preview Card -->
+          <div class="summary-box glass-card">
+            <div class="summary-box-header flex-between align-center">
+              <h3 class="m-0" data-i18n="summary.cardTitle">📋 Will Document Summary</h3>
+              <button type="button" id="previewDraftBtn" class="btn-preview-draft" title="Preview Draft Legal Will" aria-label="Preview Draft Legal Will">
+                <i data-lucide="eye" style="width:14px; height:14px;"></i>
+                <span data-i18n="summary.draftBadge">Preview Draft</span>
+              </button>
+            </div>
+            <div id="willSummaryPreview" class="summary-content">
+              <!-- Summary populated dynamically by JS -->
+            </div>
+          </div>
+
+          <!-- Signing & Legal Validity Advisory Callout -->
+          <div class="legal-advisory-callout glass-card mt-3 mb-3">
+            <div class="advisory-header flex align-center gap-2">
+              <i data-lucide="shield-alert" class="text-gold" style="width:18px;height:18px;"></i>
+              <strong data-i18n="advisory.title">💡 Important Legal Advisory for Execution (Indian Succession Act 1925)</strong>
+            </div>
+            <div class="advisory-points-grid mt-2">
+              <div class="advisory-item">
+                <span class="advisory-bullet">1</span>
+                <div>
+                  <strong data-i18n="advisory.w1Title">Two Independent Witnesses:</strong>
+                  <span data-i18n="advisory.w1Desc">Under Section 67, never choose a beneficiary or their spouse as a witness (doing so voids their entire inheritance). Choose independent friends or neighbors.</span>
+                </div>
+              </div>
+              <div class="advisory-item">
+                <span class="advisory-bullet">2</span>
+                <div>
+                  <strong data-i18n="advisory.w2Title">Plain White Paper:</strong>
+                  <span data-i18n="advisory.w2Desc">Print your downloaded PDF on standard A4 paper. Stamp paper or notarization is NOT legally mandatory in India.</span>
+                </div>
+              </div>
+              <div class="advisory-item">
+                <span class="advisory-bullet">3</span>
+                <div>
+                  <strong data-i18n="advisory.w3Title">Safe Storage:</strong>
+                  <span data-i18n="advisory.w3Desc">Keep the physically signed original in a secure place (home safe or locker) and inform your trusted executor.</span>
+                </div>
+              </div>
+              <div class="advisory-item">
+                <span class="advisory-bullet">4</span>
+                <div>
+                  <strong data-i18n="advisory.w4Title">Multi-Page & Xerox Protection (Every Page Initial):</strong>
+                  <span data-i18n="advisory.w4Desc">If your estate spans across multiple A4 pages (2 to 5+ pages), print single-sided. You and both witnesses MUST initial (short sign) the footer of EVERY single page to prevent page-swapping fraud. Full signatures + thumb impression go on the final page.</span>
+                </div>
+              </div>
+              <div class="advisory-item">
+                <span class="advisory-bullet">5</span>
+                <div>
+                  <strong data-i18n="advisory.w5Title">Binding & Certified Xerox Copies:</strong>
+                  <span data-i18n="advisory.w5Desc">Bind multi-page sheets with a corner eyelet rivet or green legal ribbon. Keep the original in your locker and provide a signed Xerox copy to your Executor.</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="confirm-checkbox mt-4">
+            <label class="checkbox-label">
+              <input type="checkbox" id="confirmCheckbox">
+              <span data-i18n="form.soundMindDeclaration">I hereby declare that I am of sound mind, making this Will out of my own free choice, and all information provided above is true and accurate.</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- STEP 6: Payment & Download -->
+        <div class="wizard-step step-content" id="step6">
+          <div class="step-header text-center">
+            <h2 data-i18n="form.downloadTitle">🎉 Step 6: Payment & Instant PDF Download</h2>
+            <p data-i18n="form.pdfLanguageNote">(Note: You can keep the website in English while generating your Will in Telugu or Hindi)</p>
+          </div>
+
+          <!-- Pre-payment state -->
+          <div id="prePaymentState" class="text-center py-4">
+            <div class="price-display mb-4">
+              <span class="currency">₹</span><span class="amount" id="checkoutAmountDisplay">299</span>
+              <span class="strike" id="checkoutStrikeDisplay">₹4,999</span>
+              <div id="nriPriceSubtext" class="text-xs text-muted mt-1 hidden" style="color:var(--accent-gold); font-weight:600;">
+                ~$12 USD &bull; ~$16 CAD &bull; Global NRI Compliant
+              </div>
+            </div>
+            <button type="button" id="payNowBtn" class="btn btn-gold btn-lg shadow-gold">
+              <i data-lucide="lock"></i> <span data-i18n="form.payBtn" id="payBtnText">Pay ₹299 & Unlock Legal Will PDF</span>
+            </button>
+            <div class="mt-3 text-xs text-muted" id="complianceBadgeDisplay">
+              🇮🇳 Aligned with Section 63, Indian Succession Act 1925 &bull; Valid in All Indian Courts
+            </div>
+            <div id="nriPaymentModesNote" class="mt-3 p-2 text-xs text-muted hidden" style="background:rgba(223, 183, 108, 0.08); border:1px solid var(--accent-gold); border-radius:6px; max-width:420px; margin:12px auto 0; text-align:left; line-height:1.5;">
+              💳 <strong style="color:var(--text-main);">NRI Payment Options:</strong> Supports Indian <strong>NRE/NRO Account Cards</strong>, <strong>NetBanking</strong> (HDFC, ICICI, SBI, Axis) &amp; <strong>UPI</strong>.
+            </div>
+          </div>
+
+          <!-- Post-payment state (Hidden until paid) -->
+          <div id="postPaymentState" class="post-payment-box hidden">
+            <div class="payment-success-card glass-card text-center mb-4">
+              <div class="success-icon"><i data-lucide="check-circle-2"></i></div>
+              <h3 data-i18n="payment.successTitle">Payment Successful!</h3>
+              <p class="text-muted"><span data-i18n="payment.txnId">Transaction ID:</span> <span id="txnId">TXN_SW_982347</span></p>
+              <div class="mt-2 mb-3">
+                <button type="button" class="btn btn-outline btn-sm text-xs" onclick="resetPaymentState()" style="font-size: 0.78rem; padding: 4px 10px; opacity: 0.85;">
+                  <i data-lucide="refresh-cw" style="width:13px;height:13px;vertical-align:middle;margin-right:4px;"></i> Pay for a New Will / Reset
+                </button>
+              </div>
+
+              <!-- PDF Language Selector Option -->
+              <div class="pdf-format-selection glass-card p-3 my-3 text-left">
+                <label class="form-label text-bold" data-i18n="form.pdfLangTitle">Select Language for Generated PDF Will:</label>
+                <div class="radio-card-group mt-2">
+                  <label class="pdf-lang-card" for="pdfLangEn">
+                    <input type="radio" name="pdfLangChoice" value="en" checked id="pdfLangEn">
+                    <div class="pdf-lang-info">
+                      <div class="pdf-lang-title">🇬🇧 Legal English Version <span class="badge-recommended">Recommended</span></div>
+                      <div class="pdf-lang-desc">Standard for Courts, Banks & Financial Institutions</div>
+                    </div>
+                  </label>
+                  <label class="pdf-lang-card" for="pdfLangTe">
+                    <input type="radio" name="pdfLangChoice" value="te" id="pdfLangTe">
+                    <div class="pdf-lang-info">
+                      <div class="pdf-lang-title">🇮🇳 Telugu Version (తెలుగు లీగల్ పత్రం)</div>
+                      <div class="pdf-lang-desc">Drafted under Indian Succession Act 1925 in Telugu</div>
+                    </div>
+                  </label>
+                  <label class="pdf-lang-card" for="pdfLangHi">
+                    <input type="radio" name="pdfLangChoice" value="hi" id="pdfLangHi">
+                    <div class="pdf-lang-info">
+                      <div class="pdf-lang-title">🇮🇳 Hindi Version (हिंदी लीगल दस्तावेज)</div>
+                      <div class="pdf-lang-desc">Drafted under Indian Succession Act 1925 in Hindi</div>
+                    </div>
+                  </label>
+                </div>
+              </div>
+              
+              <div class="email-send-toggle glass-card p-3 my-2 text-left">
+                <label class="checkbox-label flex align-center gap-2" style="cursor: pointer;">
+                  <input type="checkbox" id="sendEmailCheckbox" checked style="accent-color: var(--accent-gold); width: 18px; height: 18px;">
+                  <span style="font-size: 0.88rem; font-weight: 500;" data-i18n="form.sendEmailCopy">📧 Also send a copy of this Will to my email address</span>
+                </label>
+                <p class="text-muted text-xs mt-1" id="emailTargetDisplay" style="margin-left: 26px;"></p>
+              </div>
+
+              <button type="button" id="downloadPdfBtn" class="btn btn-gold btn-lg mt-3" style="width: 100%; max-width: 420px;">
+                <i data-lucide="download"></i> <span data-i18n="form.downloadPdfBtn">Download Will PDF Document</span>
+              </button>
+
+              <div class="mt-2">
+                <a id="whatsappShareBtn" href="https://wa.me/?text=I%20just%20created%20my%20official%20legal%20Will%20in%2010%20minutes%20on%20SmartWill%20India%20for%20%E2%82%B9299!%20It%20was%20fast%2C%20clear%2C%20and%20valid%20in%20Indian%20civil%20courts.%20Make%20sure%20your%20family%27s%20future%20is%20protected%20too%3A%20https%3A%2F%2Fwww.smartwillindia.in" target="_blank" rel="noopener noreferrer" class="btn btn-whatsapp btn-sm" style="width: 100%; max-width: 420px; padding: 10px 16px; text-decoration: none;">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M.057 24l1.687-6.163c-1.041-1.804-1.588-3.849-1.587-5.946.003-6.556 5.338-11.891 11.893-11.891 3.181.001 6.167 1.24 8.413 3.488 2.245 2.248 3.481 5.236 3.48 8.414-.003 6.557-5.338 11.892-11.893 11.892-1.99-.001-3.951-.5-5.688-1.448l-6.305 1.654zm6.597-3.807c1.676.995 3.276 1.591 5.392 1.592 5.448 0 9.886-4.434 9.889-9.885.002-5.462-4.415-9.89-9.881-9.892-5.452 0-9.887 4.434-9.889 9.884-.001 2.225.651 3.891 1.746 5.634l-.999 3.648 3.742-.981zm11.387-5.464c-.074-.124-.272-.198-.57-.347-.297-.149-1.758-.868-2.031-.967-.272-.099-.47-.149-.669.149-.198.297-.768.967-.941 1.165-.173.198-.347.223-.644.074-.297-.149-1.255-.462-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.297-.347.446-.521.151-.172.2-.296.3-.495.099-.198.05-.372-.025-.521-.075-.148-.669-1.611-.916-2.206-.242-.579-.487-.501-.669-.51l-.57-.01c-.198 0-.52.074-.792.372s-1.04 1.016-1.04 2.479 1.065 2.876 1.213 3.074c.149.198 2.095 3.2 5.076 4.487.709.306 1.263.489 1.694.626.712.226 1.36.194 1.872.118.571-.085 1.758-.719 2.006-1.413.248-.695.248-1.29.173-1.414z"/></svg>
+                  <span>Recommend to Family on WhatsApp</span>
+                </a>
+              </div>
+
+              <!-- In-App Micro Rating (Frictionless 1-Tap Feedback) -->
+              <div id="willReviewWidget" class="review-widget-card mt-4">
+                <div id="reviewFormState">
+                  <div class="review-badge-pill mb-2">
+                    <span>✨ 10-Second Quick Reaction</span>
+                  </div>
+                  <h4 class="review-title mb-1">How did creating your Will feel today?</h4>
+                  <p class="review-subtitle text-muted text-xs mb-2">1 tap — tell us how smooth it was for your family</p>
+
+                  <!-- 5 Vibrant Emotional Mood Reactions -->
+                  <div class="review-moods-row" id="reviewMoodsRow" role="radiogroup" aria-label="Rate your experience">
+                    <button type="button" class="mood-reaction-btn mood-1" data-rating="1" data-mood="Difficult" aria-label="Difficult">
+                      <div class="mood-icon-wrapper">😫</div>
+                      <span class="mood-caption">Hard</span>
+                    </button>
+                    <button type="button" class="mood-reaction-btn mood-2" data-rating="2" data-mood="Confusing" aria-label="Confusing">
+                      <div class="mood-icon-wrapper">😕</div>
+                      <span class="mood-caption">Confusing</span>
+                    </button>
+                    <button type="button" class="mood-reaction-btn mood-3" data-rating="3" data-mood="Okay" aria-label="Okay">
+                      <div class="mood-icon-wrapper">😐</div>
+                      <span class="mood-caption">Okay</span>
+                    </button>
+                    <button type="button" class="mood-reaction-btn mood-4" data-rating="4" data-mood="Smooth" aria-label="Smooth and Easy">
+                      <div class="mood-icon-wrapper">😊</div>
+                      <span class="mood-caption">Smooth</span>
+                    </button>
+                    <button type="button" class="mood-reaction-btn mood-5" data-rating="5" data-mood="Effortless" aria-label="Effortless and Loved It">
+                      <div class="mood-icon-wrapper">🚀</div>
+                      <span class="mood-caption">Super Easy!</span>
+                    </button>
+                  </div>
+                  <div id="reviewStatusText" class="review-status-text hidden"></div>
+
+                  <!-- Micro-Feedback Details (Smoothly slides open on reaction tap) -->
+                  <div id="reviewDetailsBox" class="review-details-box hidden">
+                    <div id="reviewPositivePrompt" class="hidden">
+                      <p class="review-prompt-text">🎉 <strong>Awesome! What made it great for you?</strong></p>
+                      <div class="review-tag-chips-row">
+                        <button type="button" class="review-tag-chip" data-tag="Done in 5 Mins">⚡ Done in 5 Mins</button>
+                        <button type="button" class="review-tag-chip" data-tag="Saved ₹15,000 on Lawyer">💰 Saved Lawyer Fees</button>
+                        <button type="button" class="review-tag-chip" data-tag="Peace of Mind">🛡️ Peace of Mind</button>
+                        <button type="button" class="review-tag-chip" data-tag="Zero Legal Jargon">📜 Simple Language</button>
+                        <button type="button" class="review-tag-chip" data-tag="Smooth on Mobile">📱 Mobile Friendly</button>
+                      </div>
+                    </div>
+
+                    <div id="reviewCriticalPrompt" class="hidden">
+                      <p class="review-prompt-text">🙏 <strong>We want to make this better. What fell short?</strong></p>
+                      <div class="review-tag-chips-row">
+                        <button type="button" class="review-tag-chip" data-tag="Form too long">⏱️ Took too long</button>
+                        <button type="button" class="review-tag-chip" data-tag="Payment issue">💳 Payment</button>
+                        <button type="button" class="review-tag-chip" data-tag="Legal doubts">❓ Legal doubts</button>
+                        <button type="button" class="review-tag-chip" data-tag="PDF layout">📄 PDF layout</button>
+                        <button type="button" class="review-tag-chip" data-tag="Other">✏️ Other</button>
+                      </div>
+                    </div>
+
+                    <div class="review-comment-wrap mt-2">
+                      <input type="text" id="reviewCommentInput" class="review-input" placeholder="One line on your experience (optional)..." maxlength="250">
+                    </div>
+
+                    <div class="review-actions-row">
+                      <button type="button" id="reviewSubmitBtn" class="btn btn-primary btn-sm">
+                        <i data-lucide="check"></i> Submit Feedback
+                      </button>
+                      <a id="reviewGoogleBtn" href="https://search.google.com/local/writereview?placeid=ChIJ-123456789" target="_blank" rel="noopener noreferrer" class="google-review-btn hidden">
+                        <svg width="15" height="15" viewBox="0 0 24 24"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"/></svg>
+                        <span>Help others on Google</span>
+                      </a>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Completed State -->
+                <div id="reviewSuccessState" class="review-success-state hidden">
+                  <div class="review-success-badge mb-2">
+                    <span id="reviewSuccessRatingDisplay" style="color: #f59e0b; margin-right: 4px;">★★★★★</span>
+                    <span>Thank you! Your feedback helps protect more families.</span>
+                  </div>
+                  <div>
+                    <button type="button" id="reviewEditRatingBtn" class="btn btn-outline btn-sm text-xs" style="padding: 3px 10px; font-size: 0.78rem;">
+                      Change Rating
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Execution Instructions Guide -->
+            <div class="execution-guide glass-card">
+              <h4 data-i18n="form.printGuideTitle">📋 Important Steps for Legal Validity in India:</h4>
+              <ul class="guide-list mt-2">
+                <li data-i18n="form.guideStep1">1. Print the downloaded PDF on plain A4 paper.</li>
+                <li data-i18n="form.guideStep2">2. Sign at the bottom of EVERY page in front of 2 independent witnesses.</li>
+                <li data-i18n="form.guideStep3">3. Have 2 witnesses (friends/neighbors, non-beneficiaries) sign the witness section.</li>
+                <li data-i18n="form.guideStep4">4. Store the physical document in a safe place or deposit box.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        <!-- Wizard Navigation Buttons -->
+        <div class="wizard-footer">
+          <button type="button" id="prevBtn" class="btn btn-secondary" disabled>Back</button>
+          <button type="button" id="nextBtn" class="btn btn-primary">Next Step <i data-lucide="arrow-right"></i></button>
+        </div>
+
+      </div>
+    </div>
+  </main>
+
+  <!-- Razorpay Mock Payment Modal -->
+  <div id="paymentModal" class="payment-modal-overlay hidden">
+    <div class="payment-modal-card glass-card">
+      <div class="modal-header">
+        <div class="brand">
+          <i data-lucide="shield-check" class="text-blue"></i> SmartWill Pay
+        </div>
+        <button id="closeModalBtn" class="close-btn">&times;</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="merchant-info">
+          <span>SmartWill Digital Legal Will</span>
+          <span class="amount">₹299</span>
+        </div>
+
+        <div class="payment-tabs">
+          <button class="pay-tab active" data-tab="upi">UPI / QR</button>
+          <button class="pay-tab" data-tab="card">Card</button>
+          <button class="pay-tab" data-tab="netbanking">NetBanking</button>
+        </div>
+
+        <!-- UPI Tab Content -->
+        <div class="tab-content active" id="tab-upi">
+          <div class="qr-box">
+            <div class="dummy-qr">
+              <i data-lucide="qr-code"></i>
+              <span>Scan with GPay / PhonePe / Paytm</span>
+            </div>
+          </div>
+          <div class="form-group mt-3">
+            <input type="text" id="upiIdInput" class="form-control" placeholder="Enter UPI ID (e.g. 9876543210@upi)">
+          </div>
+        </div>
+
+        <!-- Card Tab Content -->
+        <div class="tab-content" id="tab-card">
+          <div class="form-group">
+            <input type="text" class="form-control" placeholder="Card Number (4532 .... .... ....)">
+          </div>
+          <div class="grid grid-2">
+            <input type="text" class="form-control" placeholder="MM / YY">
+            <input type="password" class="form-control" placeholder="CVV">
+          </div>
+        </div>
+
+        <!-- NetBanking Tab Content -->
+        <div class="tab-content" id="tab-netbanking">
+          <select class="form-select">
+            <option>State Bank of India</option>
+            <option>HDFC Bank</option>
+            <option>ICICI Bank</option>
+            <option>Axis Bank</option>
+          </select>
+        </div>
+
+        <button id="processPayBtn" class="btn btn-gold btn-lg w-full mt-4">
+          Pay ₹299 Now
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Draft Legal Will Document Preview Modal -->
+  <div id="draftPreviewModal" class="payment-modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="draftModalTitle">
+    <div class="draft-modal-card glass-card">
+      <div class="draft-modal-header flex-between align-center">
+        <div class="draft-modal-title-box flex align-center gap-2">
+          <i data-lucide="file-text" class="text-gold" style="width: 22px; height: 22px;"></i>
+          <div>
+            <h3 id="draftModalTitle" class="m-0" style="font-size: 1.12rem;" data-i18n="modal.draftTitle">Legal Will Draft Preview</h3>
+            <p class="text-muted text-xs m-0" data-i18n="modal.draftNotice">Sample preview of your legally formatted Will under Indian Succession Act 1925</p>
+          </div>
+        </div>
+        <div class="draft-modal-header-actions flex align-center gap-2">
+          <!-- Modal Language Switcher -->
+          <div class="draft-lang-tabs">
+            <button type="button" class="draft-lang-btn active" data-draft-lang="en">English</button>
+            <button type="button" class="draft-lang-btn" data-draft-lang="te">తెలుగు</button>
+            <button type="button" class="draft-lang-btn" data-draft-lang="hi">हिंदी</button>
+          </div>
+          <button type="button" id="closeDraftModalBtn" class="close-btn" aria-label="Close Draft Preview">&times;</button>
+        </div>
+      </div>
+
+      <!-- Watermark Notice Banner -->
+      <div class="draft-watermark-banner flex-between align-center">
+        <div class="flex align-center gap-2">
+          <span class="draft-badge-pill">DRAFT</span>
+          <span class="draft-banner-text" data-i18n="modal.watermarkNotice">Watermarked sample for your review. Official, signature-ready PDF unlocked in Step 6.</span>
+        </div>
+        <button type="button" id="printDraftBtn" class="btn btn-sm btn-outline draft-print-action-btn">
+          <i data-lucide="printer" style="width: 13px; height: 13px;"></i> <span data-i18n="modal.printDraft">Print</span>
+        </button>
+      </div>
+
+      <!-- Document Content Body -->
+      <div class="draft-modal-body" id="draftDocumentContainer">
+        <!-- Rendered dynamically by draftPreview.js -->
+      </div>
+
+      <!-- Modal Footer -->
+      <div class="draft-modal-footer flex-between align-center">
+        <button type="button" id="closeDraftModalFooterBtn" class="btn btn-secondary btn-sm" data-i18n="modal.close">Close Preview</button>
+        <button type="button" id="draftProceedToStep6Btn" class="btn btn-primary btn-sm flex align-center gap-1">
+          <span data-i18n="modal.proceedToStep6">Proceed to Step 6</span> <i data-lucide="arrow-right" style="width: 14px; height: 14px;"></i>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Hidden Container for Telugu/Hindi HTML Rendering to PDF -->
+  <div id="pdfRenderContainer" style="position: absolute; left: -9999px; top: -9999px; width: 800px; background: #ffffff; color: #000000; padding: 40px; font-family: 'Inter', sans-serif;"></div>
+
+  <!-- Toast Notification for Email Status -->
+  <div id="toastNotification" class="toast-notification hidden">
+    <div class="toast-icon" id="toastIcon">📧</div>
+    <div class="toast-content">
+      <p class="toast-title" id="toastTitle">Sending...</p>
+      <p class="toast-message" id="toastMessage"></p>
+    </div>
+    <button class="toast-close" onclick="hideToast()">&times;</button>
+  </div>
+
+  <!-- Authentication Modal (Sign In / Sign Up) -->
+  <div id="authModal" class="payment-modal-overlay hidden">
+    <div class="payment-modal-card glass-card auth-modal-card">
+      <div class="modal-header">
+        <div class="brand">
+          <i data-lucide="shield-check" class="text-blue"></i>
+          <span id="authModalTitle">Sign In to SmartWill</span>
+        </div>
+        <button type="button" onclick="closeAuthModal()" class="close-btn">&times;</button>
+      </div>
+
+      <div class="modal-body p-4">
+        <!-- Auth Mode Tabs -->
+        <div class="payment-tabs mb-4">
+          <button type="button" class="pay-tab active" id="tabSignin" onclick="openAuthModal('signin')">Sign In</button>
+          <button type="button" class="pay-tab" id="tabSignup" onclick="openAuthModal('signup')">Create Account</button>
+        </div>
+
+        <!-- Google Sign-In Button -->
+        <button type="button" id="googleSignInBtn" class="btn btn-outline w-full mb-4 flex align-center justify-center gap-2" onclick="handleGoogleSignIn()">
+          <svg width="18" height="18" viewBox="0 0 24 24"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"/></svg>
+          Continue with Google
+        </button>
+
+        <div class="auth-divider mb-4"><span>OR USE EMAIL</span></div>
+
+        <!-- Sign In Form -->
+        <form id="formSignin" onsubmit="event.preventDefault(); handleEmailSignIn(document.getElementById('signinEmail').value, document.getElementById('signinPassword').value)">
+          <div class="form-group mb-3">
+            <label class="form-label">Email Address</label>
+            <input type="email" id="signinEmail" class="form-control" placeholder="ramesh@example.com" required>
+          </div>
+          <div class="form-group mb-4">
+            <label class="form-label">Password</label>
+            <input type="password" id="signinPassword" class="form-control" placeholder="••••••••" required>
+          </div>
+          <button type="submit" class="btn btn-gold btn-lg w-full">Sign In</button>
+        </form>
+
+        <!-- Sign Up Form -->
+        <form id="formSignup" class="hidden" onsubmit="event.preventDefault(); handleEmailSignUp(document.getElementById('signupEmail').value, document.getElementById('signupPassword').value, document.getElementById('signupName').value)">
+          <div class="form-group mb-3">
+            <label class="form-label">Full Legal Name</label>
+            <input type="text" id="signupName" class="form-control" placeholder="Ramesh Kumar Sharma" required>
+          </div>
+          <div class="form-group mb-3">
+            <label class="form-label">Email Address</label>
+            <input type="email" id="signupEmail" class="form-control" placeholder="ramesh@example.com" required>
+          </div>
+          <div class="form-group mb-4">
+            <label class="form-label">Password</label>
+            <input type="password" id="signupPassword" class="form-control" placeholder="At least 6 characters" minlength="6" required>
+          </div>
+          <button type="submit" class="btn btn-gold btn-lg w-full">Create Account</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- User Dashboard Modal -->
+  <div id="dashboardModal" class="payment-modal-overlay hidden">
+    <div class="dashboard-modal-card">
+      <div class="dashboard-modal-header">
+        <div class="brand" style="display:flex; align-items:center; gap:8px; font-family:var(--font-heading); font-weight:700; font-size:1.15rem; color:var(--text-main);">
+          <i data-lucide="shield-check" style="color:var(--text-main); width:22px; height:22px;"></i>
+          <span>Member Dashboard</span>
+        </div>
+        <button type="button" onclick="closeDashboardModal()" class="dashboard-modal-close" aria-label="Close">&times;</button>
+      </div>
+      <div class="dashboard-modal-body" id="dashboardWillList">
+        <p class="text-muted text-center py-4">Loading your dashboard...</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Capacitor Native Bridge — handles back-button, network, payment, statusbar -->
+  <script type="module" src="js/capacitor-bridge.js"></script>
+  <script type="module" src="js/app.js?v=4.1"></script>
+  <script>
+    function initIcons() {
+      if (window.lucide && typeof window.lucide.createIcons === 'function') {
+        window.lucide.createIcons();
+      }
+    }
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', initIcons);
+    } else {
+      initIcons();
+    }
+
+    // ── App page hamburger toggle ──
+    const appHamburger = document.getElementById('appNavHamburger');
+    const appMobileMenu = document.getElementById('appNavMobileMenu');
+    if (appHamburger && appMobileMenu) {
+      appHamburger.addEventListener('click', (e) => {
+        e.stopPropagation();
+        appMobileMenu.classList.toggle('open');
+        appHamburger.classList.toggle('active');
+      });
+      appMobileMenu.addEventListener('click', (e) => {
+        const link = e.target.closest('a');
+        const authBtn = e.target.closest('.auth-nav-box-mobile button:not(.user-profile-btn)');
+        if (link || authBtn) {
+          appMobileMenu.classList.remove('open');
+          appHamburger.classList.remove('active');
+        }
+      });
+      document.addEventListener('click', (e) => {
+        if (appMobileMenu.classList.contains('open') && !appMobileMenu.contains(e.target) && !appHamburger.contains(e.target)) {
+          appMobileMenu.classList.remove('open');
+          appHamburger.classList.remove('active');
+        }
+      });
+    }
+
+    // ── Pending Payment Recovery ──────────────────────────────────────────────
+    // If the user paid but the app didn't verify (e.g. manually closed browser),
+    // localStorage holds sw_pending_order_id. Re-verify it on every app load.
+    document.addEventListener('DOMContentLoaded', function () {
+      if (typeof window.checkPendingPaymentOnResume === 'function') {
+        window.checkPendingPaymentOnResume();
+      }
+    });
+    // Also re-check when app resumes from background (Capacitor resume event)
+    document.addEventListener('resume', function () {
+      if (typeof window.checkPendingPaymentOnResume === 'function') {
+        setTimeout(() => window.checkPendingPaymentOnResume(), 1000);
+      }
+    });
+  </script>
+  <script src="js/theme-switcher.js"></script>
+  <script type="module" src="js/ui/legalBot.js"></script>
+</body>
+</html>

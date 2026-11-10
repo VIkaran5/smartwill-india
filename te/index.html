@@ -1,0 +1,742 @@
+<!DOCTYPE html>
+<html lang="te" dir="ltr">
+<head>
+  <meta charset="UTF-8">
+  <script>
+    (function(){
+      try {
+        var t = localStorage.getItem('sw_theme') || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        document.documentElement.setAttribute('data-theme', t);
+        // Pre-apply banner padding before first paint to prevent CLS
+        if (sessionStorage.getItem('sw_banner_dismissed') !== '1') {
+          document.documentElement.classList.add('banner-visible');
+        }
+      } catch(e) {}
+    })();
+  </script>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="google-site-verification" content="wXnC1jjbSebWRdBlVEG7MN8RTUqwD9LmZ-Q_Z0sCKHc" />
+  <meta name="robots" content="index, follow" />
+  <title>వీలునామా ఆన్‌లైన్‌లో రూపొందించుకోండి — SmartWill India | కేవలం ₹299</title>
+  <meta name="description" content="10 నిమిషాలలో తెలుగులో వీలునామా రూపొందించుకోండి. భారతీయ వారసత్వ చట్టం 1925 ప్రకారం చెల్లుబాటు అవుతుంది. కేవలం ₹299.">
+  <!-- Favicons — Dual Theme -->
+  <link rel="icon" type="image/webp" href="/assets/logo-light.webp" media="(prefers-color-scheme: light)">
+  <link rel="icon" type="image/webp" href="/assets/logo-dark.webp" media="(prefers-color-scheme: dark)">
+  <link rel="apple-touch-icon" href="/assets/logo-light.webp">
+
+  <link rel="canonical" href="https://www.smartwillindia.in/te/">
+
+  <!-- hreflang — reciprocal pair + x-default -->
+  <link rel="alternate" hreflang="en" href="https://www.smartwillindia.in/">
+  <link rel="alternate" hreflang="te" href="https://www.smartwillindia.in/te/">
+  <link rel="alternate" hreflang="x-default" href="https://www.smartwillindia.in/">
+
+  <meta property="og:title" content="వీలునామా ఆన్‌లైన్‌లో రూపొందించుకోండి — SmartWill India">
+  <meta property="og:description" content="10 నిమిషాలలో తెలుగులో వీలునామా రూపొందించుకోండి. కేవలం ₹299.">
+  <meta property="og:url" content="https://www.smartwillindia.in/te/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="SmartWill India">
+  <meta property="og:image" content="https://www.smartwillindia.in/og-image.jpg">
+
+  <!-- Resource Hints for CDNs & Performance -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Telugu:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+
+  <!-- Preload Hero LCP Mockup (Responsive WebP) — Prioritized for Fastest LCP Paint -->
+  <link rel="preload" as="image" href="/assets/hero-will-mockup-mobile.webp" media="(max-width: 640px)" type="image/webp" fetchpriority="high">
+  <link rel="preload" as="image" href="/assets/hero-will-mockup.webp" media="(min-width: 641px)" type="image/webp" fetchpriority="high">
+
+  <!-- Preload Critical Stylesheets for Faster Mobile Paint -->
+  <link rel="preload" href="/css/design-system.css?v=20261015_v17" as="style">
+  <link rel="preload" href="/css/landing.css?v=20261015_v17" as="style">
+
+  <!-- Stylesheets — fonts loaded non-blocking -->
+  <link rel="stylesheet" href="/assets/fonts/fonts.css" media="print" onload="this.media='all'">
+  <link rel="stylesheet" href="/css/design-system.css?v=20261015_v17">
+  <link rel="stylesheet" href="/css/landing.css?v=20261015_v17">
+  <link rel="stylesheet" href="/css/legal-bot.css" media="print" onload="this.media='all'">
+  <!-- Non-blocking Bootstrap Grid -->
+  <link rel="stylesheet" href="/css/bootstrap-grid.min.css" media="print" onload="this.media='all'">
+
+  <!-- Telugu FAQ Structured Data -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "ఆన్లైన్ వీలునామా భారతదేశంలో చెల్లుబాటు అవుతుందా?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "అవును. భారతీయ వారసత్వ చట్టం 1925 ప్రకారం, వీలునామా చెల్లుబాటు అవ్వాలంటే టెస్టేటర్ సంతకం చేసి, లబ్ధిదారులు కాని ఇద్దరు స్వతంత్ర సాక్షులు ధ్రువీకరించాలి. నమోదు ఐచ్ఛికం."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "SmartWill India ఎంత ఖర్చవుతుంది?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "కేవలం ₹299. 10 నిమిషాల్లో చట్టబద్ధమైన వీలునామా PDF డౌన్లోడ్ చేయవచ్చు. లాయర్ అపాయింట్మెంట్ అవసరం లేదు."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "వీలునామా రాయడానికి స్టాంప్ పేపర్ అవసరమా?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "కాదు. భారతీయ స్టాంప్ చట్టం 1899 సెక్షన్ 18 ప్రకారం వీలునామాలు స్టాంప్ డ్యూటీ నుండి పూర్తిగా మినహాయించబడ్డాయి. సాదా A4 కాగితం మీద ముద్రించి సంతకం చేస్తే చాలు."
+        }
+      }
+    ]
+  }
+  </script>
+
+  <!-- Telugu Service Schema -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "Service",
+    "name": "SmartWill India — ఆన్లైన్ వీలునామా సృష్టి",
+    "description": "భారతీయ వారసత్వ చట్టం 1925 ప్రకారం 10 నిమిషాల్లో చట్టబద్ధమైన వీలునామా ఆన్లైన్లో రూపొందించుకోండి.",
+    "provider": {
+      "@type": "Organization",
+      "name": "SmartWill India",
+      "url": "https://www.smartwillindia.in"
+    },
+    "areaServed": {
+      "@type": "Country",
+      "name": "India"
+    },
+    "offers": {
+      "@type": "Offer",
+      "price": "299",
+      "priceCurrency": "INR",
+      "availability": "https://schema.org/InStock"
+    },
+    "serviceType": "Online Legal Will Drafting",
+    "url": "https://www.smartwillindia.in/te/"
+  }
+  </script>
+
+  <!-- Product & Review Rating Structured Data for Google Rich Snippet Stars -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "Product",
+    "name": "SmartWill India — ఆన్లైన్ లీగల్ వీలునామా సృష్టి",
+    "description": "భారతీయ వారసత్వ చట్టం 1925 ప్రకారం 10 నిమిషాల్లో చట్టబద్ధమైన వీలునామా ఆన్లైన్లో రూపొందించుకోండి. కేవలం ₹299.",
+    "image": "https://www.smartwillindia.in/assets/hero-will-mockup.webp",
+    "brand": {
+      "@type": "Brand",
+      "name": "SmartWill India"
+    },
+    "offers": {
+      "@type": "Offer",
+      "price": "299",
+      "priceCurrency": "INR",
+      "priceValidUntil": "2027-12-31",
+      "availability": "https://schema.org/InStock",
+      "url": "https://www.smartwillindia.in/app"
+    },
+    "aggregateRating": {
+      "@type": "AggregateRating",
+      "ratingValue": "4.9",
+      "bestRating": "5",
+      "worstRating": "1",
+      "ratingCount": "128",
+      "reviewCount": "128"
+    }
+  }
+  </script>
+</head>
+<body>
+
+  <!-- Announcement Banner -->
+  <div class="announce-bar" role="alert">
+    <span>⚠️ <strong>₹40,000 కోట్లకు పైగా</strong> భారతీయ బ్యాంకులలో వారసులకు చేరకుండా ఉన్నాయి — మీ కుటుంబానికి రక్షణ కల్పించుకోండి</span>
+  </div>
+
+  <!-- Navbar -->
+  <header class="navbar">
+    <div class="container nav-container">
+      <a href="/te/" class="nav-logo" aria-label="SmartWill India Home">
+        <img src="/assets/logo-light.webp" alt="SmartWill India Logo" class="logo-img logo-light-theme" width="34" height="34">
+        <img src="/assets/logo-dark.webp" alt="SmartWill India Logo" class="logo-img logo-dark-theme" width="34" height="34">
+        <span class="logo-text">SmartWill India</span>
+      </a>
+      <nav class="nav-menu">
+        <a href="#ila-pani-chestundi" class="nav-link">ఎలా పని చేస్తుంది</a>
+        <a href="#pricing" class="nav-link">ధర</a>
+        <a href="#faq" class="nav-link">సందేహాలు</a>
+        <a href="/te/blog" class="nav-link">బ్లాగ్ (Blog)</a>
+      </nav>
+      <div class="nav-actions">
+        <div class="lang-switcher">
+          <a href="/" class="lang-btn" style="text-decoration:none;">EN</a>
+          <a href="/te/" class="lang-btn active" style="text-decoration:none;">తెలుగు</a>
+          <span class="lang-btn" title="Coming Soon" style="opacity:0.5;cursor:not-allowed;">हिंदी</span>
+        </div>
+        <button class="theme-toggle-btn" onclick="toggleTheme()" aria-label="Toggle Theme">
+          <span class="toggle-icon"><i data-lucide="moon"></i></span>
+          <span class="toggle-text">Dark</span>
+        </button>
+        <a href="/app" class="btn btn-gold btn-sm">వీలునామా రూపొందించండి — ₹299</a>
+      </div>
+
+      <!-- Hamburger (The Three Line Menu) -->
+      <button class="nav-hamburger" id="navHamburger" aria-label="Menu">
+        <span></span><span></span><span></span>
+      </button>
+    </div>
+
+    <!-- Mobile slide-down menu -->
+    <div class="nav-mobile-menu" id="navMobileMenu">
+      <div class="lang-switcher" style="justify-content:center">
+        <a href="/" class="lang-btn" style="text-decoration:none;">EN</a>
+        <a href="/te/" class="lang-btn active" style="text-decoration:none;">తెలుగు</a>
+        <span class="lang-btn" title="Coming Soon" style="opacity:0.5;cursor:not-allowed;">हिंदी</span>
+      </div>
+      <a href="#ila-pani-chestundi" class="nav-link">ఎలా పని చేస్తుంది</a>
+      <a href="#pricing" class="nav-link">ధర</a>
+      <a href="#faq" class="nav-link">సందేహాలు</a>
+      <a href="/te/blog" class="nav-link">బ్లాగ్ (Blog)</a>
+      <a href="/app" class="btn btn-gold" style="text-align:center">వీలునామా రూపొందించండి — ₹299</a>
+    </div>
+  </header>
+
+  <!-- Main Landmark -->
+  <main id="main-content">
+
+  <!-- Hero Section — split layout like main site -->
+  <section class="hero-section">
+    <div class="container hero-container">
+      <div class="hero-content">
+        <div class="hero-badge badge badge-gold">⚡ తెలుగులో అందుబాటులో ఉంది</div>
+        <h1 class="hero-title">మీ కుటుంబ భవిష్యత్తును<br>రక్షించుకోండి</h1>
+        <p class="hero-subtitle">70% మంది భారతీయులు వీలునామా లేకుండా మరణిస్తున్నారు — ఫలితంగా కుటుంబాలు ఆస్తుల కోసం న్యాయస్థానంలో పోరాడాల్సి వస్తోంది. కేవలం 10 నిమిషాలలో మీ వీలునామా రూపొందించుకోండి.</p>
+        <div class="hero-cta-group">
+          <a href="/app" class="btn btn-gold btn-lg shadow-gold">వీలునామా రూపొందించండి — ₹299 <i data-lucide="arrow-right"></i></a>
+          <a href="#demo" class="btn btn-secondary btn-lg">డెమో చూడండి</a>
+        </div>
+        <div class="hero-guarantee">✓ భారతీయ వారసత్వ చట్టం 1925 ప్రకారం &nbsp;|&nbsp; 100% గోప్యం</div>
+      </div>
+      <div class="hero-visual">
+        <picture>
+          <source media="(max-width: 640px)" srcset="/assets/hero-will-mockup-mobile.webp" type="image/webp">
+          <source srcset="/assets/hero-will-mockup.webp" type="image/webp">
+          <img src="/assets/hero-will-mockup-mobile.webp" alt="SmartWill India — వీలునామా డాక్యుమెంట్ ప్రివ్యూ" width="400" height="533" loading="eager" fetchpriority="high" decoding="async">
+        </picture>
+      </div>
+    </div>
+
+    <!-- Stats strip -->
+    <div class="container hero-stats-strip">
+      <div class="hero-stats-grid grid grid-3">
+        <div class="stat-card glass-card">
+          <div class="stat-number gradient-gold">₹40k+ Cr</div>
+          <div class="stat-label">భారతీయ బ్యాంకులలో క్లెయిమ్ చేయని డబ్బు</div>
+        </div>
+        <div class="stat-card glass-card">
+          <div class="stat-number gradient-text">70%</div>
+          <div class="stat-label">భారతీయులు వీలునామా లేకుండా మరణిస్తారు</div>
+        </div>
+        <div class="stat-card glass-card">
+          <div class="stat-number gradient-gold">10 ని.</div>
+          <div class="stat-label">మీ వీలునామా రూపొందించడానికి సమయం</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Problem Section — asymmetric layout -->
+  <section class="section problem-section">
+    <div class="container">
+      <div class="section-header">
+        <h2 class="section-title">భారతదేశంలో వీలునామా ఎందుకు అవసరం</h2>
+        <p class="section-subtitle">చెల్లుబాటయ్యే వీలునామా లేకుండా, మీ ఆస్తులు స్తంభించిపోతాయి లేదా కుటుంబ వివాదాలకు దారితీస్తాయి.</p>
+      </div>
+
+      <div class="problem-asymmetric">
+        <div class="problem-featured glass-card">
+          <div class="card-icon icon-rose"><i data-lucide="alert-triangle"></i></div>
+          <div class="problem-stat gradient-gold">₹40,000+ Cr</div>
+          <h3 class="card-title">భారతీయ బ్యాంకులలో క్లెయిమ్ చేయబడలేదు</h3>
+          <p class="card-desc">బ్యాంక్ బ్యాలెన్స్‌లు, FDలు, మ్యూచువల్ ఫండ్లు మరియు ఇన్సూరెన్స్ — నామినీలు నమోదు చేయనందున లేదా వీలునామాలు రాయనందున క్లెయిమ్ చేయబడలేదు — RBI Unclaimed Deposits డేటా ప్రకారం.</p>
+        </div>
+
+        <div class="problem-stack">
+          <div class="problem-card glass-card">
+            <div class="card-icon icon-gold"><i data-lucide="scale"></i></div>
+            <h3 class="card-title">కుటుంబ వివాదాలు</h3>
+            <p class="card-desc">వీలునామా లేకుండా, కుటుంబ సభ్యులు ఆస్తులు క్లెయిమ్ చేయడానికి కోర్టుకు వెళ్ళాలి — ఈ ప్రక్రియ సంవత్సరాలు పట్టవచ్చు మరియు లక్షల రూపాయలు ఖర్చు అవుతుంది.</p>
+          </div>
+          <div class="problem-card glass-card">
+            <div class="card-icon icon-blue"><i data-lucide="coins"></i></div>
+            <h3 class="card-title">లాయర్లు ₹10k–₹50k వసూలు చేస్తారు</h3>
+            <p class="card-desc">SmartWill మీకు కేవలం ₹299కి చట్టబద్ధమైన ఫార్మాట్ అందిస్తుంది — అదే ఫలితం, ఖర్చులో చిన్న భాగం.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- How It Works — flow with connectors -->
+  <section id="ila-pani-chestundi" class="section hiw-section">
+    <div class="container">
+      <div class="section-header">
+        <h2 class="section-title">SmartWill ఎలా పని చేస్తుంది</h2>
+        <p class="section-subtitle">3 దశలు. 10 నిమిషాలు. మీ కుటుంబం రక్షించబడింది.</p>
+      </div>
+
+      <div class="hiw-flow">
+        <div class="step-card glass-card">
+          <div class="step-badge">1</div>
+          <div class="step-icon"><i data-lucide="landmark"></i></div>
+          <h3>మీ ఆస్తులను జోడించండి</h3>
+          <p>బ్యాంక్ అకౌంట్లు, FDలు, ఆస్తి, బంగారం, మ్యూచువల్ ఫండ్లు, స్టాక్స్ & వాహనాలు.</p>
+        </div>
+
+        <div class="hiw-connector" aria-hidden="true">→</div>
+
+        <div class="step-card glass-card">
+          <div class="step-badge">2</div>
+          <div class="step-icon"><i data-lucide="users"></i></div>
+          <h3>వారసులను నియమించండి</h3>
+          <p>మీ భార్య/భర్త, పిల్లలు లేదా తల్లిదండ్రులను ఎంచుకుని ఒక్కొక్కరికి ఖచ్చితమైన శాతం సెట్ చేయండి.</p>
+        </div>
+
+        <div class="hiw-connector" aria-hidden="true">→</div>
+
+        <div class="step-card glass-card">
+          <div class="step-badge">3</div>
+          <div class="step-icon"><i data-lucide="file-check-2"></i></div>
+          <h3>మీ వీలునామా PDF డౌన్‌లోడ్ చేయండి</h3>
+          <p>భారతీయ వారసత్వ చట్టం 1925 ప్రకారం ఫార్మాట్ చేయబడిన మీ ప్రింట్-రెడీ వీలునామాను తక్షణమే డౌన్‌లోడ్ చేయండి.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Interactive Product Demo (Arcade) -->
+  <section id="demo" class="section demo-section">
+    <div class="container">
+      <div class="section-header text-center">
+        <div class="hero-badge badge badge-gold mb-2">డెమో చూడండి</div>
+        <h2 class="section-title">కేవలం 60 సెకన్లలో ఎలా పనిచేస్తుందో చూడండి</h2>
+        <p class="section-subtitle">చట్టబద్ధమైన వీలునామాను ఎంత సులభంగా తయారు చేసుకోవచ్చో ఈ వీడియోలో చూడండి.</p>
+      </div>
+
+      <div class="demo-player-wrapper glass-card">
+        <!-- Dual Mode Tabs -->
+        <div class="demo-tabs-bar">
+          <button type="button" class="demo-tab-btn active" data-tab="slides">
+            <i data-lucide="layers"></i> <span>దశలవారీ స్లైడ్లు (తక్షణమే)</span>
+          </button>
+          <button type="button" class="demo-tab-btn" data-tab="video">
+            <i data-lucide="play-circle"></i> <span>వీడియో టూర్</span>
+          </button>
+        </div>
+
+        <div class="demo-content-area">
+          <!-- 1. Arcade Video View (Loads on demand when tab selected) -->
+          <div class="demo-view demo-view-video">
+            <div class="demo-iframe-container">
+              <iframe 
+                id="demoArcadeIframe"
+                data-src="https://demo.arcade.software/video/fIDCyagb6m2mXHCnjysd?embed&amp;embed_mobile=tab&amp;embed_desktop=inline&amp;show_copy_link=true&amp;autoplay=true" 
+                title="SmartWill India Product Explainer" 
+                frameborder="0" 
+                loading="lazy" 
+                webkitallowfullscreen 
+                mozallowfullscreen 
+                allowfullscreen 
+                allow="clipboard-write; autoplay"
+              ></iframe>
+              <!-- DNS / Slow Network Fallback Prompt -->
+              <div class="demo-slow-hint" id="demoSlowHint" style="display:none;">
+                <span>నెట్‌వర్క్ నెమ్మదిగా ఉందా?</span>
+                <button type="button" class="demo-slow-hint-btn" onclick="switchToDemoSlides()">తక్షణ స్లైడ్లు చూడండి ⚡</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 2. Zero-Fail Local Slide Carousel (100% locally hosted, instant load) -->
+          <div class="demo-view demo-view-slides active">
+            <div class="demo-slides-container">
+              <div class="demo-slide-viewer">
+                <img id="demoCurrentSlideImg" src="/assets/arcade-slides/01_smartwill_hero_hook.webp" alt="SmartWill Step 1" width="824" height="464" loading="lazy">
+                
+                <button type="button" class="demo-nav-btn prev" id="demoPrevBtn" aria-label="మునుపటి దశ">
+                  <i data-lucide="chevron-left"></i>
+                </button>
+                <button type="button" class="demo-nav-btn next" id="demoNextBtn" aria-label="తదుపరి దశ">
+                  <i data-lucide="chevron-right"></i>
+                </button>
+                
+                <div class="demo-slide-badge" id="demoSlideBadge">దశ 1 / 7</div>
+              </div>
+
+              <div class="demo-slide-info">
+                <h4 id="demoSlideTitle">1. సులభమైన 10 నిమిషాల ప్రక్రియ</h4>
+                <p id="demoSlideDesc">సరళమైన ప్రశ్నలతో ప్రారంభించండి. ఎటువంటి క్లిష్టమైన న్యాయ పదాలు లేదా ఇబ్బందికరమైన ఫారమ్‌లు ఉండవు.</p>
+                <div class="demo-slide-dots" id="demoSlideDots"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="demo-cta-wrap text-center">
+        <a href="/app" class="btn btn-gold btn-lg shadow-gold">
+          మీ వీలునామా ప్రారంభించండి — ₹299 <i data-lucide="arrow-right"></i>
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <!-- Comparison Section -->
+  <section class="section comparison-section">
+    <div class="container">
+      <div class="section-header">
+        <h2 class="section-title">SmartWill vs సాంప్రదాయ లాయర్లు</h2>
+        <p class="section-subtitle">అదే చట్టబద్ధమైన ఫార్మాట్. 100 రెట్లు తక్కువ ఖర్చు. నిమిషాల్లో పూర్తి.</p>
+      </div>
+
+      <div class="table-container glass-card" style="overflow-x:auto; -webkit-overflow-scrolling:touch;">
+        <table class="comp-table" style="min-width:480px; width:100%;">
+          <thead>
+            <tr>
+              <th>ఫీచర్</th>
+              <th>సాంప్రదాయ లాయర్</th>
+              <th class="highlight-col">SmartWill India</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>ఖర్చు</td>
+              <td class="text-rose">₹10,000 - ₹50,000</td>
+              <td class="highlight-col text-gold">కేవలం ₹299</td>
+            </tr>
+            <tr>
+              <td>సమయం</td>
+              <td>2 నుండి 4 వారాలు</td>
+              <td class="highlight-col text-emerald">కేవలం 10 నిమిషాలు</td>
+            </tr>
+            <tr>
+              <td>గోప్యత & భద్రత</td>
+              <td>ఆఫీస్ స్టాఫ్‌తో భాగస్వామ్యం</td>
+              <td class="highlight-col">100% ఎన్‌క్రిప్టెడ్ & ప్రైవేట్</td>
+            </tr>
+            <tr>
+              <td>అప్‌డేట్లు & మార్పులు</td>
+              <td>ప్రతిసారి అదనపు ఫీజు</td>
+              <td class="highlight-col">ఉచిత డిజిటల్ ఎడిట్‌లు</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- Pricing Section -->
+  <section id="pricing" class="section pricing-section">
+    <div class="container">
+      <div class="section-header">
+        <h2 class="section-title">సింపుల్, నిజాయితీ ధర</h2>
+        <p class="section-subtitle">దాచిన ఛార్జీలు లేవు. డిన్నర్ ఖర్చు కంటే తక్కువకు పూర్తి వీలునామా.</p>
+      </div>
+
+      <div class="pricing-card-wrapper">
+        <div class="pricing-card glass-card">
+          <div class="popular-badge">అత్యంత ప్రజాదరణ</div>
+          <h3 class="plan-name">పూర్తి డిజిటల్ వీలునామా</h3>
+          <div class="price-box">
+            <span class="price-val">₹299</span>
+            <span class="orig-price">₹4,999</span>
+          </div>
+
+          <ul class="feature-list">
+            <li><i data-lucide="check-circle-2"></i> <span>పూర్తి ఆస్తి & వారసుల కేటాయింపు</span></li>
+            <li><i data-lucide="check-circle-2"></i> <span>భారతీయ వారసత్వ చట్టం 1925 ప్రకారం ఫార్మాట్</span></li>
+            <li><i data-lucide="check-circle-2"></i> <span>తక్షణ PDF డౌన్‌లోడ్</span></li>
+            <li><i data-lucide="check-circle-2"></i> <span>2-సాక్షి సంతకం & అమలు గైడ్</span></li>
+            <li><i data-lucide="check-circle-2"></i> <span>త్రిభాషా సపోర్ట్ (ఇంగ్లీషు, తెలుగు, హిందీ)</span></li>
+            <li><i data-lucide="check-circle-2"></i> <span>ఉచిత అనలిమిటెడ్ స్టోరేజ్ & డిజిటల్ ఎడిట్‌లు</span></li>
+          </ul>
+
+          <a href="/app" class="btn btn-gold btn-lg w-full">ఇప్పుడే ప్రారంభించండి — ₹299</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- చట్టపరమైన అవగాహన: చెల్లుబాటు అయ్యే మరియు చెల్లని వీలునామా నిబంధనలు (భారతీయ వారసత్వ చట్టం, 1925) -->
+  <section id="legal-awareness" class="section legal-awareness-section">
+    <div class="container">
+      <div class="section-header text-center">
+        <div class="badge-tag mb-2" style="display:inline-flex; align-items:center; gap:6px; font-size:0.8rem; padding:0.35rem 0.85rem; border-radius:999px; background:rgba(223, 183, 108, 0.15); color:var(--accent-gold); font-weight:700;">
+          <i data-lucide="scale" style="width:16px;height:16px;"></i> <span>భారతీయ వారసత్వ చట్టం 1925 • చట్టపరమైన అవగాహన</span>
+        </div>
+        <h2 class="section-title">భారతదేశంలో వీలునామా 100% చెల్లుబాటు కావడానికి మరియు రద్దు కావడానికి గల కారణాలు ఏమిటి?</h2>
+        <p class="section-subtitle max-w-700">
+          అపోహలు లేదా సంతకం చేసేటప్పుడు చేసే చిన్న తప్పుల వల్ల మీ కుటుంబ ఆస్తి హక్కులు రద్దు కాకుండా చూసుకోండి. చట్టం ప్రకారం అసలైన నిబంధనలు తెలుసుకోండి.
+        </p>
+      </div>
+
+      <div class="awareness-grid">
+        <!-- 🟢 100% చట్టబద్ధమైన నిబంధనలు -->
+        <div class="awareness-card card-valid glass-card">
+          <div class="card-status-header">
+            <div class="status-indicator valid">
+              <i data-lucide="check-circle-2"></i>
+            </div>
+            <div>
+              <h3 class="m-0">100% చట్టబద్ధమైన నిబంధనలు (Legal & Valid)</h3>
+              <p class="text-muted text-xs m-0">భారతీయ వారసత్వ చట్టం 1925 ఆమోదించే కీలక అంశాలు</p>
+            </div>
+          </div>
+
+          <div class="awareness-rules-list">
+            <div class="rule-item">
+              <div class="rule-icon"><i data-lucide="file-text"></i></div>
+              <div class="rule-content">
+                <h4>సాదా తెల్లటి A4 కాగితంపై రాసినది 100% చెల్లుబాటు</h4>
+                <p>భారతీయ చట్టం ప్రకారం స్టాంప్ పేపర్ లేదా గ్రీన్ షీట్ తప్పనిసరి కాదు. సాధారణ A4 కాగితంపై ప్రింట్ చేసి సంతకం పెట్టినా కోర్టులో సంపూర్ణ చెల్లుబాటు అవుతుంది.</p>
+              </div>
+            </div>
+
+            <div class="rule-item">
+              <div class="rule-icon"><i data-lucide="users"></i></div>
+              <div class="rule-content">
+                <h4>ఇద్దరు స్వతంత్ర పెద్దల సాక్ష్యం తప్పనిసరి</h4>
+                <p>మీరు సంతకం చేసేటప్పుడు 18 ఏళ్లు నిండిన ఇద్దరు స్వతంత్ర వ్యక్తులు మీ సమక్షంలో మరియు ఒకరికొకరు చూస్తూ సాక్షి సంతకాలు చేయాలి.</p>
+              </div>
+            </div>
+
+            <div class="rule-item">
+              <div class="rule-icon"><i data-lucide="stamp"></i></div>
+              <div class="rule-content">
+                <h4>సబ్-రిజిస్ట్రార్ కార్యాలయంలో రిజిస్ట్రేషన్ ఐచ్ఛికం మాత్రమే</h4>
+                <p>రిజిస్ట్రేషన్ చట్టం 1908 లోని సెక్షన్ 18 ప్రకారం వీలునామా రిజిస్ట్రేషన్ తప్పనిసరి కాదు. రిజిస్టర్ చేయని వీలునామాకు కూడా సమానమైన చట్టపరమైన గుర్తింపు ఉంది.</p>
+              </div>
+            </div>
+
+            <div class="rule-item">
+              <div class="rule-icon"><i data-lucide="languages"></i></div>
+              <div class="rule-content">
+                <h4>తెలుగు లేదా ఏ ప్రాంతీయ భాషలోనైనా రాయవచ్చు</h4>
+                <p>మీకు అర్థమయ్యే తెలుగు, ఇంగ్లీషు లేదా హిందీ భాషలో చట్టబద్ధమైన వీలునామా తయారు చేసుకోవచ్చు.</p>
+              </div>
+            </div>
+
+            <div class="rule-item">
+              <div class="rule-icon"><i data-lucide="refresh-cw"></i></div>
+              <div class="rule-content">
+                <h4>జీవితకాలంలో ఎన్నిసార్లయినా మార్చుకోవచ్చు</h4>
+                <p>మీరు ఎప్పుడైనా మీ వీలునామాను మార్చవచ్చు లేదా రద్దు చేయవచ్చు. అత్యంత చివరగా రాసిన వీలునామా మాత్రమే చట్టబద్ధంగా అమలులోకి వస్తుంది.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 🔴 ప్రమాదకరమైన చట్టపరమైన తప్పులు -->
+        <div class="awareness-card card-invalid glass-card">
+          <div class="card-status-header">
+            <div class="status-indicator invalid">
+              <i data-lucide="alert-triangle"></i>
+            </div>
+            <div>
+              <h3 class="m-0">ప్రమాదకరమైన తప్పులు (Illegal Traps & Mistakes)</h3>
+              <p class="text-muted text-xs m-0">వీలునామా రద్దు కావడానికి లేదా కోర్టులో కొట్టివేయబడటానికి దారితీసే తప్పులు</p>
+            </div>
+          </div>
+
+          <div class="awareness-rules-list">
+            <div class="rule-item danger">
+              <div class="rule-icon"><i data-lucide="ban"></i></div>
+              <div class="rule-content">
+                <h4>లబ్ధిదారుడు సాక్షిగా సంతకం చేయడం (సెక్షన్ 67)</h4>
+                <p><strong>అత్యంత ప్రమాదకరం:</strong> మీ కొడుకు, కూతురు లేదా భార్య సాక్షిగా సంతకం చేస్తే, వారికి రాసిన ఆస్తి వాటా <strong>కోర్టులో 100% రద్దు</strong> అవుతుంది! సాక్షులు బయటివారై ఉండాలి.</p>
+              </div>
+            </div>
+
+            <div class="rule-item danger">
+              <div class="rule-icon"><i data-lucide="shield-alert"></i></div>
+              <div class="rule-content">
+                <h4>ఉమ్మడి పూర్వీకుల ఆస్తిని ఇతరులకు రాయడం</h4>
+                <p>మీరు స్వార్జిత ఆస్తిని (స్వయంగా సంపాదించిన ఆస్తిని) మాత్రమే మీ ఇష్టప్రకారం పంచవచ్చు. ఉమ్మడి పూర్వీకుల ఆస్తిలో ఇతర హక్కుదారులను తొలగించి మొత్తం ఆస్తిని రాయలేరు.</p>
+              </div>
+            </div>
+
+            <div class="rule-item danger">
+              <div class="rule-icon"><i data-lucide="user-x"></i></div>
+              <div class="rule-content">
+                <h4>ఒత్తిడి, మోసం లేదా స్పృహ లేని స్థితిలో రాయించడం</h4>
+                <p>బలవంతంగా, భావోద్వేగ ఒత్తిడితో లేదా తీవ్ర అనారోగ్యంతో స్పృహ లేని సమయంలో సంతకం చేయించిన వీలునామాలు చట్టరీత్యా చెల్లవు.</p>
+              </div>
+            </div>
+
+            <div class="rule-item danger">
+              <div class="rule-icon"><i data-lucide="file-diff"></i></div>
+              <div class="rule-content">
+                <h4>సంతకం చేసిన తర్వాత కాగితంపై మార్పులు చేయడం (ఫోర్జరీ)</h4>
+                <p>సాక్షులు సంతకం చేసిన పత్రంలో ఏవైనా పేర్లు లేదా వాటాలు మార్చడం భారతీయ శిక్షాస్మృతి ప్రకారం నాన్-బెయిలబుల్ క్రిమినల్ నేరం (ఫోర్జరీ).</p>
+              </div>
+            </div>
+
+            <div class="rule-item danger">
+              <div class="rule-icon"><i data-lucide="divide"></i></div>
+              <div class="rule-content">
+                <h4>అస్పష్టమైన వాటాలు పంచడం</h4>
+                <p>"కొంత భాగం ఇవ్వండి" అని రాయడం వల్ల కుటుంబంలో గొడవలు, సివిల్ కోర్టు కేసులు వస్తాయి. ఎవరికి ఎంత శాతం అనేది స్పష్టంగా 100% లెక్కతో ఉండాలి.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Quick Legal Myth-Busters Banner -->
+      <div class="myths-banner glass-card mt-4">
+        <div class="myths-header flex align-center gap-2 mb-3">
+          <i data-lucide="help-circle" class="text-gold"></i>
+          <h4 class="m-0">ప్రజల్లో ఉన్న టాప్ 3 అపోహలు — అసలైన చట్టం</h4>
+        </div>
+        <div class="myths-grid">
+          <div class="myth-box">
+            <div class="myth-label">❌ అపోహ: "నామినీకే ఆస్తి మొత్తం స్వంతమవుతుంది"</div>
+            <div class="fact-label">✅ సుప్రీంకోర్టు తీర్పు: నామినీ కేవలం తాత్కాలిక సంరక్షకుడు మాత్రమే. వీలునామాలో రాసిన వారసుడే ఆ ఆస్తికి నిజమైన పూర్తి యజమాని.</div>
+          </div>
+          <div class="myth-box">
+            <div class="myth-label">❌ అపోహ: "డాక్టర్ సర్టిఫికేట్ తప్పనిసరిగా ఉండాలి"</div>
+            <div class="fact-label">✅ చట్టపరమైన వాస్తవం: డాక్టర్ సర్టిఫికేట్ చట్టరీత్యా తప్పనిసరి కాదు, కానీ చాలా వృద్ధాప్యంలో ఉన్నవారికి ఉండటం మంచిది.</div>
+          </div>
+          <div class="myth-box">
+            <div class="myth-label">❌ అపోహ: "లాయర్‌కు ₹10,000 చెల్లించకపోతే చెల్లదు"</div>
+            <div class="fact-label">✅ చట్టపరమైన వాస్తవం: చట్టం లాయర్‌ను తప్పనిసరి చేయలేదు. ప్రతి పౌరుడూ సొంతంగా నిబంధనలు పాటించి వీలునామా తయారు చేసుకోవచ్చు.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- FAQ Section -->
+  <section id="faq" class="section faq-section">
+    <div class="container">
+      <div class="section-header">
+        <h2 class="section-title">తరచుగా అడిగే సందేహాలు</h2>
+      </div>
+
+      <div class="faq-accordion">
+        <div class="faq-item glass-card">
+          <div class="faq-question">
+            <span>ఆన్‌లైన్ వీలునామా భారతదేశంలో చట్టబద్ధమా?</span>
+            <i data-lucide="chevron-down" class="faq-icon"></i>
+          </div>
+          <div class="faq-answer">అవును! భారతీయ వారసత్వ చట్టం 1925 ప్రకారం, స్పష్టంగా రాయబడి, సాదా కాగితంపై ముద్రించి, వీలునామాదారుడు సంతకం చేసి, 2 మంది స్వతంత్ర పెద్దలు సాక్ష్యం ఇస్తే 100% చట్టబద్ధం. రిజిస్ట్రేషన్ లేదా స్టాంప్ పేపర్ భారతీయ చట్టం ప్రకారం ఐచ్ఛికం.</div>
+        </div>
+
+        <div class="faq-item glass-card">
+          <div class="faq-question">
+            <span>PDF డౌన్‌లోడ్ చేసిన తర్వాత ఏమి చేయాలి?</span>
+            <i data-lucide="chevron-down" class="faq-icon"></i>
+          </div>
+          <div class="faq-answer">రూపొందించిన PDF ను ముద్రించండి, ప్రతి పేజీపై 2 మంది సాక్షుల ముందు సంతకం చేయండి (వారు కూడా సంతకం చేస్తారు). సురక్షితమైన ప్రదేశంలో లేదా మీ SmartWill వాల్ట్‌లో భద్రపరచండి.</div>
+        </div>
+
+        <div class="faq-item glass-card">
+          <div class="faq-question">
+            <span>కొత్త ఆస్తి కొంటే వీలునామా మార్చుకోవచ్చా?</span>
+            <i data-lucide="chevron-down" class="faq-icon"></i>
+          </div>
+          <div class="faq-answer">అవును! మీరు ఎప్పుడైనా SmartWill లో లాగిన్ అయి మీ ఆస్తులు లేదా వారసులను అప్‌డేట్ చేసి, అప్‌డేట్ చేసిన వీలునామాను ఉచితంగా డౌన్‌లోడ్ చేసుకోవచ్చు.</div>
+        </div>
+
+        <div class="faq-item glass-card">
+          <div class="faq-question">
+            <span>నా ఆర్థిక వివరాలు సురక్షితంగా ఉంటాయా?</span>
+            <i data-lucide="chevron-down" class="faq-icon"></i>
+          </div>
+          <div class="faq-answer">ఖచ్చితంగా. మేము ఆధునిక AES-256 ఎన్‌క్రిప్షన్ ఉపయోగిస్తాము. మీ వ్యక్తిగత ఆర్థిక సమాచారాన్ని మీరు మాత్రమే యాక్సెస్ చేయగలరు.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+  </main>
+
+  <!-- Footer -->
+  <footer class="footer">
+      <div class="footer-bottom">
+        <p>&copy; 2026 SmartWill India &nbsp;|&nbsp; <a href="/te/blog">లీగల్ గైడ్స్ (Blog)</a> &nbsp;|&nbsp; <a href="/privacy">గోప్యతా విధానం (Privacy)</a> &nbsp;|&nbsp; <a href="/terms">నిబంధనలు</a> &nbsp;|&nbsp; <a href="/contact">సంప్రదించండి</a> &nbsp;|&nbsp; <a href="javascript:void(0)" onclick="window.openCookieConsent && window.openCookieConsent()">కుకీలు (Cookie Settings)</a> &nbsp;|&nbsp; <a href="/">English</a></p>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Mobile Sticky Conversion Bar -->
+  <div class="mobile-sticky-bar" id="mobileStickyBar">
+    <div class="mobile-sticky-info">
+      <span class="mobile-sticky-price">&#x20B9;299</span>
+      <span class="mobile-sticky-sub">10 నిమిషాలు &bull; చట్టబద్ధం</span>
+    </div>
+    <a href="/app" class="btn btn-gold btn-sm shadow-gold" style="padding: 0.6rem 1.25rem; font-weight:700;">
+      వీలునామా రాయండి &rarr;
+    </a>
+  </div>
+
+  <!-- Consent Banner (Deferred to bottom) -->
+  <script src="/js/consent-banner.js" defer></script>
+  <script src="/js/lucide.min.js?v=20261015_v17" defer></script>
+  <script src="/js/animations.js?v=20261015_v17" defer></script>
+  <script src="/js/theme-switcher.js?v=20261015_v17" defer></script>
+  <script src="/js/demo-tour.js?v=20261015_v17" defer></script>
+  <script>
+    function initIcons() {
+      if (window.lucide && typeof window.lucide.createIcons === 'function') {
+        window.lucide.createIcons();
+      }
+    }
+    if (typeof requestIdleCallback === 'function') {
+      requestIdleCallback(initIcons, { timeout: 3500 });
+    } else {
+      setTimeout(initIcons, 1500);
+    }
+  </script>
+  <script>
+    const hamburger = document.getElementById('navHamburger');
+    const mobileMenu = document.getElementById('navMobileMenu');
+    if (hamburger && mobileMenu) {
+      hamburger.addEventListener('click', (e) => {
+        e.stopPropagation();
+        mobileMenu.classList.toggle('open');
+        hamburger.classList.toggle('active');
+      });
+      mobileMenu.querySelectorAll('a').forEach(el => {
+        el.addEventListener('click', () => {
+          mobileMenu.classList.remove('open');
+          hamburger.classList.remove('active');
+        });
+      });
+      document.addEventListener('click', (e) => {
+        if (mobileMenu.classList.contains('open') && !mobileMenu.contains(e.target) && !hamburger.contains(e.target)) {
+          mobileMenu.classList.remove('open');
+          hamburger.classList.remove('active');
+        }
+      });
+    }
+  </script>
+  <script type="module">
+    var _lbReady = false;
+    setTimeout(function() { _lbReady = true; }, 10000);
+    function loadLegalBot() {
+      if (window._legalBotLoaded || !_lbReady) return;
+      window._legalBotLoaded = true;
+      import('/js/ui/legalBot.js');
+    }
+    ['scroll', 'touchstart', 'mousemove', 'click', 'keydown'].forEach(function(e) {
+      window.addEventListener(e, loadLegalBot, { passive: true });
+    });
+    setTimeout(loadLegalBot, 20000);
+  </script>
+</body>
+</html>

@@ -1,0 +1,117 @@
+import { describe, expect, it } from 'vitest';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const {
+  validateWillDataPayload,
+  collationItemSchema,
+  assertNoPrototypePollution
+} = require('../../api/_lib/validation/willDataSchema.js');
+
+const validCollation = overrides => ({
+  collationId: 'col-1',
+  beneficiaryId: 'ben-1',
+  entryType: 'EXPENSE_ADVANCEMENT',
+  expenseCategory: 'HIGHER_STUDIES',
+  amount: 150000,
+  currency: 'INR',
+  incurredDate: '2024-05-17',
+  ...overrides
+});
+
+const beneficiary = overrides => ({ id: 'ben-1', name: 'Aarav Sharma', ...overrides });
+
+describe('willDataPayloadSchema — collation contract', () => {
+  it('permits an unanswered draft declaration and defaults collations to an empty array', () => {
+    const parsed = validateWillDataPayload({ personal: { fullName: 'Testator' } });
+    expect(parsed.collations).toEqual([]);
+    expect(parsed.hasNoCollationsDeclared).toBeUndefined();
+  });
+
+  it('preserves omitted collation fields for partial ingress updates', () => {
+    const parsed = validateWillDataPayload({ personal: { fullName: 'Updated' } }, { applyDefaults: false });
+    expect(Object.prototype.hasOwnProperty.call(parsed, 'collations')).toBe(false);
+  });
+
+  it('accepts an affirmative no-collations declaration', () => {
+    expect(validateWillDataPayload({ collations: [], hasNoCollationsDeclared: true }).hasNoCollationsDeclared).toBe(true);
+  });
+
+  it('rejects contradictory root declarations', () => {
+    expect(() => validateWillDataPayload({ collations: [validCollation()], hasNoCollationsDeclared: true, beneficiaries: [beneficiary()] })).toThrow();
+    expect(() => validateWillDataPayload({ collations: [], hasNoCollationsDeclared: false })).toThrow();
+  });
+
+  it('requires a strict positive finite numeric amount and valid INR category/date fields', () => {
+    expect(collationItemSchema.safeParse(validCollation()).success).toBe(true);
+    expect(collationItemSchema.safeParse(validCollation({ amount: '150000' })).success).toBe(false);
+    expect(collationItemSchema.safeParse(validCollation({ amount: 0 })).success).toBe(false);
+    expect(collationItemSchema.safeParse(validCollation({ amount: Infinity })).success).toBe(false);
+    expect(collationItemSchema.safeParse(validCollation({ currency: 'USD' })).success).toBe(false);
+    expect(collationItemSchema.safeParse(validCollation({ incurredDate: '2024-02-30' })).success).toBe(false);
+    expect(collationItemSchema.safeParse(validCollation({ description: 'bad\u0001text' })).success).toBe(false);
+  });
+
+  it('requires unique collation IDs and beneficiary/child resolution', () => {
+    const duplicate = validCollation({ collationId: 'col-1' });
+    expect(() => validateWillDataPayload({
+      collations: [validCollation(), duplicate],
+      hasNoCollationsDeclared: false,
+      beneficiaries: [beneficiary()],
+      familyStructure: { children: [] }
+    })).toThrow(/Duplicate collationId/);
+
+    expect(() => validateWillDataPayload({
+      collations: [validCollation({ beneficiaryId: 'missing' })],
+      beneficiaries: [beneficiary()],
+      familyStructure: { children: [] }
+    })).toThrow(/must resolve/);
+  });
+
+  it('allows a collation to resolve to a child record', () => {
+    const parsed = validateWillDataPayload({
+      collations: [validCollation({ beneficiaryId: 'child-1' })],
+      beneficiaries: [],
+      familyStructure: { children: [{ id: 'child-1', name: 'Aarav', isDeceased: false }] }
+    });
+    expect(parsed.collations[0].beneficiaryId).toBe('child-1');
+  });
+});
+
+describe('willDataPayloadSchema — family representation contract', () => {
+  it('requires representation links to existing deceased child records', () => {
+    const data = {
+      beneficiaries: [{ id: 'grandchild-1', name: 'Aarav', relationshipCode: 'GRANDCHILD_REPRESENTING_DECEASED_CHILD', representsChildId: 'child-1' }],
+      familyStructure: { children: [{ id: 'child-1', name: 'Rohan', isDeceased: true }] }
+    };
+    expect(validateWillDataPayload(data).beneficiaries[0].representsChildId).toBe('child-1');
+    expect(() => validateWillDataPayload({
+      ...data,
+      familyStructure: { children: [{ id: 'child-1', name: 'Rohan', isDeceased: false }] }
+    })).toThrow(/marked deceased/);
+    expect(() => validateWillDataPayload({
+      beneficiaries: [{ id: 'grandchild-1', name: 'Aarav', relationshipCode: 'GRANDCHILD_REPRESENTING_DECEASED_CHILD' }],
+      familyStructure: { children: [] }
+    })).toThrow(/representsChildId/);
+  });
+
+  it('rejects non-string, non-null guardian values', () => {
+    expect(() => validateWillDataPayload({ beneficiaries: [{ name: 'Minor', guardian: 42 }] })).toThrow();
+    expect(validateWillDataPayload({ beneficiaries: [{ name: 'Minor', guardian: null }] }).beneficiaries[0].guardian).toBeNull();
+  });
+});
+
+describe('willDataPayloadSchema — prototype pollution defense', () => {
+  it('rejects dangerous own keys and cyclic or excessively deep values', () => {
+    const polluted = JSON.parse('{"safe":1,"__proto__":{"polluted":true}}');
+    expect(() => assertNoPrototypePollution(polluted)).toThrow(/ERR_PROTOTYPE_POLLUTION_DETECTED/);
+
+    const cyclic = {}; cyclic.self = cyclic;
+    expect(() => assertNoPrototypePollution(cyclic)).toThrow(/ERR_CIRCULAR_WILL_DATA/);
+
+    let deep = {};
+    let cursor = deep;
+    for (let i = 0; i < 22; i += 1) { cursor.next = {}; cursor = cursor.next; }
+    expect(() => assertNoPrototypePollution(deep)).toThrow(/ERR_WILL_DATA_MAX_DEPTH_EXCEEDED/);
+  });
+});
