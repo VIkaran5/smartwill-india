@@ -470,6 +470,15 @@ describe('Stage 4 WP4.4: Preview & Download Integration', () => {
 
     await savePdfToDevice(mockBlob, fileName);
     expect(clickSpy).toHaveBeenCalled();
+
+    // Subtest 7E: Non-AbortError error whose message contains "AbortError" -> does NOT suppress fallback, triggers anchor download
+    clickSpy.mockClear();
+    const abortMsgError = new Error('Gateway timeout: AbortError occurred on upstream proxy');
+    abortMsgError.name = 'NetworkError';
+    navigator.share = vi.fn().mockRejectedValue(abortMsgError);
+
+    await savePdfToDevice(mockBlob, fileName);
+    expect(clickSpy).toHaveBeenCalled();
   });
 
   // ── TEST 8: STEP 5 DRAFT PREVIEW ISOLATION ───────────────────────────────────

@@ -381,7 +381,7 @@ export async function savePdfToDevice(docOrBlob, fileName) {
         return;
       }
     } catch (err) {
-      if (err && (err.name === 'AbortError' || String(err.message || '').includes('AbortError'))) {
+      if (err && err.name === 'AbortError') {
         // User intentionally dismissed or cancelled the mobile share sheet (W3C Web Share AbortError); respect user intent and do not force download
         logger.info('User cancelled Web Share sheet (AbortError); suppressing unwanted anchor download.');
         return;
