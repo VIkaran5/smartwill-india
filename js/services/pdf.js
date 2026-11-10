@@ -93,36 +93,6 @@ export async function generateWillPDF(willData) {
       legalEvaluation.canGenerateWill !== true) {
     throw new Error('ERR_ISSUANCE_AUTHORIZATION_MISSING: A paid order and valid backend issuance token are required.');
   }
-  showToast('loading', 'Verifying Payment Authorization...', 'Validating payment, Will ownership and exact legal snapshot...');
-  try {
-    const headers = await getAuthHeaders();
-    const apiBase = (typeof window !== 'undefined' && window.location && (window.location.protocol === 'capacitor:' || window.location.protocol === 'file:' || (window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())))
-      ? 'https://www.smartwillindia.in' : '';
-    const authRes = await fetch(`${apiBase}/api/verify-download`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        orderId,
-        willId: legalEvaluation.willId,
-        snapshotHash: legalEvaluation.snapshotHash,
-        pdfIssuanceToken: legalEvaluation.pdfIssuanceToken
-      })
-    });
-    const authData = await authRes.json().catch(() => ({}));
-    if (!authRes.ok || authData.authorized !== true) {
-      const message = authData.error || 'Payment or issuance authorization failed.';
-      showToast('error', 'Payment Verification Failed', message);
-      resetPaymentState();
-      throw new Error(`[${authData.code || 'ERR_PAYMENT_VERIFICATION_FAILED'}] ${message}`);
-    }
-  } catch (authErr) {
-    logger.error('[Security] PDF issuance authorization failed closed:', authErr);
-    throw authErr;
-  }
-
-  const pdfLangChoice = document.querySelector('input[name="pdfLangChoice"]:checked');
-  const selectedLang = pdfLangChoice ? pdfLangChoice.value : (localStorage.getItem('smartwill_lang') || 'en');
-
   let pdfFileName;
   // Snapshot binding (Rule 8 / Final 8 Finding 3): render from exact evaluated snapshot returned by server
   const evaluatedWillData = legalEvaluation?.evaluatedWillData;
@@ -145,16 +115,124 @@ export async function generateWillPDF(willData) {
   const isGoaRegime = jurStatus === JURISDICTION_STATUS.GOA_APPLICABLE || jurStatus === JURISDICTION_STATUS.GOA_ACT_APPLICABLE;
 
   if (isGoaRegime) {
-    const goaDoc = await generateGoaSection333PDF(evaluatedWillData);
+    // ── WP4.4: Certified Backend PDF Generation Path ──
+    // Call POST /api/generate-pdf directly (DO NOT call /api/verify-download, which would burn the single-use token JTI)
+    showToast('loading', 'Generating Official Legal Will...', 'Authorizing and generating certified Section 333 Will deed on compliance server...');
+
+    const headers = await getAuthHeaders();
+    headers['Content-Type'] = 'application/json';
+    const apiBase = (typeof window !== 'undefined' && window.location && (window.location.protocol === 'capacitor:' || window.location.protocol === 'file:' || (window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())))
+      ? 'https://www.smartwillindia.in' : '';
+
+    let genRes;
+    try {
+      genRes = await fetch(`${apiBase}/api/generate-pdf`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          orderId,
+          willId: legalEvaluation.willId,
+          snapshotHash: legalEvaluation.snapshotHash,
+          pdfIssuanceToken: legalEvaluation.pdfIssuanceToken
+        })
+      });
+    } catch (networkErr) {
+      logger.error('[PDF Generation] Network failure calling /api/generate-pdf:', networkErr);
+      showToast('error', 'Network Error', 'Unable to reach the PDF generation server. Please check your internet connection.');
+      throw networkErr;
+    }
+
+    if (!genRes.ok) {
+      let errPayload = {};
+      try {
+        errPayload = await genRes.json();
+      } catch {
+        // Not JSON
+      }
+      const code = errPayload.code || 'ERR_PDF_GENERATION_FAILED';
+      const msg = errPayload.error || 'Failed to generate official Will document.';
+      logger.error(`[PDF Generation Error] HTTP ${genRes.status}: code=${code}, error=${msg}`);
+
+      if (code === 'ERR_PAYMENT_NOT_VERIFIED') {
+        showToast('error', 'Payment Verification Failed', msg);
+        resetPaymentState();
+      } else if (code === 'ERR_TOKEN_ALREADY_CONSUMED') {
+        showToast('error', 'Token Already Consumed', 'This PDF issuance token has already been consumed. Please re-evaluate your Will.');
+      } else if (code === 'ERR_STALE_EVALUATION_SNAPSHOT') {
+        showToast('error', 'Outdated Evaluation', 'Your Will data was modified after evaluation. Please re-evaluate to download.');
+      } else {
+        showToast('error', 'PDF Generation Failed', msg);
+      }
+
+      // STRICT FAIL-CLOSED: NEVER fall back to client-side statutory generation after backend failure!
+      throw new Error(`[${code}] ${msg}`);
+    }
+
+    // Binary PDF stream received
+    const contentType = genRes.headers.get('Content-Type') || '';
+    if (!contentType.includes('application/pdf')) {
+      logger.error('[PDF Generation Error] Server returned non-PDF content type:', contentType);
+      showToast('error', 'Invalid Response', 'Server returned an invalid document format.');
+      throw new Error('ERR_INVALID_PDF_RESPONSE: Expected application/pdf');
+    }
+
+    const pdfBlob = await genRes.blob();
+    if (!pdfBlob || pdfBlob.size === 0) {
+      logger.error('[PDF Generation Error] Server returned empty PDF buffer.');
+      showToast('error', 'Empty Document', 'Server generated an empty document.');
+      throw new Error('ERR_EMPTY_PDF_RESPONSE: Generated PDF is 0 bytes');
+    }
+
+    // Extract filename from Content-Disposition header if present
+    const disposition = genRes.headers.get('Content-Disposition') || '';
+    let serverFileName = '';
+    const filenameMatch = disposition.match(/filename="?([^";]+)"?/i);
+    if (filenameMatch && filenameMatch[1]) {
+      serverFileName = filenameMatch[1].trim();
+    }
     const safeFullName = (evaluatedWillData?.personal?.fullName || 'Draft').trim();
-    pdfFileName = `SmartWill_${safeFullName.replace(/\s+/g, '_')}_Goa_Section333_Open_Will.pdf`;
-    await savePdfToDevice(goaDoc, pdfFileName);
-  } else if (selectedLang === 'te') {
-    pdfFileName = await generateRegionalWillPDF(evaluatedWillData, 'te');
-  } else if (selectedLang === 'hi') {
-    pdfFileName = await generateRegionalWillPDF(evaluatedWillData, 'hi');
+    pdfFileName = serverFileName || `SmartWill_${safeFullName.replace(/\s+/g, '_')}_Goa_Section333_Open_Will.pdf`;
+
+    await savePdfToDevice(pdfBlob, pdfFileName);
   } else {
-    pdfFileName = await generateEnglishWillPDF(evaluatedWillData, authContext);
+    // ── Legacy Non-Goa Regimes (Established /api/verify-download path) ──
+    showToast('loading', 'Verifying Payment Authorization...', 'Validating payment, Will ownership and exact legal snapshot...');
+    try {
+      const headers = await getAuthHeaders();
+      const apiBase = (typeof window !== 'undefined' && window.location && (window.location.protocol === 'capacitor:' || window.location.protocol === 'file:' || (window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())))
+        ? 'https://www.smartwillindia.in' : '';
+      const authRes = await fetch(`${apiBase}/api/verify-download`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          orderId,
+          willId: legalEvaluation.willId,
+          snapshotHash: legalEvaluation.snapshotHash,
+          pdfIssuanceToken: legalEvaluation.pdfIssuanceToken
+        })
+      });
+      const authData = await authRes.json().catch(() => ({}));
+      if (!authRes.ok || authData.authorized !== true) {
+        const message = authData.error || 'Payment or issuance authorization failed.';
+        showToast('error', 'Payment Verification Failed', message);
+        resetPaymentState();
+        throw new Error(`[${authData.code || 'ERR_PAYMENT_VERIFICATION_FAILED'}] ${message}`);
+      }
+    } catch (authErr) {
+      logger.error('[Security] PDF issuance authorization failed closed:', authErr);
+      throw authErr;
+    }
+
+    const pdfLangChoice = document.querySelector('input[name="pdfLangChoice"]:checked');
+    const selectedLang = pdfLangChoice ? pdfLangChoice.value : (localStorage.getItem('smartwill_lang') || 'en');
+
+    if (selectedLang === 'te') {
+      pdfFileName = await generateRegionalWillPDF(evaluatedWillData, 'te');
+    } else if (selectedLang === 'hi') {
+      pdfFileName = await generateRegionalWillPDF(evaluatedWillData, 'hi');
+    } else {
+      pdfFileName = await generateEnglishWillPDF(evaluatedWillData, authContext);
+    }
   }
 
   const sendEmailCheckbox = document.getElementById('sendEmailCheckbox');
@@ -173,7 +251,73 @@ export async function generateWillPDF(willData) {
  * 2. Mobile Browser: Web Share API if supported.
  * 3. Desktop Browser: Programmatic anchor download (<a download>).
  */
-async function savePdfToDevice(doc, fileName) {
+/**
+ * Resolves a Blob from a Blob, ArrayBuffer, or jsPDF instance.
+ */
+async function resolveBlob(docOrBlob) {
+  if (typeof Blob !== 'undefined' && docOrBlob instanceof Blob) {
+    return docOrBlob;
+  }
+  if (docOrBlob instanceof ArrayBuffer) {
+    return new Blob([docOrBlob], { type: 'application/pdf' });
+  }
+  if (docOrBlob && typeof docOrBlob.output === 'function') {
+    return docOrBlob.output('blob');
+  }
+  throw new Error('ERR_INVALID_PDF_DATA: Expected Blob, ArrayBuffer, or jsPDF instance');
+}
+
+/**
+ * Resolves a base64 string from a Blob, ArrayBuffer, or jsPDF instance.
+ */
+async function resolveBase64(docOrBlob) {
+  if (docOrBlob && typeof docOrBlob.output === 'function') {
+    const dataUri = docOrBlob.output('datauristring');
+    return dataUri.includes(',') ? dataUri.split(',')[1] : dataUri;
+  }
+  if (docOrBlob instanceof ArrayBuffer) {
+    if (typeof Buffer !== 'undefined') {
+      return Buffer.from(docOrBlob).toString('base64');
+    }
+  }
+  const blob = await resolveBlob(docOrBlob);
+  if (typeof FileReader !== 'undefined') {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const dataUrl = reader.result;
+        const base64 = typeof dataUrl === 'string' && dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+        resolve(base64);
+      };
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+  }
+  const arrayBuffer = await blob.arrayBuffer();
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(arrayBuffer).toString('base64');
+  }
+  let binary = '';
+  const bytes = new Uint8Array(arrayBuffer);
+  for (let i = 0; i < bytes.byteLength; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+/**
+ * Cross-platform PDF save/share.
+ * Accepts:
+ *  - Blob or ArrayBuffer (from backend PDF stream)
+ *  - jsPDF document instance (from client-side generator)
+ * Supported platforms:
+ * 1. Android Capacitor Native:
+ *    - Uses @capacitor/filesystem to write base64 PDF into CACHE directory.
+ *    - Uses @capacitor/share to trigger native Android Intent Share Sheet.
+ * 2. Mobile Browser: Web Share API if supported.
+ * 3. Desktop Browser: Programmatic anchor download (<a download>).
+ */
+export async function savePdfToDevice(docOrBlob, fileName) {
   const isCapacitor = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
   const plugins = window.Capacitor?.Plugins || window.SmartWillNative?.plugins || {};
   const Filesystem = plugins.Filesystem;
@@ -184,8 +328,7 @@ async function savePdfToDevice(doc, fileName) {
     try {
       showToast('info', 'Saving Will Document...', 'Preparing PDF for your device...');
 
-      const dataUri = doc.output('datauristring');
-      const base64Data = dataUri.includes(',') ? dataUri.split(',')[1] : dataUri;
+      const base64Data = await resolveBase64(docOrBlob);
 
       // Write to CACHE directory (universally writable without runtime storage permissions)
       const fileResult = await Filesystem.writeFile({
@@ -220,16 +363,13 @@ async function savePdfToDevice(doc, fileName) {
     }
   }
 
-  const blob = doc.output('blob');
+  const blob = await resolveBlob(docOrBlob);
 
   // ── 2. Web Share API — mobile only (Chrome/Safari on phone/tablet) ──
-  // On desktop, navigator.canShare() returns true on Windows but opens the
-  // OS Share sheet instead of saving — not what desktop users expect.
-  // Guard: only use Share API on touch-capable devices with narrow screens.
-  const isMobile = ('ontouchstart' in window || navigator.maxTouchPoints > 0)
-    && window.innerWidth <= 768;
+  const isMobile = ('ontouchstart' in window || (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0))
+    && (typeof window !== 'undefined' && window.innerWidth <= 768);
 
-  if (isMobile && navigator.share && typeof navigator.canShare === 'function') {
+  if (isMobile && typeof navigator !== 'undefined' && navigator.share && typeof navigator.canShare === 'function') {
     try {
       const file = new File([blob], fileName, { type: 'application/pdf' });
       if (navigator.canShare({ files: [file] })) {
@@ -237,27 +377,35 @@ async function savePdfToDevice(doc, fileName) {
           files: [file],
           title: 'SmartWill India — Your Legal Will Document',
         });
+        showToast('success', 'PDF Ready! 🎉', 'Your Will PDF is ready.');
         return;
       }
     } catch (err) {
       // User cancelled share or API failed — fall through to anchor download
-      logger.warn('Web Share cancelled/failed, trying anchor download', err.message);
+      logger.warn('Web Share cancelled/failed, trying anchor download', err?.message);
     }
   }
 
   // ── 3. Desktop / fallback: programmatic anchor download ──
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = fileName;
-  a.style.display = 'none';
-  document.body.appendChild(a);
-  a.click();
-  showToast('success', 'PDF Downloaded! 🎉', 'Your Will PDF document has been downloaded.');
-  setTimeout(() => {
-    URL.revokeObjectURL(url);
-    document.body.removeChild(a);
-  }, 1500);
+  if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    const url = URL.createObjectURL(blob);
+    if (typeof document !== 'undefined') {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      showToast('success', 'PDF Downloaded! 🎉', 'Your Will PDF document has been downloaded.');
+      setTimeout(() => {
+        URL.revokeObjectURL(url);
+        if (a.parentNode) {
+          a.parentNode.removeChild(a);
+        }
+      }, 1500);
+      return;
+    }
+  }
 }
 
 function formatCleanAddress(p) {
