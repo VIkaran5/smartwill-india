@@ -382,7 +382,7 @@ describe('Stage 4 WP4.2-C: Backend PDF Generation Endpoint (Unit Tests)', () => 
     expect(db._store.auditLogs.length).toBe(1);
     expect(db._store.auditLogs[0].event).toBe('Backend PDF Authorized and Issued');
     expect(db._store.auditLogs[0].action).toBe('PDF_AUTHORIZED_AND_ISSUED');
-    expect(db._store.auditLogs[0].deliveryStatus).toBe('STREAM_INITIATED');
+    expect(db._store.auditLogs[0].deliveryStatus).toBe('PENDING_STREAM');
   });
 
   // ── TEST 2: MISSING / MALFORMED REQUEST BODY ─────────────────────────────────
@@ -985,6 +985,9 @@ describe('Stage 4 WP4.2-C: Backend PDF Generation Endpoint (Unit Tests)', () => 
       { name: 'cashfreeCustomerId mutated', mutate: (o) => ({ ...o, cashfreeCustomerId: 'CF_OTHER_USER' }), expectedCode: 'ERR_PAYMENT_NOT_VERIFIED' },
       { name: 'paidAt timestamp stripped', mutate: (o) => ({ ...o, paidAt: null }), expectedCode: 'ERR_PAYMENT_NOT_VERIFIED' },
       { name: 'verifiedAt timestamp stripped', mutate: (o) => ({ ...o, verifiedAt: null }), expectedCode: 'ERR_PAYMENT_NOT_VERIFIED' },
+      { name: 'paidAt mutated to invalid string', mutate: (o) => ({ ...o, paidAt: 'invalid-date-string' }), expectedCode: 'ERR_PAYMENT_NOT_VERIFIED' },
+      { name: 'verifiedAt mutated to empty object', mutate: (o) => ({ ...o, verifiedAt: {} }), expectedCode: 'ERR_PAYMENT_NOT_VERIFIED' },
+      { name: 'paidAt mutated to raw number', mutate: (o) => ({ ...o, paidAt: 123456789 }), expectedCode: 'ERR_PAYMENT_NOT_VERIFIED' },
       { name: 'owner uid mutated in transaction', mutate: (o) => ({ ...o, uid: 'other_user_hijack' }), expectedCode: 'ERR_ORDER_OWNER_MISMATCH' },
       { name: 'willId binding mutated in transaction', mutate: (o) => ({ ...o, willId: 'other_will_switch' }), expectedCode: 'ERR_ORDER_WILL_MISMATCH' }
     ];
@@ -1059,11 +1062,124 @@ describe('Stage 4 WP4.2-C: Backend PDF Generation Endpoint (Unit Tests)', () => 
     const auditRecord = db._store.auditLogs[0];
     expect(auditRecord.event).toBe('Backend PDF Authorized and Issued');
     expect(auditRecord.action).toBe('PDF_AUTHORIZED_AND_ISSUED');
-    expect(auditRecord.deliveryStatus).toBe('STREAM_INITIATED');
+    expect(auditRecord.deliveryStatus).toBe('PENDING_STREAM');
     expect(auditRecord.event).not.toBe('Backend PDF Generated and Delivered');
     expect(auditRecord.willId).toBe(defaultWillId);
     expect(auditRecord.orderId).toBe(defaultOrderId);
     expect(auditRecord.jti).toBe(jti);
     expect(auditRecord.uid).toBe(defaultUserId);
+  });
+
+  // ── TEST 23: FIRESTORE PAYMENT TIMESTAMP VALIDATION (REVIEW 37 FINDING 1) ──
+  it('23. Review 37: Enforces strict Firestore timestamp validation (Timestamps, Dates, ISO strings) and rejects malformed values', async () => {
+    const admin = require('firebase-admin');
+    const { isValidPaymentTimestamp, validateOrderPaymentRecord } = generatePdfHandler;
+
+    // 1. Direct validator assertion on genuine Firestore Timestamps
+    const firestoreNow = admin.firestore.Timestamp.now();
+    expect(isValidPaymentTimestamp(firestoreNow)).toBe(true);
+
+    const manualTimestamp = new admin.firestore.Timestamp(1700000000, 0);
+    expect(isValidPaymentTimestamp(manualTimestamp)).toBe(true);
+
+    // 2. Duck-typed mock Firestore Timestamps
+    expect(isValidPaymentTimestamp({ toDate: () => new Date() })).toBe(true);
+    expect(isValidPaymentTimestamp({ toMillis: () => 1794301223916 })).toBe(true);
+    expect(isValidPaymentTimestamp({ seconds: 1794301223, nanoseconds: 0 })).toBe(true);
+
+    // 3. JavaScript Date instance
+    expect(isValidPaymentTimestamp(new Date())).toBe(true);
+
+    // 4. Valid ISO 8601 string
+    expect(isValidPaymentTimestamp(new Date().toISOString())).toBe(true);
+    expect(isValidPaymentTimestamp('2026-11-10T12:00:00.000Z')).toBe(true);
+
+    // 5. Strict rejection of malformed / synthetic / non-timestamp values
+    expect(isValidPaymentTimestamp(null)).toBe(false);
+    expect(isValidPaymentTimestamp(undefined)).toBe(false);
+    expect(isValidPaymentTimestamp('')).toBe(false);
+    expect(isValidPaymentTimestamp('   ')).toBe(false);
+    expect(isValidPaymentTimestamp('invalid-date')).toBe(false);
+    expect(isValidPaymentTimestamp('2026-99-99T99:99:99Z')).toBe(false);
+    expect(isValidPaymentTimestamp({})).toBe(false);
+    expect(isValidPaymentTimestamp({ seconds: 'invalid' })).toBe(false);
+    expect(isValidPaymentTimestamp({ seconds: -5, nanoseconds: 0 })).toBe(false);
+    expect(isValidPaymentTimestamp(1794301223916)).toBe(false);
+    expect(isValidPaymentTimestamp(true)).toBe(false);
+    expect(isValidPaymentTimestamp([new Date()])).toBe(false);
+    expect(isValidPaymentTimestamp({ toDate: () => { throw new Error('fail'); } })).toBe(false);
+    expect(isValidPaymentTimestamp({ toDate: () => new Date('invalid') })).toBe(false);
+    expect(isValidPaymentTimestamp({ toMillis: () => NaN })).toBe(false);
+
+    // 6. Symmetrical validateOrderPaymentRecord verification with Firestore Timestamp
+    const validOrderWithTimestamps = {
+      orderId: defaultOrderId,
+      uid: defaultUserId,
+      willId: defaultWillId,
+      status: 'PAID',
+      currency: 'INR',
+      expectedAmount: 999,
+      amount: 999,
+      amount_paid: 999,
+      cashfreeOrderId: defaultOrderId,
+      cashfreeCustomerId: defaultUserId,
+      paidAt: firestoreNow,
+      verifiedAt: firestoreNow
+    };
+
+    const validCheck = validateOrderPaymentRecord(validOrderWithTimestamps, {
+      expectedUid: defaultUserId,
+      expectedWillId: defaultWillId,
+      expectedOrderId: defaultOrderId
+    });
+    expect(validCheck.valid).toBe(true);
+
+    // 7. validateOrderPaymentRecord rejects missing paidAt or verifiedAt
+    const missingPaidAt = validateOrderPaymentRecord({ ...validOrderWithTimestamps, paidAt: null }, {
+      expectedUid: defaultUserId,
+      expectedWillId: defaultWillId,
+      expectedOrderId: defaultOrderId
+    });
+    expect(missingPaidAt.valid).toBe(false);
+    expect(missingPaidAt.code).toBe('ERR_PAYMENT_NOT_VERIFIED');
+
+    const missingVerifiedAt = validateOrderPaymentRecord({ ...validOrderWithTimestamps, verifiedAt: undefined }, {
+      expectedUid: defaultUserId,
+      expectedWillId: defaultWillId,
+      expectedOrderId: defaultOrderId
+    });
+    expect(missingVerifiedAt.valid).toBe(false);
+    expect(missingVerifiedAt.code).toBe('ERR_PAYMENT_NOT_VERIFIED');
+
+    // 8. End-to-end endpoint verification with genuine Firestore Timestamp objects seeded in mock DB
+    const db = createMockFirestore({
+      orders: {
+        [defaultOrderId]: {
+          ...validOrderWithTimestamps
+        }
+      }
+    });
+
+    const token = await issueTestToken(db);
+    const { req, res } = createMockReqRes('POST', {}, {
+      orderId: defaultOrderId,
+      willId: defaultWillId,
+      snapshotHash: defaultSnapshotHash,
+      pdfIssuanceToken: token
+    }, { uid: defaultUserId });
+
+    const handler = generatePdfHandler.createGeneratePdfHandler({
+      db,
+      skipRateLimit: true,
+      verifyAuth: async () => ({ uid: defaultUserId }),
+      generatePdf: async () => createMockValidPdfDoc()
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.pdfBuffer).toBeInstanceOf(Buffer);
+    expect(res.pdfBuffer.subarray(0, 5).toString()).toBe('%PDF-');
+    expect(db._store.auditLogs[0].deliveryStatus).toBe('PENDING_STREAM');
   });
 });

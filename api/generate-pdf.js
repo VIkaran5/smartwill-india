@@ -31,6 +31,63 @@ const { canonicalizeWillSnapshot } = require('../functions/willSnapshotSerialize
 const crypto = require('crypto');
 
 /**
+ * Strict validator for Firestore payment timestamps.
+ * Accepts:
+ *  1. Firestore Timestamp instance (Admin SDK or Emulator):
+ *     - typeof ts.toDate === 'function' returning a valid Date, or
+ *     - typeof ts.toMillis === 'function' returning a valid finite positive number, or
+ *     - typeof ts.seconds === 'number' and typeof ts.nanoseconds === 'number' (finite and non-negative)
+ *  2. JavaScript Date instance (!isNaN(ts.getTime()))
+ *  3. Valid non-empty ISO 8601 date string (!isNaN(Date.parse(ts)))
+ * Rejects:
+ *  - null, undefined, empty/malformed strings
+ *  - arbitrary objects without valid timestamp methods/properties
+ *  - numbers, booleans, arrays
+ */
+function isValidPaymentTimestamp(ts) {
+  if (!ts) return false;
+  if (typeof ts === 'object' && ts !== null) {
+    if (ts instanceof Date) return !isNaN(ts.getTime());
+    if (typeof ts.toDate === 'function') {
+      try {
+        const d = ts.toDate();
+        return d instanceof Date && !isNaN(d.getTime());
+      } catch {
+        return false;
+      }
+    }
+    if (typeof ts.toMillis === 'function') {
+      try {
+        const ms = ts.toMillis();
+        return typeof ms === 'number' && Number.isFinite(ms) && ms > 0;
+      } catch {
+        return false;
+      }
+    }
+    const seconds = typeof ts.seconds === 'number' ? ts.seconds : (typeof ts._seconds === 'number' ? ts._seconds : null);
+    const nanoseconds = typeof ts.nanoseconds === 'number' ? ts.nanoseconds : (typeof ts._nanoseconds === 'number' ? ts._nanoseconds : null);
+    if (
+      seconds !== null &&
+      Number.isFinite(seconds) &&
+      seconds > 0 &&
+      nanoseconds !== null &&
+      Number.isFinite(nanoseconds) &&
+      nanoseconds >= 0
+    ) {
+      return true;
+    }
+    return false;
+  }
+  if (typeof ts === 'string') {
+    const trimmed = ts.trim();
+    if (trimmed.length < 10) return false;
+    const parsed = Date.parse(trimmed);
+    return !isNaN(parsed) && parsed > 0;
+  }
+  return false;
+}
+
+/**
  * Shared strict payment validation enforcing all payment invariants.
  * Applied during Phase B preflight AND inside Phase D final transaction.
  */
@@ -73,10 +130,10 @@ function validateOrderPaymentRecord(order, { expectedUid, expectedWillId, expect
   if (!order.cashfreeCustomerId || String(order.cashfreeCustomerId).trim() !== expectedUid) {
     return { valid: false, code: 'ERR_PAYMENT_NOT_VERIFIED', error: 'Cashfree customer ID does not match authenticated user.' };
   }
-  if (!order.paidAt || typeof order.paidAt !== 'string') {
+  if (!isValidPaymentTimestamp(order.paidAt)) {
     return { valid: false, code: 'ERR_PAYMENT_NOT_VERIFIED', error: 'Order paid timestamp is missing or invalid.' };
   }
-  if (!order.verifiedAt || typeof order.verifiedAt !== 'string') {
+  if (!isValidPaymentTimestamp(order.verifiedAt)) {
     return { valid: false, code: 'ERR_PAYMENT_NOT_VERIFIED', error: 'Order verified timestamp is missing or invalid.' };
   }
 
@@ -451,7 +508,7 @@ function createGeneratePdfHandler(factoryDeps = {}) {
           uid: auth.uid,
           requestId,
           status: 'SUCCESS',
-          deliveryStatus: 'STREAM_INITIATED',
+          deliveryStatus: 'PENDING_STREAM',
           timestamp: serverTimestamp
         };
 
@@ -509,4 +566,5 @@ function createGeneratePdfHandler(factoryDeps = {}) {
 const defaultHandler = createGeneratePdfHandler();
 defaultHandler.createGeneratePdfHandler = createGeneratePdfHandler;
 defaultHandler.validateOrderPaymentRecord = validateOrderPaymentRecord;
+defaultHandler.isValidPaymentTimestamp = isValidPaymentTimestamp;
 module.exports = defaultHandler;

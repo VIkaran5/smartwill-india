@@ -189,8 +189,8 @@ async function runTest() {
     amount_paid: 999,
     cashfreeOrderId: orderId,
     cashfreeCustomerId: testUid,
-    paidAt: new Date().toISOString(),
-    verifiedAt: new Date().toISOString()
+    paidAt: admin.firestore.FieldValue.serverTimestamp(),
+    verifiedAt: admin.firestore.FieldValue.serverTimestamp()
   };
 
   const authoritativeEval = {
@@ -272,8 +272,8 @@ async function runTest() {
   assert.equal(auditSnap.size, 1, 'Exactly one audit log entry must be created in wills/{willId}/audit');
   const auditData = auditSnap.docs[0].data();
   assert.equal(auditData.action, 'PDF_AUTHORIZED_AND_ISSUED');
-  assert.equal(auditData.deliveryStatus, 'STREAM_INITIATED');
-  console.log(`   - Verified: Exactly 1 audit record found in wills/${willId}/audit collection (status: STREAM_INITIATED)`);
+  assert.equal(auditData.deliveryStatus, 'PENDING_STREAM');
+  console.log(`   - Verified: Exactly 1 audit record found in wills/${willId}/audit collection (status: PENDING_STREAM)`);
 
   console.log('\n4. Executing SEQUENTIAL replay request with consumed token...');
   const reqSeq = makeReq({ orderId, willId, snapshotHash, pdfIssuanceToken: token }, { uid: testUid });
@@ -468,6 +468,40 @@ async function runTest() {
   assert.equal(payMutIssuanceDoc.exists, false, 'No issuance record must exist when payment invariant fails');
   console.log('   - Confirmed: Mutated payment failed closed in real Firestore Emulator.');
 
+  console.log('\n8c. Testing Firestore Timestamp validation against real Firestore Emulator (Finding 1)...');
+  // Mutate order in real Firestore to have invalid timestamp format
+  await db.collection('orders').doc(orderId).update({
+    status: 'PAID',
+    paidAt: 'invalid-non-date-string'
+  });
+
+  const tsMutToken = await issuePdfIssuanceToken({
+    auth: { uid: testUid },
+    willId,
+    orderId,
+    db,
+    snapshotHash,
+    canGenerateWill: true,
+    evaluationId
+  });
+  const tsMutJti = tsMutToken.claims.jti;
+
+  const reqTsMut = makeReq({ orderId, willId, snapshotHash, pdfIssuanceToken: tsMutToken }, { uid: testUid });
+  const resTsMut = makeRes();
+
+  await generatePdfHandler(reqTsMut, resTsMut, {
+    db,
+    verifyAuth: async () => ({ uid: testUid }),
+    skipRateLimit: true
+  });
+
+  console.log(`   - Invalid Timestamp Response: HTTP ${resTsMut.statusCode} (${JSON.stringify(resTsMut.body)})`);
+  assert.equal(resTsMut.statusCode, 403, 'Invalid timestamp must return HTTP 403');
+  assert.equal(resTsMut.body.code, 'ERR_PAYMENT_NOT_VERIFIED');
+  const tsMutIssuanceDoc = await db.collection('wills').doc(willId).collection('issuances').doc(tsMutJti).get();
+  assert.equal(tsMutIssuanceDoc.exists, false, 'No issuance record must exist when timestamp is invalid');
+  console.log('   - Confirmed: Invalid timestamp format rejected with HTTP 403 in real Firestore Emulator.');
+
   console.log('\n9. Cleaning up test data in Emulator...');
   await db.collection('orders').doc(orderId).delete();
   await db.collection('wills').doc(willId).collection('evaluations').doc(evaluationId).delete();
@@ -481,7 +515,7 @@ async function runTest() {
   }
   await db.collection('wills').doc(willId).delete();
 
-  console.log('\n=== LIVE FIRESTORE EMULATOR TEST PASSED: ALL 9 SCENARIOS VERIFIED ===\n');
+  console.log('\n=== LIVE FIRESTORE EMULATOR TEST PASSED: ALL 10 SCENARIOS VERIFIED ===\n');
 }
 
 runTest().catch((err) => {
