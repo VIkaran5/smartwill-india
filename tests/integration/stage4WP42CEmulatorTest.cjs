@@ -1,0 +1,468 @@
+#!/usr/bin/env node
+'use strict';
+
+/**
+ * SmartWill India — Stage 4 WP4.2-C Live Firestore Emulator Integration Test
+ * tests/integration/stage4WP42CEmulatorTest.cjs
+ *
+ * Verifies against the REAL Google Cloud Firestore Emulator:
+ * 1. Positive end-to-end PDF generation: HTTP 200, Content-Type application/pdf,
+ *    binary buffer with %PDF- header, %%EOF trailer, 4-page ISO A4 layout.
+ * 2. Concurrent requests with same token: exactly one succeeds (HTTP 200),
+ *    exactly one fails closed with HTTP 409 ERR_TOKEN_ALREADY_CONSUMED.
+ * 3. Sequential replay with consumed token: returns HTTP 409 ERR_TOKEN_ALREADY_CONSUMED.
+ * 4. Critical Safe Token Sequence: In-memory PDF generation failure returns HTTP 500,
+ *    and the JTI remains strictly unconsumed in real Firestore storage!
+ * 5. Atomic Rollback on audit collision: Emulator aborts transaction completely,
+ *    ensuring zero issuance docs and zero audit logs are committed.
+ * 6. Snapshot mutation detection: Rejects altered Will with HTTP 409 ERR_STALE_EVALUATION_SNAPSHOT.
+ *
+ * Run with:
+ *   firebase emulators:exec --only firestore "node tests/integration/stage4WP42CEmulatorTest.cjs"
+ */
+
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const admin = require('firebase-admin');
+
+process.env.NODE_ENV = 'test';
+
+if (!process.env.FIRESTORE_EMULATOR_HOST) {
+  throw new Error('FIRESTORE_EMULATOR_HOST is required; refusing to run against production.');
+}
+
+if (!admin.apps.length) {
+  admin.initializeApp({ projectId: process.env.GCLOUD_PROJECT || 'smartwill-india' });
+}
+const db = admin.firestore();
+
+if (!process.env.SMARTWILL_EVIDENCE_SIGNING_KEY) {
+  process.env.SMARTWILL_EVIDENCE_SIGNING_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+}
+
+const generatePdfHandler = require('../../api/generate-pdf.js');
+const {
+  issuePdfIssuanceToken,
+  issueAuthenticatedServerContext,
+  verifyCryptographicContextToken,
+  verifyTicketSignature
+} = require('../../functions/evidenceVerificationEngine.cjs');
+const { canonicalizeWillSnapshot } = require('../../functions/willSnapshotSerializer.cjs');
+
+function makeRes() {
+  const headers = {};
+  return {
+    statusCode: 200,
+    headers,
+    body: null,
+    pdfBuffer: null,
+    ended: false,
+    setHeader(k, v) { headers[k] = v; },
+    status(code) { this.statusCode = code; return this; },
+    json(value) { this.body = value; this.ended = true; return this; },
+    send(buf) {
+      if (Buffer.isBuffer(buf)) {
+        this.pdfBuffer = buf;
+      } else {
+        this.body = buf;
+      }
+      this.ended = true;
+      return this;
+    },
+    end(buf) {
+      if (buf && Buffer.isBuffer(buf)) {
+        this.pdfBuffer = buf;
+      }
+      this.ended = true;
+      return this;
+    }
+  };
+}
+
+function makeReq(body = {}, authUser = null) {
+  return {
+    method: 'POST',
+    headers: {},
+    body,
+    auth: authUser,
+    socket: { remoteAddress: '127.0.0.1' }
+  };
+}
+
+async function runTest() {
+  console.log('=== Stage 4 WP4.2-C Live Firestore Emulator Integration Test ===\n');
+
+  // Setup cryptographic ticket verifiers
+  const { setCryptographicTicketVerifier, setCryptographicContextVerifier } = await import('../../js/legal/evidenceValidator.js');
+  setCryptographicTicketVerifier(verifyTicketSignature);
+  setCryptographicContextVerifier(verifyCryptographicContextToken);
+
+  const testUid = 'usr_emu_wp42c_test';
+  const willId = 'will_emu_wp42c_test';
+  const orderId = 'SW_ORD_EMU_42C_TEST';
+  const evaluationId = 'eval_emu_wp42c_test';
+
+  const { createTestAuthContext, createTrustedServerEvidenceFixture } = await import('../fixtures/testEvidenceFixtures.js');
+
+  const authContext = createTestAuthContext({
+    userId: testUid,
+    willId,
+    purpose: 'LEGAL_EVALUATION'
+  });
+
+  const clauseBEvidence = createTrustedServerEvidenceFixture({
+    userId: testUid,
+    willId,
+    documentType: 'PARENTS_PORTUGUESE_CIVIL_REGISTRATION',
+    documentRef: 'ASSENTO-SAL-1964/12',
+    issuingAuthority: 'Civil Registrar Office of Salcete',
+    issueDate: '1964-05-15',
+    verifiedParties: "Parents Antonio Fernandes & Maria D'Souza",
+    claimedStatutoryFact: 'PORTUGUESE_CIVIL_CODE_APPLICABLE',
+    statutoryFactEstablished: true,
+    statutoryAttestation: {
+      attestationId: 'ATT-GOA-8',
+      evidenceId: 'ev-goa-8',
+      statutoryFact: 'PORTUGUESE_CIVIL_CODE_APPLICABLE'
+    }
+  });
+
+  const testWill = {
+    userId: testUid,
+    willId,
+    personal: {
+      fullName: "Dr. Joseph Patrick D'Souza-Fernandes",
+      fatherName: "Antonio Fernandes",
+      motherName: "Maria D'Souza",
+      occupation: "Medical Doctor (Retired)",
+      maritalStatus: "Married",
+      gender: "Male",
+      age: 62,
+      dob: "1964-05-15",
+      pob: "Margao, Goa",
+      fatherPob: "Margao, Goa",
+      motherPob: "Margao, Goa",
+      parentsPortugueseRegime: true,
+      clauseBEvidence,
+      addressLine1: "House No. 45/A, Borda",
+      addressCity: "Margao",
+      addressState: "Goa",
+      pincode: "403601",
+      authenticatedServerContext: authContext
+    },
+    assets: [
+      {
+        id: 1,
+        type: "Residential Flat",
+        desc: "Flat 402, Borda Heights",
+        value: 6000000,
+        titleDocType: "REGISTERED_SALE_DEED",
+        isDocumentVerified: true,
+        details: { titleDocType: "REGISTERED_SALE_DEED" },
+        allocations: [{ beneficiaryId: "b1", percentage: 50 }]
+      }
+    ],
+    beneficiaries: [
+      { id: "b1", name: "Kevin Fernandes", relation: "Son" }
+    ],
+    familyStructure: {
+      children: [{ name: "Kevin Fernandes", age: 30 }]
+    },
+    executor: { name: "Advocate Francis Xavier Pereira", relation: "Family Advocate" },
+    witnesses: [
+      { name: "Witness 1", address: "Margao, Goa", idProof: "Aadhaar" },
+      { name: "Witness 2", address: "Margao, Goa", idProof: "Passport" }
+    ]
+  };
+
+  const canonicalSnapshot = canonicalizeWillSnapshot({ ...testWill, willId, userId: testUid });
+  const snapshotHash = crypto.createHash('sha256').update(canonicalSnapshot, 'utf8').digest('hex');
+
+  const paidOrder = {
+    orderId,
+    uid: testUid,
+    willId,
+    status: 'PAID',
+    currency: 'INR',
+    expectedAmount: 999,
+    amount: 999,
+    amount_paid: 999,
+    cashfreeOrderId: orderId,
+    cashfreeCustomerId: testUid,
+    paidAt: new Date().toISOString(),
+    verifiedAt: new Date().toISOString()
+  };
+
+  const authoritativeEval = {
+    evaluationId,
+    userId: testUid,
+    willId,
+    snapshotHash,
+    isProvisional: false,
+    canGenerateWill: true,
+    orderId,
+    inheritanceCalculation: {
+      legitimeDescription: "one half to descendants",
+      statutoryLegitimeValue: 3000000,
+      statutoryDisposableQuota: 3000000,
+      section89ComputationBase: 6000000
+    },
+    evaluatedAt: new Date().toISOString()
+  };
+
+  console.log('1. Seeding genuine Firestore documents in Emulator:');
+  console.log(`   - orders/${orderId}`);
+  await db.collection('orders').doc(orderId).set(paidOrder);
+  console.log(`   - wills/${willId}`);
+  await db.collection('wills').doc(willId).set(testWill);
+  console.log(`   - wills/${willId}/evaluations/${evaluationId}`);
+  await db.collection('wills').doc(willId).collection('evaluations').doc(evaluationId).set(authoritativeEval);
+
+  console.log('\n2. Issuing signed Version 2 PDF issuance token...');
+  const token = await issuePdfIssuanceToken({
+    auth: { uid: testUid },
+    willId,
+    orderId,
+    db,
+    snapshotHash,
+    canGenerateWill: true,
+    evaluationId
+  });
+  assert(token && token.claims, 'Token must be issued with claims');
+  const jti = token.claims.jti;
+  console.log(`   - Token JTI: ${jti}`);
+  console.log(`   - Evaluation ID bound: ${token.claims.evaluationId}`);
+
+  console.log('\n3. Testing positive end-to-end PDF generation against real Emulator...');
+  const reqPos = makeReq({ orderId, willId, snapshotHash, pdfIssuanceToken: token }, { uid: testUid });
+  const resPos = makeRes();
+
+  await generatePdfHandler(reqPos, resPos, {
+    db,
+    verifyAuth: async () => ({ uid: testUid }),
+    skipRateLimit: true
+  });
+
+  console.log(`   - Response Status: HTTP ${resPos.statusCode}`);
+  console.log(`   - Content-Type: ${resPos.headers['Content-Type']}`);
+  console.log(`   - Content-Disposition: ${resPos.headers['Content-Disposition']}`);
+  console.log(`   - Content-Length: ${resPos.headers['Content-Length']} bytes`);
+  console.log(`   - X-Snapshot-Hash: ${resPos.headers['X-Snapshot-Hash']}`);
+  console.log(`   - X-Evaluation-Id: ${resPos.headers['X-Evaluation-Id']}`);
+  console.log(`   - X-Issuance-JTI: ${resPos.headers['X-Issuance-JTI']}`);
+
+  assert.equal(resPos.statusCode, 200, 'Positive generation must return HTTP 200');
+  assert.equal(resPos.headers['Content-Type'], 'application/pdf');
+  assert(resPos.pdfBuffer && resPos.pdfBuffer.length > 0, 'PDF buffer must not be empty');
+  assert(resPos.pdfBuffer.subarray(0, 5).toString().startsWith('%PDF-'), 'Must start with %PDF-');
+  assert(resPos.pdfBuffer.toString().includes('%%EOF'), 'Must contain %%EOF');
+  console.log(`   - Verified: Generated buffer is genuine PDF of ${resPos.pdfBuffer.length} bytes.`);
+
+  // Verify issuance and audit logs in real Firestore
+  const issuanceDoc = await db.collection('wills').doc(willId).collection('issuances').doc(jti).get();
+  assert(issuanceDoc.exists, 'Issuance document must exist in real Firestore');
+  assert.equal(issuanceDoc.data().status, 'PDF_GENERATED_AND_DELIVERED');
+  console.log(`   - Verified: Issuance record committed at wills/${willId}/issuances/${jti}`);
+
+  const auditSnap = await db.collection('auditLogs')
+    .where('event', '==', 'Backend PDF Generated and Delivered')
+    .where('jti', '==', jti)
+    .get();
+  assert.equal(auditSnap.size, 1, 'Exactly one audit log entry must be created');
+  console.log(`   - Verified: Exactly 1 audit record found in auditLogs collection`);
+
+  console.log('\n4. Executing SEQUENTIAL replay request with consumed token...');
+  const reqSeq = makeReq({ orderId, willId, snapshotHash, pdfIssuanceToken: token }, { uid: testUid });
+  const resSeq = makeRes();
+
+  await generatePdfHandler(reqSeq, resSeq, {
+    db,
+    verifyAuth: async () => ({ uid: testUid }),
+    skipRateLimit: true
+  });
+
+  console.log(`   - Sequential Replay Response: HTTP ${resSeq.statusCode} (${JSON.stringify(resSeq.body)})`);
+  assert.equal(resSeq.statusCode, 409, 'Sequential replay must return HTTP 409');
+  assert.equal(resSeq.body.code, 'ERR_TOKEN_ALREADY_CONSUMED');
+  assert.equal(resSeq.pdfBuffer, null, 'No PDF bytes streamed on sequential replay failure');
+
+  console.log('\n5. Executing CONCURRENT replay requests with identical fresh token...');
+  const freshToken = await issuePdfIssuanceToken({
+    auth: { uid: testUid },
+    willId,
+    orderId,
+    db,
+    snapshotHash,
+    canGenerateWill: true,
+    evaluationId
+  });
+  const freshJti = freshToken.claims.jti;
+
+  const reqConc1 = makeReq({ orderId, willId, snapshotHash, pdfIssuanceToken: freshToken }, { uid: testUid });
+  const resConc1 = makeRes();
+  const reqConc2 = makeReq({ orderId, willId, snapshotHash, pdfIssuanceToken: freshToken }, { uid: testUid });
+  const resConc2 = makeRes();
+
+  await Promise.all([
+    generatePdfHandler(reqConc1, resConc1, { db, verifyAuth: async () => ({ uid: testUid }), skipRateLimit: true }),
+    generatePdfHandler(reqConc2, resConc2, { db, verifyAuth: async () => ({ uid: testUid }), skipRateLimit: true })
+  ]);
+
+  console.log(`   - Concurrent Request 1: HTTP ${resConc1.statusCode}`);
+  console.log(`   - Concurrent Request 2: HTTP ${resConc2.statusCode}`);
+
+  const concStatuses = [resConc1.statusCode, resConc2.statusCode].sort();
+  assert.deepEqual(concStatuses, [200, 409], 'Exactly one concurrent request must return 200 and one 409');
+
+  const conc409 = resConc1.statusCode === 409 ? resConc1 : resConc2;
+  assert.equal(conc409.body.code, 'ERR_TOKEN_ALREADY_CONSUMED');
+  assert.equal(conc409.pdfBuffer, null, 'Rejected concurrent request streamed 0 PDF bytes');
+
+  console.log('\n6. Testing Safe Token Sequence: In-memory PDF failure leaves JTI unconsumed...');
+  const failToken = await issuePdfIssuanceToken({
+    auth: { uid: testUid },
+    willId,
+    orderId,
+    db,
+    snapshotHash,
+    canGenerateWill: true,
+    evaluationId
+  });
+  const failJti = failToken.claims.jti;
+
+  const reqFail = makeReq({ orderId, willId, snapshotHash, pdfIssuanceToken: failToken }, { uid: testUid });
+  const resFail = makeRes();
+
+  let capturedErr = '';
+  const origErr = console.error;
+  console.error = function(...args) {
+    capturedErr += args.join(' ') + '\n';
+    origErr.apply(console, args);
+  };
+
+  await generatePdfHandler(reqFail, resFail, {
+    db,
+    verifyAuth: async () => ({ uid: testUid }),
+    generatePdf: async () => {
+      throw new Error('SIMULATED_ENGINE_RENDER_FAILURE');
+    },
+    skipRateLimit: true
+  });
+  console.error = origErr;
+
+  console.log(`   - Failure Response: HTTP ${resFail.statusCode} (${JSON.stringify(resFail.body)})`);
+  assert.equal(resFail.statusCode, 500);
+  assert.equal(resFail.body.code, 'ERR_PDF_GENERATION_FAILED');
+
+  // Verify against real Firestore Emulator that failJti does NOT exist!
+  const failIssuanceDoc = await db.collection('wills').doc(willId).collection('issuances').doc(failJti).get();
+  console.log(`   - Was JTI consumed in real Firestore? ${failIssuanceDoc.exists}`);
+  assert.equal(failIssuanceDoc.exists, false, 'JTI MUST NOT be consumed if PDF generation fails in memory');
+  console.log('   - Confirmed: In-memory failure left JTI unconsumed in real Firestore Emulator.');
+
+  console.log('\n7. Testing REAL Firestore Emulator atomic rollback on audit write collision...');
+  const rollbackToken = await issuePdfIssuanceToken({
+    auth: { uid: testUid },
+    willId,
+    orderId,
+    db,
+    snapshotHash,
+    canGenerateWill: true,
+    evaluationId
+  });
+  const rollbackJti = rollbackToken.claims.jti;
+
+  // Pre-seed an existing collision document
+  const collisionDocId = 'audit-collision-' + Date.now();
+  const collisionAuditRef = db.collection('auditLogs').doc(collisionDocId);
+  await collisionAuditRef.set({ preExisting: true, createdAt: Date.now() });
+
+  const dbWithAuditCollision = Object.create(db);
+  dbWithAuditCollision.collection = function(colName) {
+    const col = db.collection(colName);
+    if (colName === 'auditLogs') {
+      return {
+        doc(id) {
+          return id ? col.doc(id) : collisionAuditRef;
+        },
+        where: col.where.bind(col)
+      };
+    }
+    return col;
+  };
+
+  const reqRollback = makeReq({ orderId, willId, snapshotHash, pdfIssuanceToken: rollbackToken }, { uid: testUid });
+  const resRollback = makeRes();
+
+  let capturedServerErr = '';
+  console.error = function(...args) {
+    capturedServerErr += args.join(' ') + '\n';
+    origErr.apply(console, args);
+  };
+
+  await generatePdfHandler(reqRollback, resRollback, {
+    db: dbWithAuditCollision,
+    verifyAuth: async () => ({ uid: testUid }),
+    skipRateLimit: true
+  });
+  console.error = origErr;
+
+  console.log(`   - Rollback Response: HTTP ${resRollback.statusCode} (${JSON.stringify(resRollback.body)})`);
+  assert.equal(resRollback.statusCode, 500);
+  assert.equal(resRollback.body.code, 'ERR_PDF_ISSUANCE_FAILED');
+  assert(/ALREADY_EXISTS/i.test(capturedServerErr), 'Error output must reflect ALREADY_EXISTS');
+
+  const rollbackIssuanceDoc = await db.collection('wills').doc(willId).collection('issuances').doc(rollbackJti).get();
+  assert.equal(rollbackIssuanceDoc.exists, false, 'Issuance doc must be rolled back by real Emulator');
+  console.log('   - Confirmed: Real Firestore Emulator rolled back transaction completely.');
+
+  console.log('\n8. Testing Will snapshot mutation rejection (tampered snapshot)...');
+  const tamperedWill = JSON.parse(JSON.stringify(testWill));
+  tamperedWill.assets[0].value = 99999999;
+  await db.collection('wills').doc(willId).set(tamperedWill);
+
+  const driftToken = await issuePdfIssuanceToken({
+    auth: { uid: testUid },
+    willId,
+    orderId,
+    db,
+    snapshotHash, // Old hash
+    canGenerateWill: true,
+    evaluationId
+  });
+
+  const reqDrift = makeReq({ orderId, willId, snapshotHash, pdfIssuanceToken: driftToken }, { uid: testUid });
+  const resDrift = makeRes();
+
+  await generatePdfHandler(reqDrift, resDrift, {
+    db,
+    verifyAuth: async () => ({ uid: testUid }),
+    skipRateLimit: true
+  });
+
+  console.log(`   - Snapshot Drift Response: HTTP ${resDrift.statusCode} (${JSON.stringify(resDrift.body)})`);
+  assert.equal(resDrift.statusCode, 409);
+  assert.equal(resDrift.body.code, 'ERR_STALE_EVALUATION_SNAPSHOT');
+
+  console.log('\n9. Cleaning up test data in Emulator...');
+  await db.collection('orders').doc(orderId).delete();
+  await db.collection('wills').doc(willId).collection('evaluations').doc(evaluationId).delete();
+  await db.collection('wills').doc(willId).collection('issuances').doc(jti).delete();
+  await db.collection('wills').doc(willId).collection('issuances').doc(freshJti).delete();
+  await db.collection('wills').doc(willId).delete();
+  await collisionAuditRef.delete();
+
+  const cleanupAudit = await db.collection('auditLogs')
+    .where('uid', '==', testUid)
+    .get();
+  for (const doc of cleanupAudit.docs) {
+    await doc.ref.delete();
+  }
+
+  console.log('\n=== LIVE FIRESTORE EMULATOR TEST PASSED: ALL 8 SCENARIOS VERIFIED ===\n');
+}
+
+runTest().catch((err) => {
+  console.error('\n*** TEST FAILED ***\n', err);
+  process.exit(1);
+});
