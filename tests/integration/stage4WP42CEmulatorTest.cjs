@@ -258,18 +258,22 @@ async function runTest() {
   assert(resPos.pdfBuffer.toString().includes('%%EOF'), 'Must contain %%EOF');
   console.log(`   - Verified: Generated buffer is genuine PDF of ${resPos.pdfBuffer.length} bytes.`);
 
-  // Verify issuance and audit logs in real Firestore
+  // Verify issuance and audit logs in real Firestore (ChatGPT Findings 3 & 4)
   const issuanceDoc = await db.collection('wills').doc(willId).collection('issuances').doc(jti).get();
   assert(issuanceDoc.exists, 'Issuance document must exist in real Firestore');
-  assert.equal(issuanceDoc.data().status, 'PDF_GENERATED_AND_DELIVERED');
+  assert.equal(issuanceDoc.data().status, 'PDF_AUTHORIZED_AND_ISSUED');
   console.log(`   - Verified: Issuance record committed at wills/${willId}/issuances/${jti}`);
 
-  const auditSnap = await db.collection('auditLogs')
-    .where('event', '==', 'Backend PDF Generated and Delivered')
+  // Finding 3: Audit record must exist in wills/{willId}/audit/{auditId}
+  const auditSnap = await db.collection('wills').doc(willId).collection('audit')
+    .where('event', '==', 'Backend PDF Authorized and Issued')
     .where('jti', '==', jti)
     .get();
-  assert.equal(auditSnap.size, 1, 'Exactly one audit log entry must be created');
-  console.log(`   - Verified: Exactly 1 audit record found in auditLogs collection`);
+  assert.equal(auditSnap.size, 1, 'Exactly one audit log entry must be created in wills/{willId}/audit');
+  const auditData = auditSnap.docs[0].data();
+  assert.equal(auditData.action, 'PDF_AUTHORIZED_AND_ISSUED');
+  assert.equal(auditData.deliveryStatus, 'STREAM_INITIATED');
+  console.log(`   - Verified: Exactly 1 audit record found in wills/${willId}/audit collection (status: STREAM_INITIATED)`);
 
   console.log('\n4. Executing SEQUENTIAL replay request with consumed token...');
   const reqSeq = makeReq({ orderId, willId, snapshotHash, pdfIssuanceToken: token }, { uid: testUid });
@@ -372,24 +376,10 @@ async function runTest() {
   });
   const rollbackJti = rollbackToken.claims.jti;
 
-  // Pre-seed an existing collision document
+  // Pre-seed an existing collision document in wills/{willId}/audit (ChatGPT Finding 3)
   const collisionDocId = 'audit-collision-' + Date.now();
-  const collisionAuditRef = db.collection('auditLogs').doc(collisionDocId);
+  const collisionAuditRef = db.collection('wills').doc(willId).collection('audit').doc(collisionDocId);
   await collisionAuditRef.set({ preExisting: true, createdAt: Date.now() });
-
-  const dbWithAuditCollision = Object.create(db);
-  dbWithAuditCollision.collection = function(colName) {
-    const col = db.collection(colName);
-    if (colName === 'auditLogs') {
-      return {
-        doc(id) {
-          return id ? col.doc(id) : collisionAuditRef;
-        },
-        where: col.where.bind(col)
-      };
-    }
-    return col;
-  };
 
   const reqRollback = makeReq({ orderId, willId, snapshotHash, pdfIssuanceToken: rollbackToken }, { uid: testUid });
   const resRollback = makeRes();
@@ -401,7 +391,8 @@ async function runTest() {
   };
 
   await generatePdfHandler(reqRollback, resRollback, {
-    db: dbWithAuditCollision,
+    db,
+    auditDocId: collisionDocId,
     verifyAuth: async () => ({ uid: testUid }),
     skipRateLimit: true
   });
@@ -444,22 +435,53 @@ async function runTest() {
   assert.equal(resDrift.statusCode, 409);
   assert.equal(resDrift.body.code, 'ERR_STALE_EVALUATION_SNAPSHOT');
 
+  console.log('\n8b. Testing Payment mutation rejection against real Firestore Emulator (Finding 2)...');
+  // Restore original Will snapshot for clean state
+  await db.collection('wills').doc(willId).set(testWill);
+  // Mutate order in real Firestore to REFUNDED
+  await db.collection('orders').doc(orderId).update({ status: 'REFUNDED' });
+
+  const payMutToken = await issuePdfIssuanceToken({
+    auth: { uid: testUid },
+    willId,
+    orderId,
+    db,
+    snapshotHash,
+    canGenerateWill: true,
+    evaluationId
+  });
+  const payMutJti = payMutToken.claims.jti;
+
+  const reqPayMut = makeReq({ orderId, willId, snapshotHash, pdfIssuanceToken: payMutToken }, { uid: testUid });
+  const resPayMut = makeRes();
+
+  await generatePdfHandler(reqPayMut, resPayMut, {
+    db,
+    verifyAuth: async () => ({ uid: testUid }),
+    skipRateLimit: true
+  });
+
+  console.log(`   - Payment Mutation Response: HTTP ${resPayMut.statusCode} (${JSON.stringify(resPayMut.body)})`);
+  assert.equal(resPayMut.statusCode, 403, 'Mutated payment must return HTTP 403');
+  assert.equal(resPayMut.body.code, 'ERR_PAYMENT_NOT_VERIFIED');
+  const payMutIssuanceDoc = await db.collection('wills').doc(willId).collection('issuances').doc(payMutJti).get();
+  assert.equal(payMutIssuanceDoc.exists, false, 'No issuance record must exist when payment invariant fails');
+  console.log('   - Confirmed: Mutated payment failed closed in real Firestore Emulator.');
+
   console.log('\n9. Cleaning up test data in Emulator...');
   await db.collection('orders').doc(orderId).delete();
   await db.collection('wills').doc(willId).collection('evaluations').doc(evaluationId).delete();
   await db.collection('wills').doc(willId).collection('issuances').doc(jti).delete();
   await db.collection('wills').doc(willId).collection('issuances').doc(freshJti).delete();
-  await db.collection('wills').doc(willId).delete();
   await collisionAuditRef.delete();
 
-  const cleanupAudit = await db.collection('auditLogs')
-    .where('uid', '==', testUid)
-    .get();
+  const cleanupAudit = await db.collection('wills').doc(willId).collection('audit').get();
   for (const doc of cleanupAudit.docs) {
     await doc.ref.delete();
   }
+  await db.collection('wills').doc(willId).delete();
 
-  console.log('\n=== LIVE FIRESTORE EMULATOR TEST PASSED: ALL 8 SCENARIOS VERIFIED ===\n');
+  console.log('\n=== LIVE FIRESTORE EMULATOR TEST PASSED: ALL 9 SCENARIOS VERIFIED ===\n');
 }
 
 runTest().catch((err) => {

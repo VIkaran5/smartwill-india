@@ -31,6 +31,59 @@ const { canonicalizeWillSnapshot } = require('../functions/willSnapshotSerialize
 const crypto = require('crypto');
 
 /**
+ * Shared strict payment validation enforcing all payment invariants.
+ * Applied during Phase B preflight AND inside Phase D final transaction.
+ */
+function validateOrderPaymentRecord(order, { expectedUid, expectedWillId, expectedOrderId }) {
+  if (!order || typeof order !== 'object') {
+    return { valid: false, code: 'ERR_ORDER_NOT_FOUND', error: 'Order record was not found or is invalid.' };
+  }
+  if (order.uid !== expectedUid) {
+    return { valid: false, code: 'ERR_ORDER_OWNER_MISMATCH', error: 'Order does not belong to authenticated user.' };
+  }
+  if (!order.willId) {
+    return { valid: false, code: 'ERR_UNBOUND_LEGACY_ORDER', error: 'Historical unbound orders cannot authorize PDF generation.' };
+  }
+  if (order.willId !== expectedWillId) {
+    return { valid: false, code: 'ERR_ORDER_WILL_MISMATCH', error: 'Order is bound to a different Will.' };
+  }
+
+  const expectedAmount = Number(order.expectedAmount);
+  const paidAmount = Number(order.amount_paid);
+  const recordedAmount = Number(order.amount);
+
+  if (order.status !== 'PAID') {
+    return { valid: false, code: 'ERR_PAYMENT_NOT_VERIFIED', error: 'Order status is not PAID.' };
+  }
+  if (order.currency !== 'INR') {
+    return { valid: false, code: 'ERR_PAYMENT_NOT_VERIFIED', error: 'Order currency is not INR.' };
+  }
+  if (!Number.isFinite(expectedAmount) || expectedAmount <= 0) {
+    return { valid: false, code: 'ERR_PAYMENT_NOT_VERIFIED', error: 'Invalid expected payment amount.' };
+  }
+  if (!Number.isFinite(recordedAmount) || recordedAmount !== expectedAmount) {
+    return { valid: false, code: 'ERR_PAYMENT_NOT_VERIFIED', error: 'Recorded order amount does not match expected amount.' };
+  }
+  if (!Number.isFinite(paidAmount) || paidAmount !== expectedAmount) {
+    return { valid: false, code: 'ERR_PAYMENT_NOT_VERIFIED', error: 'Paid order amount does not match expected amount.' };
+  }
+  if (!order.cashfreeOrderId || String(order.cashfreeOrderId).trim() !== expectedOrderId) {
+    return { valid: false, code: 'ERR_PAYMENT_NOT_VERIFIED', error: 'Cashfree order ID does not match order record.' };
+  }
+  if (!order.cashfreeCustomerId || String(order.cashfreeCustomerId).trim() !== expectedUid) {
+    return { valid: false, code: 'ERR_PAYMENT_NOT_VERIFIED', error: 'Cashfree customer ID does not match authenticated user.' };
+  }
+  if (!order.paidAt || typeof order.paidAt !== 'string') {
+    return { valid: false, code: 'ERR_PAYMENT_NOT_VERIFIED', error: 'Order paid timestamp is missing or invalid.' };
+  }
+  if (!order.verifiedAt || typeof order.verifiedAt !== 'string') {
+    return { valid: false, code: 'ERR_PAYMENT_NOT_VERIFIED', error: 'Order verified timestamp is missing or invalid.' };
+  }
+
+  return { valid: true };
+}
+
+/**
  * Creates the generate-pdf handler with optional injected test dependencies.
  */
 function createGeneratePdfHandler(factoryDeps = {}) {
@@ -172,41 +225,18 @@ function createGeneratePdfHandler(factoryDeps = {}) {
       const will = willDoc.data() || {};
       const evaluation = evalDoc.data() || {};
 
-      // Verify Order
-      if (order.uid !== auth.uid) {
-        return res.status(403).json({
+      // Verify Order via shared strict validation function (ChatGPT Finding 2)
+      const paymentCheck = validateOrderPaymentRecord(order, {
+        expectedUid: auth.uid,
+        expectedWillId: willId,
+        expectedOrderId: orderId
+      });
+      if (!paymentCheck.valid) {
+        const status = paymentCheck.code === 'ERR_ORDER_NOT_FOUND' ? 404 : 403;
+        return res.status(status).json({
           success: false,
-          code: 'ERR_ORDER_OWNER_MISMATCH',
-          error: 'Order does not belong to authenticated user.'
-        });
-      }
-
-      const expectedAmount = Number(order.expectedAmount);
-      const paidAmount = Number(order.amount_paid);
-      if (order.status !== 'PAID' || order.currency !== 'INR' ||
-          !Number.isFinite(expectedAmount) || expectedAmount < 0 ||
-          Number(order.amount) !== expectedAmount || paidAmount !== expectedAmount ||
-          order.cashfreeOrderId !== orderId || order.cashfreeCustomerId !== auth.uid ||
-          !order.paidAt || !order.verifiedAt) {
-        return res.status(403).json({
-          success: false,
-          code: 'ERR_PAYMENT_NOT_VERIFIED',
-          error: 'Order payment is unverified or incomplete.'
-        });
-      }
-
-      if (!order.willId) {
-        return res.status(403).json({
-          success: false,
-          code: 'ERR_UNBOUND_LEGACY_ORDER',
-          error: 'Historical unbound orders cannot authorize PDF generation.'
-        });
-      }
-      if (order.willId !== willId) {
-        return res.status(403).json({
-          success: false,
-          code: 'ERR_ORDER_WILL_MISMATCH',
-          error: 'Order is bound to a different Will.'
+          code: paymentCheck.code,
+          error: paymentCheck.error
         });
       }
 
@@ -339,10 +369,13 @@ function createGeneratePdfHandler(factoryDeps = {}) {
       }
 
       // ── PHASE D: FINAL ATOMIC AUTHORIZATION (FIRESTORE TRANSACTION) ─────────
-      // ChatGPT Condition C: Re-read order, Will, evaluation, and issuance records.
-      // Commit issuance and audit atomically using strict create-only semantics.
+      // ChatGPT Findings 2, 3, 4:
+      // - Finding 2: Re-validate every payment invariant on the freshly read transaction snapshot.
+      // - Finding 3: Store audit record at wills/{willId}/audit/{auditId}.
+      // - Finding 4: Record authorization and issuance commitment without falsely asserting client delivery.
       const admin = require('firebase-admin');
-      const auditRef = effectiveDb.collection('auditLogs').doc();
+      const auditCollectionRef = willRef.collection('audit');
+      const auditRef = testDeps.auditRef || (testDeps.auditDocId ? auditCollectionRef.doc(testDeps.auditDocId) : auditCollectionRef.doc());
 
       await effectiveDb.runTransaction(async (transaction) => {
         const [txOrderDoc, txWillDoc, txEvalDoc, txIssuanceDoc] = await Promise.all([
@@ -360,8 +393,14 @@ function createGeneratePdfHandler(factoryDeps = {}) {
         const txWill = txWillDoc.data() || {};
         const txEval = txEvalDoc.data() || {};
 
-        if (txOrder.uid !== auth.uid || txOrder.willId !== willId || txOrder.status !== 'PAID') {
-          throw new Error('ERR_PAYMENT_NOT_VERIFIED');
+        // Re-validate EVERY payment invariant inside the transaction (Finding 2)
+        const txPaymentCheck = validateOrderPaymentRecord(txOrder, {
+          expectedUid: auth.uid,
+          expectedWillId: willId,
+          expectedOrderId: orderId
+        });
+        if (!txPaymentCheck.valid) {
+          throw new Error(txPaymentCheck.code);
         }
 
         if (txWill.userId !== auth.uid) throw new Error('ERR_FORBIDDEN_WILL_ACCESS');
@@ -389,6 +428,7 @@ function createGeneratePdfHandler(factoryDeps = {}) {
           ? admin.firestore.FieldValue.serverTimestamp()
           : Date.now();
 
+        // Finding 4: Accurately record authorization and issuance commitment without claiming client delivery
         const issuanceRecord = {
           jti: claims.jti,
           userId: auth.uid,
@@ -396,13 +436,14 @@ function createGeneratePdfHandler(factoryDeps = {}) {
           orderId,
           evaluationId: cleanEvaluationId,
           snapshotHash: claims.snapshotHash,
-          status: 'PDF_GENERATED_AND_DELIVERED',
+          status: 'PDF_AUTHORIZED_AND_ISSUED',
           authorizedAt: serverTimestamp,
           consumedAt: serverTimestamp
         };
 
         const auditRecord = {
-          event: 'Backend PDF Generated and Delivered',
+          event: 'Backend PDF Authorized and Issued',
+          action: 'PDF_AUTHORIZED_AND_ISSUED',
           orderId,
           willId,
           evaluationId: cleanEvaluationId,
@@ -410,6 +451,7 @@ function createGeneratePdfHandler(factoryDeps = {}) {
           uid: auth.uid,
           requestId,
           status: 'SUCCESS',
+          deliveryStatus: 'STREAM_INITIATED',
           timestamp: serverTimestamp
         };
 
@@ -466,4 +508,5 @@ function createGeneratePdfHandler(factoryDeps = {}) {
 
 const defaultHandler = createGeneratePdfHandler();
 defaultHandler.createGeneratePdfHandler = createGeneratePdfHandler;
+defaultHandler.validateOrderPaymentRecord = validateOrderPaymentRecord;
 module.exports = defaultHandler;

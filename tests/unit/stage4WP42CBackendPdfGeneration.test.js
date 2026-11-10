@@ -178,6 +178,7 @@ function createMockFirestore(initialData = {}, options = {}) {
     wills: new Map(Object.entries(initialData.wills !== undefined ? initialData.wills : defaultWills)),
     evaluations: new Map(Object.entries(initialData.evaluations !== undefined ? initialData.evaluations : defaultEvaluations)),
     issuances: new Map(Object.entries(initialData.issuances || {})),
+    audit: new Map(Object.entries(initialData.audit || {})),
     auditLogs: [],
     _auditLogsMap: new Map()
   };
@@ -232,6 +233,9 @@ function createMockFirestore(initialData = {}, options = {}) {
                   if (!store[subCol]) store[subCol] = new Map();
                   store[subCol].set(`${id}_${sid}`, JSON.parse(JSON.stringify(val)));
                   store[subCol].set(sid, JSON.parse(JSON.stringify(val)));
+                  if (subCol === 'audit') {
+                    store.auditLogs.push(JSON.parse(JSON.stringify(val)));
+                  }
                 }
               };
             }
@@ -257,19 +261,28 @@ function createMockFirestore(initialData = {}, options = {}) {
                 const compDoc = getDoc(ref.colName, composite);
                 if (compDoc && compDoc.exists) return compDoc;
               }
-              return getDoc(ref.colName, ref.id);
+              const doc = getDoc(ref.colName, ref.id);
+              if (doc && doc.exists && ref.colName === 'orders' && typeof options.mutateOrderInTx === 'function') {
+                const mutatedData = options.mutateOrderInTx(doc.data());
+                return {
+                  exists: true,
+                  id: ref.id,
+                  data: () => JSON.parse(JSON.stringify(mutatedData))
+                };
+              }
+              return doc;
             }
             return { exists: false, data: () => undefined };
           },
           create: (ref, val) => {
-            if (options.failOnAuditCreate && ref.colName === 'auditLogs') {
+            if (options.failOnAuditCreate && (ref.colName === 'audit' || ref.colName === 'auditLogs')) {
               throw new Error('INJECTED_AUDIT_WRITE_FAILURE');
             }
             if (options.failOnIssuanceCreate && ref.colName === 'issuances') {
               throw new Error('INJECTED_ISSUANCE_WRITE_FAILURE');
             }
             const key = ref.parentDocId ? `${ref.parentDocId}_${ref.id}` : ref.id;
-            const map = ref.colName === 'auditLogs' ? store._auditLogsMap : store[ref.colName];
+            const map = ref.colName === 'auditLogs' ? store._auditLogsMap : (store[ref.colName] || new Map());
             if (map?.has(key)) {
               const err = new Error(`6 ALREADY_EXISTS: Document already exists: ${ref.colName}/${key}`);
               err.code = 6;
@@ -290,6 +303,9 @@ function createMockFirestore(initialData = {}, options = {}) {
           } else {
             if (!store[ref.colName]) store[ref.colName] = new Map();
             store[ref.colName].set(key, copy);
+            if (ref.colName === 'audit') {
+              store.auditLogs.push(copy);
+            }
           }
         }
       };
@@ -364,7 +380,9 @@ describe('Stage 4 WP4.2-C: Backend PDF Generation Endpoint (Unit Tests)', () => 
     expect(res.pdfBuffer.subarray(0, 5).toString()).toBe('%PDF-');
 
     expect(db._store.auditLogs.length).toBe(1);
-    expect(db._store.auditLogs[0].event).toBe('Backend PDF Generated and Delivered');
+    expect(db._store.auditLogs[0].event).toBe('Backend PDF Authorized and Issued');
+    expect(db._store.auditLogs[0].action).toBe('PDF_AUTHORIZED_AND_ISSUED');
+    expect(db._store.auditLogs[0].deliveryStatus).toBe('STREAM_INITIATED');
   });
 
   // ── TEST 2: MISSING / MALFORMED REQUEST BODY ─────────────────────────────────
@@ -953,5 +971,99 @@ describe('Stage 4 WP4.2-C: Backend PDF Generation Endpoint (Unit Tests)', () => 
       expect(res.body).toHaveProperty('code');
       expect(res.headers['Content-Type']).toBeUndefined();
     }
+  });
+
+  // ── TEST 21: PAYMENT INVARIANT MUTATIONS BETWEEN PREFLIGHT AND TRANSACTION ──
+  it('21. Mandatory Finding 2: Rejects payment mutations between preflight and transaction, preventing issuance and audit creation', async () => {
+    const paymentMutations = [
+      { name: 'status mutated to REFUNDED', mutate: (o) => ({ ...o, status: 'REFUNDED' }), expectedCode: 'ERR_PAYMENT_NOT_VERIFIED' },
+      { name: 'currency mutated to USD', mutate: (o) => ({ ...o, currency: 'USD' }), expectedCode: 'ERR_PAYMENT_NOT_VERIFIED' },
+      { name: 'expectedAmount altered', mutate: (o) => ({ ...o, expectedAmount: 2999 }), expectedCode: 'ERR_PAYMENT_NOT_VERIFIED' },
+      { name: 'recorded amount altered', mutate: (o) => ({ ...o, amount: 500 }), expectedCode: 'ERR_PAYMENT_NOT_VERIFIED' },
+      { name: 'amount_paid altered', mutate: (o) => ({ ...o, amount_paid: 500 }), expectedCode: 'ERR_PAYMENT_NOT_VERIFIED' },
+      { name: 'cashfreeOrderId mutated', mutate: (o) => ({ ...o, cashfreeOrderId: 'CF_ORDER_TAMPERED' }), expectedCode: 'ERR_PAYMENT_NOT_VERIFIED' },
+      { name: 'cashfreeCustomerId mutated', mutate: (o) => ({ ...o, cashfreeCustomerId: 'CF_OTHER_USER' }), expectedCode: 'ERR_PAYMENT_NOT_VERIFIED' },
+      { name: 'paidAt timestamp stripped', mutate: (o) => ({ ...o, paidAt: null }), expectedCode: 'ERR_PAYMENT_NOT_VERIFIED' },
+      { name: 'verifiedAt timestamp stripped', mutate: (o) => ({ ...o, verifiedAt: null }), expectedCode: 'ERR_PAYMENT_NOT_VERIFIED' },
+      { name: 'owner uid mutated in transaction', mutate: (o) => ({ ...o, uid: 'other_user_hijack' }), expectedCode: 'ERR_ORDER_OWNER_MISMATCH' },
+      { name: 'willId binding mutated in transaction', mutate: (o) => ({ ...o, willId: 'other_will_switch' }), expectedCode: 'ERR_ORDER_WILL_MISMATCH' }
+    ];
+
+    for (const { name, mutate, expectedCode } of paymentMutations) {
+      const db = createMockFirestore({}, { mutateOrderInTx: mutate });
+      const token = await issueTestToken(db);
+      const jti = token.claims.jti;
+
+      const { req, res } = createMockReqRes('POST', {}, {
+        orderId: defaultOrderId,
+        willId: defaultWillId,
+        snapshotHash: defaultSnapshotHash,
+        pdfIssuanceToken: token
+      }, { uid: defaultUserId });
+
+      const handler = generatePdfHandler.createGeneratePdfHandler({
+        db,
+        skipRateLimit: true,
+        verifyAuth: async () => ({ uid: defaultUserId }),
+        generatePdf: async () => createMockValidPdfDoc()
+      });
+
+      await handler(req, res);
+
+      expect(res.statusCode, `Scenario "${name}" must return HTTP 403`).toBe(403);
+      expect(res.body.code, `Scenario "${name}" must return ${expectedCode}`).toBe(expectedCode);
+      expect(res.pdfBuffer, `Scenario "${name}" must not return PDF bytes`).toBeNull();
+
+      // Assert zero issuances and zero audit logs created
+      const compositeJtiKey = `${defaultWillId}_${jti}`;
+      expect(db._store.issuances.has(compositeJtiKey), `Scenario "${name}" must not record issuance`).toBe(false);
+      expect(db._store.issuances.has(jti), `Scenario "${name}" must not record issuance`).toBe(false);
+      expect(db._store.audit.size, `Scenario "${name}" must not record audit entry`).toBe(0);
+      expect(db._store.auditLogs.length, `Scenario "${name}" must not record audit entry`).toBe(0);
+    }
+  });
+
+  // ── TEST 22: AUDIT CONTRACT & STATUS SEMANTICS (FINDINGS 3 & 4) ──────────────
+  it('22. Mandatory Findings 3 & 4: Writes audit doc to wills/{willId}/audit/{auditId} with accurate non-delivery status', async () => {
+    const db = createMockFirestore();
+    const token = await issueTestToken(db);
+    const jti = token.claims.jti;
+
+    const { req, res } = createMockReqRes('POST', {}, {
+      orderId: defaultOrderId,
+      willId: defaultWillId,
+      snapshotHash: defaultSnapshotHash,
+      pdfIssuanceToken: token
+    }, { uid: defaultUserId });
+
+    const handler = generatePdfHandler.createGeneratePdfHandler({
+      db,
+      skipRateLimit: true,
+      verifyAuth: async () => ({ uid: defaultUserId }),
+      generatePdf: async () => createMockValidPdfDoc()
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(200);
+
+    // Verify issuance record semantics (Finding 4)
+    const compositeJtiKey = `${defaultWillId}_${jti}`;
+    const issuanceRecord = db._store.issuances.get(compositeJtiKey) || db._store.issuances.get(jti);
+    expect(issuanceRecord).toBeDefined();
+    expect(issuanceRecord.status).toBe('PDF_AUTHORIZED_AND_ISSUED');
+    expect(issuanceRecord.status).not.toBe('PDF_GENERATED_AND_DELIVERED');
+
+    // Verify audit record location (Finding 3) and semantics (Finding 4)
+    expect(db._store.auditLogs.length).toBe(1);
+    const auditRecord = db._store.auditLogs[0];
+    expect(auditRecord.event).toBe('Backend PDF Authorized and Issued');
+    expect(auditRecord.action).toBe('PDF_AUTHORIZED_AND_ISSUED');
+    expect(auditRecord.deliveryStatus).toBe('STREAM_INITIATED');
+    expect(auditRecord.event).not.toBe('Backend PDF Generated and Delivered');
+    expect(auditRecord.willId).toBe(defaultWillId);
+    expect(auditRecord.orderId).toBe(defaultOrderId);
+    expect(auditRecord.jti).toBe(jti);
+    expect(auditRecord.uid).toBe(defaultUserId);
   });
 });
