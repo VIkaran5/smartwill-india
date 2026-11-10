@@ -512,14 +512,98 @@ function createEvaluateLegalHandler({ db = defaultDb, verifyAuth = defaultVerify
         }
       }
 
-            const pdfIssuanceToken = canGenerateWill === true && isVerifiedPaidOrderForWill
+      // 14. Immutable Authoritative Evaluation Persistence (WP4.2-B)
+      const evaluationId = (process.env.NODE_ENV === 'test' && req.body && typeof req.body._testEvaluationId === 'string' && req.body._testEvaluationId.trim())
+        ? req.body._testEvaluationId.trim()
+        : ('eval_' + crypto.randomUUID());
+      const evaluationRecord = {
+        evaluationId,
+        userId: auth.uid,
+        willId: cleanWillId,
+        snapshotHash,
+        isProvisional,
+        canGenerateWill,
+        orderId: cleanOrderId || null,
+        jurisdiction: {
+          status: jurisdiction.status || null,
+          statutoryClause: jurisdiction.statutoryClause || null,
+          applicableAct: jurisdiction.applicableAct || null,
+          canGenerateWill: Boolean(jurisdiction.canGenerateWill)
+        },
+        personalLaw: {
+          regime: personalLaw.regime || null,
+          governingAct: personalLaw.governingAct || null,
+          requiresLegalReview: Boolean(personalLaw.requiresLegalReview)
+        },
+        inheritanceCalculation: inheritanceCalculation || null,
+        audit: {
+          isExecutionReady: audit.isExecutionReady === true &&
+            !collationDeclarationIncomplete && !inheritanceRequiresCounsel && effectiveAuditBlockers.length === 0,
+          blockers: effectiveAuditBlockers,
+          warnings: effectiveAuditWarnings,
+          draftReadinessIndex: (audit && audit.draftReadinessIndex !== undefined && audit.draftReadinessIndex !== null)
+            ? audit.draftReadinessIndex
+            : null
+        },
+        createdAt: new Date().toISOString()
+      };
+
+      const sanitizeForFirestore = (val) => {
+        if (val === undefined) return null;
+        if (val === null || typeof val !== 'object') return val;
+        if (Array.isArray(val)) return val.map(sanitizeForFirestore);
+        const out = {};
+        for (const [k, v] of Object.entries(val)) {
+          out[k] = (v === undefined) ? null : sanitizeForFirestore(v);
+        }
+        return out;
+      };
+
+      const sanitizedEvaluationRecord = sanitizeForFirestore(evaluationRecord);
+
+      if (!effectiveDb || typeof effectiveDb.collection !== 'function') {
+        console.error('[Evaluation Persistence Blocked] Database unavailable to persist evaluation record');
+        return res.status(500).json({
+          success: false,
+          error: 'ERR_EVALUATION_PERSISTENCE_FAILED',
+          message: 'Database unavailable to persist authoritative evaluation record.'
+        });
+      }
+
+      try {
+        const willDocRef = effectiveDb.collection('wills').doc(cleanWillId);
+        if (typeof willDocRef.collection !== 'function') {
+          throw new Error('Firestore subcollection method unavailable on will reference');
+        }
+        const evalDocRef = willDocRef.collection('evaluations').doc(evaluationId);
+        if (typeof evalDocRef.create !== 'function') {
+          console.error('[Evaluation Persistence Blocked] Firestore adapter lacks atomic create() method');
+          return res.status(500).json({
+            success: false,
+            error: 'ERR_EVALUATION_PERSISTENCE_FAILED',
+            message: 'Database adapter does not support atomic create-only persistence.'
+          });
+        }
+        // Strict create-only persistence: fails closed if document already exists
+        await evalDocRef.create(sanitizedEvaluationRecord);
+      } catch (evalPersistError) {
+        console.error('[Evaluation Persistence Failed]', evalPersistError.message);
+        return res.status(500).json({
+          success: false,
+          error: 'ERR_EVALUATION_PERSISTENCE_FAILED',
+          message: 'Failed to persist authoritative evaluation record: ' + evalPersistError.message
+        });
+      }
+
+      const pdfIssuanceToken = canGenerateWill === true && isVerifiedPaidOrderForWill
         ? await issuePdfIssuanceToken({
             auth,
             willId: cleanWillId,
             orderId: cleanOrderId,
             db: effectiveDb,
             snapshotHash,
-            canGenerateWill
+            canGenerateWill,
+            evaluationId
           })
         : null;
 
@@ -527,6 +611,7 @@ function createEvaluateLegalHandler({ db = defaultDb, verifyAuth = defaultVerify
       return res.status(200).json({
         success: true,
         willId: cleanWillId,
+        evaluationId,
         isProvisional,
         provisionalNotice: isProvisional ? provisionalNotice : null,
         canGenerateWill,
@@ -538,6 +623,7 @@ function createEvaluateLegalHandler({ db = defaultDb, verifyAuth = defaultVerify
           ...effectiveWillData,
           personal: effectivePersonalData,
           snapshotHash,
+          evaluationId,
           authoritativeCalculation: inheritanceCalculation,
           authenticatedServerContext: legalEvaluationContext
         },

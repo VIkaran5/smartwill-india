@@ -1,0 +1,1397 @@
+/**
+ * SmartWill India — Stage 4 WP4.2-B Authoritative Legal Evaluation & Issuance Binding Tests
+ *
+ * Verifies:
+ * 1. api/evaluate-legal generates an immutable evaluationId and persists the authoritative
+ *    calculation record to Firestore subcollection wills/{willId}/evaluations/{evaluationId}.
+ * 2. Sequential evaluations produce distinct immutable records without overwriting.
+ * 3. Authoritative calculation binds into pdfIssuanceToken (claims.evaluationId).
+ * 4. Inofficious breach or statutory blockers prevent token issuance (pdfIssuanceToken === null).
+ * 5. Tampered evaluationId or snapshotHash fails cryptographic token verification.
+ * 6. Contract symmetry: api/verify-download verifies evaluation document in transaction and
+ *    persists evaluationId to wills/{willId}/issuances/{jti}.
+ * 7. Replay with matching evaluationId succeeds, mismatched evaluationId is rejected.
+ * 8. Blocker 1: Persistence failure in evaluate-legal halts processing, returns HTTP 500
+ *    ERR_EVALUATION_PERSISTENCE_FAILED, and produces NO token.
+ * 9. Blocker 3: PDF issuance authorization path strictly rejects legacy tokens without evaluationId (HTTP 403).
+ * 10. Blocker 2: Missing evaluation document in Firestore is rejected with HTTP 404 ERR_EVALUATION_NOT_FOUND.
+ * 11. Blocker 2: Evaluation document with mismatched user/will is rejected with HTTP 403 ERR_EVALUATION_OWNER_MISMATCH.
+ * 12. Blocker 2: Evaluation document with mismatched snapshotHash is rejected with HTTP 409 ERR_EVALUATION_SNAPSHOT_MISMATCH.
+ * 13. Blocker 2: Evaluation document with canGenerateWill === false is rejected with HTTP 403 ERR_EVALUATION_CANNOT_GENERATE.
+ * 14. Blocker 2: Evaluation document with isProvisional === true is rejected with HTTP 403 ERR_EVALUATION_PROVISIONAL.
+ * 15. Blocker 2: Evaluation document bound to a different order is rejected with HTTP 403 ERR_EVALUATION_ORDER_MISMATCH.
+ */
+
+import { describe, it, expect, beforeEach } from 'vitest';
+import crypto from 'node:crypto';
+import { createEvaluateLegalHandler } from '../../api/evaluate-legal.js';
+import verifyDownloadHandler from '../../api/verify-download.js';
+import middleware from '../../api/_lib/middleware.js';
+import {
+  verifyCryptographicContextToken,
+  issuePdfIssuanceToken
+} from '../../functions/evidenceVerificationEngine.cjs';
+import { canonicalizeWillSnapshot } from '../../functions/willSnapshotSerializer.cjs';
+import {
+  createTrustedServerEvidenceFixture,
+  createAuthenticatedServerContext
+} from '../fixtures/testEvidenceFixtures.js';
+
+const { _resetRateLimitStore } = middleware;
+
+if (!process.env.SMARTWILL_EVIDENCE_SIGNING_KEY) {
+  process.env.SMARTWILL_EVIDENCE_SIGNING_KEY = crypto.randomBytes(32).toString('hex');
+}
+
+function createMockReqRes(method = 'POST', headers = {}, body = {}, authUser = null) {
+  const req = {
+    method,
+    headers: { ...headers },
+    body,
+    auth: authUser,
+    socket: { remoteAddress: '127.0.0.1' }
+  };
+  const resHeaders = {};
+  const res = {
+    statusCode: 200,
+    headers: resHeaders,
+    body: null,
+    ended: false,
+    setHeader(k, v) {
+      resHeaders[k] = v;
+    },
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(data) {
+      this.body = data;
+      return this;
+    },
+    end() {
+      this.ended = true;
+      return this;
+    }
+  };
+  return { req, res };
+}
+
+function createMockFirestore(initialData = {}, options = {}) {
+  const store = {
+    orders: new Map(Object.entries(initialData.orders || {})),
+    wills: new Map(Object.entries(initialData.wills || {})),
+    evaluations: new Map(Object.entries(initialData.evaluations || {})),
+    issuances: new Map(Object.entries(initialData.issuances || {})),
+    auditLogs: [],
+    _auditLogsMap: new Map()
+  };
+
+  const docVersions = new Map();
+
+  const getDoc = (col, id) => {
+    const data = col === 'auditLogs' ? store._auditLogsMap.get(id) : store[col]?.get(id);
+    return {
+      exists: Boolean(data),
+      id,
+      data: () => (data ? JSON.parse(JSON.stringify(data)) : undefined)
+    };
+  };
+
+  const db = {
+    _store: store,
+    _docVersions: docVersions,
+    collection: (colName) => ({
+      doc: (docId) => {
+        const id = docId || ('auto_' + Math.random().toString(36).slice(2));
+        return {
+          id,
+          colName,
+          get: async () => getDoc(colName, id),
+          create: async (val) => {
+            const existing = colName === 'auditLogs' ? store._auditLogsMap.get(id) : store[colName]?.get(id);
+            if (existing) {
+              const err = new Error(`6 ALREADY_EXISTS: entity already exists: EntityRef[path=/${colName}/${id}]`);
+              err.code = 6;
+              throw err;
+            }
+            const copy = JSON.parse(JSON.stringify(val));
+            if (colName === 'auditLogs') {
+              store.auditLogs.push(copy);
+              store._auditLogsMap.set(id, copy);
+            } else {
+              if (!store[colName]) store[colName] = new Map();
+              store[colName].set(id, copy);
+              const vKey = `${colName}:${id}`;
+              docVersions.set(vKey, (docVersions.get(vKey) || 0) + 1);
+            }
+          },
+          set: async (val, opts) => {
+            const copy = JSON.parse(JSON.stringify(val));
+            if (colName === 'auditLogs') {
+              store.auditLogs.push(copy);
+              store._auditLogsMap.set(id, copy);
+            } else {
+              if (!store[colName]) store[colName] = new Map();
+              const curr = (opts && opts.merge) ? (store[colName].get(id) || {}) : {};
+              store[colName].set(id, { ...curr, ...copy });
+              const vKey = `${colName}:${id}`;
+              docVersions.set(vKey, (docVersions.get(vKey) || 0) + 1);
+            }
+          },
+          update: async (val) => {
+            const copy = JSON.parse(JSON.stringify(val));
+            if (colName === 'auditLogs') {
+              store.auditLogs.push(copy);
+              store._auditLogsMap.set(id, copy);
+            } else {
+              const curr = store[colName]?.get(id) || {};
+              store[colName].set(id, { ...curr, ...copy });
+              const vKey = `${colName}:${id}`;
+              docVersions.set(vKey, (docVersions.get(vKey) || 0) + 1);
+            }
+          },
+          collection: (subCol) => ({
+            doc: (subId) => {
+              const sid = subId || ('auto_' + Math.random().toString(36).slice(2));
+              return {
+                id: sid,
+                colName: subCol,
+                parentDocId: id,
+                get: async () => getDoc(subCol, `${id}_${sid}`) || getDoc(subCol, sid),
+                create: async (val) => {
+                  const existing = store[subCol]?.get(`${id}_${sid}`) || store[subCol]?.get(sid);
+                  if (existing) {
+                    const err = new Error(`6 ALREADY_EXISTS: entity already exists: EntityRef[path=/wills/${id}/${subCol}/${sid}]`);
+                    err.code = 6;
+                    throw err;
+                  }
+                  if (!store[subCol]) store[subCol] = new Map();
+                  const record = JSON.parse(JSON.stringify(val));
+                  store[subCol].set(`${id}_${sid}`, record);
+                  store[subCol].set(sid, record);
+                  const vKey = `${subCol}:${id}_${sid}`;
+                  docVersions.set(vKey, (docVersions.get(vKey) || 0) + 1);
+                },
+                set: async (val, opts) => {
+                  if (!store[subCol]) store[subCol] = new Map();
+                  const curr = (opts && opts.merge) ? (store[subCol].get(`${id}_${sid}`) || {}) : {};
+                  const record = JSON.parse(JSON.stringify({ ...curr, ...val }));
+                  store[subCol].set(`${id}_${sid}`, record);
+                  store[subCol].set(sid, record);
+                  const vKey = `${subCol}:${id}_${sid}`;
+                  docVersions.set(vKey, (docVersions.get(vKey) || 0) + 1);
+                },
+                update: async (val) => {
+                  const curr = store[subCol]?.get(`${id}_${sid}`) || store[subCol]?.get(sid) || {};
+                  const record = { ...curr, ...JSON.parse(JSON.stringify(val)) };
+                  store[subCol].set(`${id}_${sid}`, record);
+                  store[subCol].set(sid, record);
+                  const vKey = `${subCol}:${id}_${sid}`;
+                  docVersions.set(vKey, (docVersions.get(vKey) || 0) + 1);
+                }
+              };
+            }
+          })
+        };
+      },
+      add: async (val) => {
+        const id = 'audit_' + Date.now();
+        const copy = JSON.parse(JSON.stringify(val));
+        store.auditLogs.push(copy);
+        store._auditLogsMap.set(id, copy);
+        return { id };
+      }
+    }),
+    runTransaction: async (updateFunction) => {
+      const maxRetries = 5;
+      for (let attempt = 0; attempt < maxRetries; attempt++) {
+        const readVersions = new Map();
+        const pendingWrites = [];
+
+        const tx = {
+          get: async (ref) => {
+            if (ref.colName && ref.id) {
+              const composite = ref.parentDocId ? `${ref.parentDocId}_${ref.id}` : null;
+              const storeKey = composite || ref.id;
+              const versionKey = `${ref.colName}:${storeKey}`;
+
+              readVersions.set(versionKey, docVersions.get(versionKey) || 0);
+
+              if (composite && store[ref.colName]?.has(composite)) {
+                return getDoc(ref.colName, composite);
+              }
+              return getDoc(ref.colName, ref.id);
+            }
+            return { exists: false, data: () => undefined };
+          },
+          create: (ref, val) => {
+            if (options.failOnAuditCreate && ref.colName === 'auditLogs') {
+              throw new Error('INJECTED_AUDIT_CREATE_FAILURE');
+            }
+            if (options.failOnIssuanceCreate && ref.colName === 'issuances') {
+              throw new Error('INJECTED_ISSUANCE_CREATE_FAILURE');
+            }
+            const key = ref.parentDocId ? `${ref.parentDocId}_${ref.id}` : ref.id;
+            const map = ref.colName === 'auditLogs' ? store._auditLogsMap : store[ref.colName];
+            if (map?.has(key)) {
+              const err = new Error(`6 ALREADY_EXISTS: Document already exists: ${ref.colName}/${key}`);
+              err.code = 6;
+              throw err;
+            }
+            pendingWrites.push({ type: 'create', ref, val });
+          },
+          set: (ref, val) => {
+            pendingWrites.push({ type: 'set', ref, val });
+          },
+          update: (ref, val) => {
+            pendingWrites.push({ type: 'update', ref, val });
+          }
+        };
+
+        let result;
+        try {
+          result = await updateFunction(tx);
+        } catch (err) {
+          throw err;
+        }
+
+        // Commit phase: check for conflict against readVersions
+        let hasConflict = false;
+        for (const [vKey, vVal] of readVersions.entries()) {
+          if ((docVersions.get(vKey) || 0) !== vVal) {
+            hasConflict = true;
+            break;
+          }
+        }
+
+        if (hasConflict) {
+          // Contention! Retry transaction from beginning with backoff
+          await new Promise(r => setTimeout(r, 5));
+          continue;
+        }
+
+        if (options.failOnCommit) {
+          throw new Error('INJECTED_TRANSACTION_COMMIT_FAILURE');
+        }
+
+        // Apply buffered writes atomically to store
+        for (const write of pendingWrites) {
+          const { type, ref, val } = write;
+          const key = ref.parentDocId ? `${ref.parentDocId}_${ref.id}` : ref.id;
+          const copy = JSON.parse(JSON.stringify(val));
+
+          if (ref.colName === 'auditLogs') {
+            store.auditLogs.push(copy);
+            store._auditLogsMap.set(key, copy);
+          } else {
+            if (!store[ref.colName]) store[ref.colName] = new Map();
+
+            if (type === 'create') {
+              if (store[ref.colName].has(key)) {
+                const err = new Error(`6 ALREADY_EXISTS: Document already exists: ${ref.colName}/${key}`);
+                err.code = 6;
+                throw err;
+              }
+              store[ref.colName].set(key, copy);
+              if (ref.parentDocId) store[ref.colName].set(ref.id, copy);
+            } else if (type === 'set') {
+              store[ref.colName].set(key, copy);
+              if (ref.parentDocId) store[ref.colName].set(ref.id, copy);
+            } else if (type === 'update') {
+              const curr = store[ref.colName].get(key) || {};
+              const record = { ...curr, ...copy };
+              store[ref.colName].set(key, record);
+              if (ref.parentDocId) store[ref.colName].set(ref.id, record);
+            }
+
+            const vKey = `${ref.colName}:${key}`;
+            docVersions.set(vKey, (docVersions.get(vKey) || 0) + 1);
+          }
+        }
+
+        return result;
+      }
+      throw new Error('10 ABORTED: Transaction contention retry limit reached');
+    }
+  };
+
+  return db;
+}
+
+describe('Stage 4 WP4.2-B: Authoritative Backend Legal Evaluation & Issuance Token Binding', () => {
+  const userId = 'usr-test-eval-101';
+  const willId = 'will-eval-101';
+  const orderId = 'SW_ORDER_EVAL_101';
+
+  let mockDb;
+  let evaluateLegalHandler;
+  let evidence;
+  let legalEvaluationContext;
+  let validCompliantWillData;
+
+  const paidOrder = {
+    uid: userId,
+    willId,
+    status: 'PAID',
+    currency: 'INR',
+    expectedAmount: 299,
+    amount: 299,
+    amount_paid: 299,
+    cashfreeOrderId: orderId,
+    cashfreeCustomerId: userId,
+    paidAt: new Date().toISOString(),
+    verifiedAt: new Date().toISOString()
+  };
+
+  beforeEach(() => {
+    if (typeof _resetRateLimitStore === 'function') {
+      _resetRateLimitStore();
+    }
+
+    evidence = createTrustedServerEvidenceFixture({
+      userId,
+      willId,
+      documentType: 'HISTORICAL_PORTUGUESE_CIVIL_RECORD',
+      verifiedParties: 'António Fernandes',
+      issueDate: '1955-04-12',
+      registrationDate: '1955-04-12'
+    });
+
+    legalEvaluationContext = createAuthenticatedServerContext({
+      userId,
+      willId,
+      purpose: 'LEGAL_EVALUATION'
+    });
+
+    validCompliantWillData = {
+      userId,
+      willId,
+      personal: {
+        fullName: 'António Fernandes',
+        gender: 'MALE',
+        dateOfBirth: '1955-04-12',
+        religion: 'CHRISTIAN',
+        state: 'Goa',
+        city: 'Panaji',
+        domicile: 'Goa',
+        origin: 'Goa',
+        placeOfBirth: 'Panaji, Goa',
+        isBornGoa: true,
+        pre1961PortugueseRegime: true,
+        motherName: 'Maria Fernandes',
+        fatherName: 'Manuel Fernandes',
+        occupation: 'Architect',
+        maritalStatus: 'MARRIED',
+        pre1961Evidence: evidence
+      },
+      matrimonial: {
+        regimeType: 'COMMUNHAO_DOS_BENS',
+        isCustomAntenuptial: false
+      },
+      familyStructure: {
+        maritalStatus: 'MARRIED',
+        children: [
+          { id: 'child-1', name: 'Maria Fernandes', relationship: 'DAUGHTER' }
+        ]
+      },
+      assetInventoryDeclaration: {
+        hasAncestralProperty: false,
+        hasSelfAcquiredProperty: true
+      },
+      assets: [
+        {
+          id: 'ast-1',
+          type: 'BANK',
+          bankName: 'State Bank of India',
+          accountNumber: '1122334455',
+          accountType: 'SAVINGS',
+          ownershipType: 'SOLE_OWNERSHIP',
+          propertyNature: 'MOIETY',
+          value: 1000000,
+          allocations: [
+            { beneficiaryId: 'ben-1', percentage: 50 }
+          ]
+        }
+      ],
+      debts: [],
+      hasNoEnforceableDebtsDeclared: true,
+      lifetimeGifts: [],
+      hasNoLifetimeGiftsDeclared: true,
+      collations: [],
+      hasNoCollationsDeclared: true,
+      beneficiaries: [
+        { id: 'ben-1', name: 'Maria Fernandes', relationship: 'DAUGHTER', share: 50 }
+      ],
+      residuary: {
+        beneficiaries: [{ id: 'ben-1', name: 'Maria Fernandes', share: 100 }],
+        allocations: [{ beneficiaryId: 'ben-1', percentage: 100 }]
+      },
+      executor: { fullName: 'Advocate Silva', name: 'Advocate Silva', address: 'Panaji, Goa' },
+      witnesses: [
+        { fullName: 'Witness One', address: 'Panaji, Goa' },
+        { fullName: 'Witness Two', address: 'Margao, Goa' }
+      ]
+    };
+
+    mockDb = createMockFirestore({
+      orders: { [orderId]: paidOrder },
+      wills: { [willId]: { ...validCompliantWillData } }
+    });
+
+    evaluateLegalHandler = createEvaluateLegalHandler({
+      db: mockDb,
+      verifyAuth: async () => ({ uid: userId, email: 'antonio@example.com' })
+    });
+  });
+
+  it('1. Authoritative legal evaluation generates unique evaluationId, persists record, and binds into token', async () => {
+    const { req, res } = createMockReqRes('POST', {}, {
+      willId,
+      orderId,
+      saveBeforeEvaluate: true,
+      willData: validCompliantWillData,
+      legalEvaluationContext
+    }, { uid: userId });
+
+    await evaluateLegalHandler(req, res);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.canGenerateWill).toBe(true);
+    expect(res.body.evaluationId).toMatch(/^eval_[A-Za-z0-9_-]{1,128}$/);
+    expect(res.body.pdfIssuanceToken).toBeTruthy();
+
+    const evalRecordKey = `${willId}_${res.body.evaluationId}`;
+    const persistedEval = mockDb._store.evaluations.get(evalRecordKey);
+    expect(persistedEval).toBeDefined();
+    expect(persistedEval.evaluationId).toBe(res.body.evaluationId);
+    expect(persistedEval.userId).toBe(userId);
+    expect(persistedEval.willId).toBe(willId);
+    expect(persistedEval.orderId).toBe(orderId);
+    expect(persistedEval.canGenerateWill).toBe(true);
+    expect(persistedEval.snapshotHash).toBe(res.body.snapshotHash);
+    expect(persistedEval.inheritanceCalculation).toBeDefined();
+    expect(persistedEval.jurisdiction.applicableAct).toBe('Goa Act 23 of 2016');
+
+    // Verify token claims contain evaluationId
+    const claims = verifyCryptographicContextToken(res.body.pdfIssuanceToken, 'PDF_ISSUANCE');
+    expect(claims.userId).toBe(userId);
+    expect(claims.willId).toBe(willId);
+    expect(claims.orderId).toBe(orderId);
+    expect(claims.canGenerateWill).toBe(true);
+    expect(claims.evaluationId).toBe(res.body.evaluationId);
+    expect(claims.snapshotHash).toBe(res.body.snapshotHash);
+  });
+
+  it('2. Sequential evaluations produce distinct non-colliding immutable documents without overwriting', async () => {
+    const { req: req1, res: res1 } = createMockReqRes('POST', {}, {
+      willId,
+      orderId,
+      saveBeforeEvaluate: true,
+      willData: validCompliantWillData,
+      legalEvaluationContext
+    }, { uid: userId });
+    await evaluateLegalHandler(req1, res1);
+
+    const { req: req2, res: res2 } = createMockReqRes('POST', {}, {
+      willId,
+      orderId,
+      saveBeforeEvaluate: true,
+      willData: validCompliantWillData,
+      legalEvaluationContext
+    }, { uid: userId });
+    await evaluateLegalHandler(req2, res2);
+
+    expect(res1.statusCode).toBe(200);
+    expect(res2.statusCode).toBe(200);
+    expect(res1.body.evaluationId).toMatch(/^eval_/);
+    expect(res2.body.evaluationId).toMatch(/^eval_/);
+    expect(res1.body.evaluationId).not.toBe(res2.body.evaluationId);
+
+    // Both immutable evaluations exist in Firestore
+    const eval1 = mockDb._store.evaluations.get(`${willId}_${res1.body.evaluationId}`);
+    const eval2 = mockDb._store.evaluations.get(`${willId}_${res2.body.evaluationId}`);
+    expect(eval1).toBeDefined();
+    expect(eval2).toBeDefined();
+    expect(eval1.evaluationId).toBe(res1.body.evaluationId);
+    expect(eval2.evaluationId).toBe(res2.body.evaluationId);
+
+    // Each token binds to its own evaluationId
+    const claims1 = verifyCryptographicContextToken(res1.body.pdfIssuanceToken, 'PDF_ISSUANCE');
+    const claims2 = verifyCryptographicContextToken(res2.body.pdfIssuanceToken, 'PDF_ISSUANCE');
+    expect(claims1.evaluationId).toBe(res1.body.evaluationId);
+    expect(claims2.evaluationId).toBe(res2.body.evaluationId);
+  });
+
+  it('3. Inofficious breach or statutory blocker blocks token issuance (pdfIssuanceToken === null)', async () => {
+    // Modify will data to give 100% to a stranger when children exist under Goa regime
+    // (breaches legal reserved quota / legitime)
+    const inofficiousWillData = {
+      ...validCompliantWillData,
+      assets: [
+        {
+          id: 'ast-1',
+          type: 'BANK',
+          bankName: 'State Bank of India',
+          accountNumber: '1122334455',
+          accountType: 'SAVINGS',
+          ownershipType: 'SOLE_OWNERSHIP',
+          propertyNature: 'MOIETY',
+          value: 1000000,
+          allocations: [
+            { beneficiaryId: 'ben-stranger', percentage: 100 }
+          ]
+        }
+      ],
+      beneficiaries: [
+        { id: 'ben-stranger', name: 'Third Party Stranger', relationship: 'STRANGER', share: 100 }
+      ]
+    };
+
+    const { req, res } = createMockReqRes('POST', {}, {
+      willId,
+      orderId,
+      saveBeforeEvaluate: true,
+      willData: inofficiousWillData,
+      legalEvaluationContext
+    }, { uid: userId });
+
+    await evaluateLegalHandler(req, res);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.canGenerateWill).toBe(false);
+    expect(res.body.pdfIssuanceToken).toBeNull();
+    expect(res.body.evaluationId).toBeDefined();
+
+    // Persisted evaluation records the failure
+    const evalRecord = mockDb._store.evaluations.get(`${willId}_${res.body.evaluationId}`);
+    expect(evalRecord).toBeDefined();
+    expect(evalRecord.canGenerateWill).toBe(false);
+  });
+
+  it('4. Cryptographic tampering with evaluationId invalidates token', async () => {
+    const { req, res } = createMockReqRes('POST', {}, {
+      willId,
+      orderId,
+      saveBeforeEvaluate: true,
+      willData: validCompliantWillData,
+      legalEvaluationContext
+    }, { uid: userId });
+    await evaluateLegalHandler(req, res);
+
+    expect(res.statusCode).toBe(200);
+    const token = res.body.pdfIssuanceToken;
+    expect(token).toBeDefined();
+    expect(token.claims).toBeDefined();
+    expect(token.claims.evaluationId).toBe(res.body.evaluationId);
+
+    // Tamper with evaluationId inside claims
+    const tamperedToken = {
+      ...token,
+      claims: {
+        ...token.claims,
+        evaluationId: 'eval_forged_uuid_attacker'
+      }
+    };
+
+    expect(() => {
+      verifyCryptographicContextToken(tamperedToken, 'PDF_ISSUANCE');
+    }).toThrow(/ERR_INVALID_SERVER_CONTEXT_SIGNATURE/);
+  });
+
+  it('5. End-to-end integration: api/verify-download verifies token & evaluation doc, records issuance, and returns it', async () => {
+    // Step 1: Run evaluate-legal to get authoritative evaluationId and token
+    const { req: evalReq, res: evalRes } = createMockReqRes('POST', {}, {
+      willId,
+      orderId,
+      saveBeforeEvaluate: true,
+      willData: validCompliantWillData,
+      legalEvaluationContext
+    }, { uid: userId });
+    await evaluateLegalHandler(evalReq, evalRes);
+
+    expect(evalRes.statusCode).toBe(200);
+    const { evaluationId, pdfIssuanceToken, snapshotHash } = evalRes.body;
+    expect(evaluationId).toBeTruthy();
+    expect(pdfIssuanceToken).toBeTruthy();
+
+    // Step 2: Request verify-download
+    const { req: dlReq, res: dlRes } = createMockReqRes('POST', {}, {
+      orderId,
+      willId,
+      snapshotHash,
+      pdfIssuanceToken
+    }, { uid: userId });
+
+    await verifyDownloadHandler(dlReq, dlRes, {
+      db: mockDb,
+      verifyAuth: async () => ({ uid: userId }),
+      skipRateLimit: true
+    });
+
+    expect(dlRes.statusCode).toBe(200);
+    expect(dlRes.body.authorized).toBe(true);
+    expect(dlRes.body.orderId).toBe(orderId);
+    expect(dlRes.body.willId).toBe(willId);
+    expect(dlRes.body.evaluationId).toBe(evaluationId);
+    expect(dlRes.body.snapshotHash).toBe(snapshotHash);
+
+    // Verify issuance document in Firestore (stored under claims.jti)
+    const issuanceDoc = mockDb._store.issuances.get(dlRes.body.jti);
+    expect(issuanceDoc).toBeDefined();
+    expect(issuanceDoc.evaluationId).toBe(evaluationId);
+    expect(issuanceDoc.userId).toBe(userId);
+    expect(issuanceDoc.orderId).toBe(orderId);
+    expect(issuanceDoc.snapshotHash).toBe(snapshotHash);
+  });
+
+  it('6. Sequential replay with identical token/JTI is rejected with HTTP 409 ERR_TOKEN_ALREADY_CONSUMED', async () => {
+    const { req: evalReq, res: evalRes } = createMockReqRes('POST', {}, {
+      willId,
+      orderId,
+      saveBeforeEvaluate: true,
+      willData: validCompliantWillData,
+      legalEvaluationContext
+    }, { uid: userId });
+    await evaluateLegalHandler(evalReq, evalRes);
+
+    expect(evalRes.statusCode).toBe(200);
+    const { evaluationId, pdfIssuanceToken, snapshotHash } = evalRes.body;
+
+    const initialAuditCount = mockDb._store.auditLogs.length;
+
+    // First call to verify-download (genuine initial issuance authorization)
+    const { req: dlReq1, res: dlRes1 } = createMockReqRes('POST', {}, {
+      orderId,
+      willId,
+      snapshotHash,
+      pdfIssuanceToken
+    }, { uid: userId });
+
+    await verifyDownloadHandler(dlReq1, dlRes1, {
+      db: mockDb,
+      verifyAuth: async () => ({ uid: userId }),
+      skipRateLimit: true
+    });
+    expect(dlRes1.statusCode).toBe(200);
+    expect(dlRes1.body.authorized).toBe(true);
+    expect(dlRes1.body.jti).toBeDefined();
+    expect(dlRes1.body.evaluationId).toBe(evaluationId);
+
+    // Capture issuance document state in Firestore
+    const issuanceAfterFirst = JSON.parse(JSON.stringify(mockDb._store.issuances.get(dlRes1.body.jti)));
+    expect(issuanceAfterFirst).toBeDefined();
+    expect(issuanceAfterFirst.status).toBe('AUTHORIZED_FOR_CLIENT_RENDER');
+    expect(issuanceAfterFirst.jti).toBe(dlRes1.body.jti);
+    expect(mockDb._store.auditLogs.length).toBe(initialAuditCount + 1);
+
+    // Second call to verify-download with identical token/JTI (replay attempt)
+    const { req: dlReq2, res: dlRes2 } = createMockReqRes('POST', {}, {
+      orderId,
+      willId,
+      snapshotHash,
+      pdfIssuanceToken
+    }, { uid: userId });
+
+    await verifyDownloadHandler(dlReq2, dlRes2, {
+      db: mockDb,
+      verifyAuth: async () => ({ uid: userId }),
+      skipRateLimit: true
+    });
+
+    // Replay attempt must be rejected with HTTP 409 Conflict
+    expect(dlRes2.statusCode).toBe(409);
+    expect(dlRes2.body.authorized).toBe(false);
+    expect(dlRes2.body.code).toBe('ERR_TOKEN_ALREADY_CONSUMED');
+
+    // Issuance record must remain completely unchanged
+    const issuanceAfterSecond = mockDb._store.issuances.get(dlRes1.body.jti);
+    expect(issuanceAfterSecond).toEqual(issuanceAfterFirst);
+
+    // No second audit success event is recorded
+    const auditLogsForJti = mockDb._store.auditLogs.filter(
+      l => l.event === 'Will PDF Issuance Authorized' && l.jti === dlRes1.body.jti
+    );
+    expect(auditLogsForJti.length).toBe(1);
+  });
+
+  it('15. Concurrent replay with identical token/JTI: exactly one succeeds (HTTP 200), one rejected (HTTP 409)', async () => {
+    const { req: evalReq, res: evalRes } = createMockReqRes('POST', {}, {
+      willId,
+      orderId,
+      saveBeforeEvaluate: true,
+      willData: validCompliantWillData,
+      legalEvaluationContext
+    }, { uid: userId });
+    await evaluateLegalHandler(evalReq, evalRes);
+
+    expect(evalRes.statusCode).toBe(200);
+    const { evaluationId, pdfIssuanceToken, snapshotHash } = evalRes.body;
+
+    // Submit two requests concurrently with the same valid token/JTI
+    const reqA = createMockReqRes('POST', {}, {
+      orderId,
+      willId,
+      snapshotHash,
+      pdfIssuanceToken
+    }, { uid: userId });
+
+    const reqB = createMockReqRes('POST', {}, {
+      orderId,
+      willId,
+      snapshotHash,
+      pdfIssuanceToken
+    }, { uid: userId });
+
+    await Promise.all([
+      verifyDownloadHandler(reqA.req, reqA.res, {
+        db: mockDb,
+        verifyAuth: async () => ({ uid: userId }),
+        skipRateLimit: true
+      }),
+      verifyDownloadHandler(reqB.req, reqB.res, {
+        db: mockDb,
+        verifyAuth: async () => ({ uid: userId }),
+        skipRateLimit: true
+      })
+    ]);
+
+    const statusCodes = [reqA.res.statusCode, reqB.res.statusCode].sort();
+    expect(statusCodes).toEqual([200, 409]);
+
+    const successRes = reqA.res.statusCode === 200 ? reqA.res : reqB.res;
+    const conflictRes = reqA.res.statusCode === 409 ? reqA.res : reqB.res;
+
+    expect(successRes.body.authorized).toBe(true);
+    expect(successRes.body.evaluationId).toBe(evaluationId);
+
+    expect(conflictRes.body.authorized).toBe(false);
+    expect(conflictRes.body.code).toBe('ERR_TOKEN_ALREADY_CONSUMED');
+
+    // Exactly one issuance record exists
+    const jti = successRes.body.jti;
+    expect(mockDb._store.issuances.has(jti)).toBe(true);
+
+    // Exactly one audit success event is recorded
+    const auditLogsForJti = mockDb._store.auditLogs.filter(
+      l => l.event === 'Will PDF Issuance Authorized' && l.jti === jti
+    );
+    expect(auditLogsForJti.length).toBe(1);
+  });
+
+  it('7. Blocker 1: Persistence failure in evaluate-legal halts processing, returns HTTP 500, and produces NO token', async () => {
+    // Create broken DB where writing to evaluations subcollection throws an error
+    const brokenDb = {
+      ...mockDb,
+      collection: (colName) => {
+        if (colName === 'wills') {
+          return {
+            doc: (docId) => ({
+              id: docId,
+              colName,
+              get: async () => mockDb.collection(colName).doc(docId).get(),
+              set: async (val, opts) => mockDb.collection(colName).doc(docId).set(val, opts),
+              update: async (val) => mockDb.collection(colName).doc(docId).update(val),
+              collection: (subCol) => {
+                if (subCol === 'evaluations') {
+                  return {
+                    doc: () => ({
+                      set: async () => {
+                        throw new Error('Disk full / Firestore quota exceeded');
+                      }
+                    })
+                  };
+                }
+                return mockDb.collection(colName).doc(docId).collection(subCol);
+              }
+            })
+          };
+        }
+        return mockDb.collection(colName);
+      }
+    };
+
+    const brokenHandler = createEvaluateLegalHandler({
+      db: brokenDb,
+      verifyAuth: async () => ({ uid: userId, email: 'antonio@example.com' })
+    });
+
+    const { req, res } = createMockReqRes('POST', {}, {
+      willId,
+      orderId,
+      saveBeforeEvaluate: true,
+      willData: validCompliantWillData,
+      legalEvaluationContext
+    }, { uid: userId });
+
+    await brokenHandler(req, res);
+
+    // Must fail closed with HTTP 500 ERR_EVALUATION_PERSISTENCE_FAILED
+    expect(res.statusCode).toBe(500);
+    expect(res.body.success).toBe(false);
+    expect(res.body.error).toBe('ERR_EVALUATION_PERSISTENCE_FAILED');
+    // Crucial: No pdfIssuanceToken was ever created or returned!
+    expect(res.body.pdfIssuanceToken).toBeUndefined();
+  });
+
+  it('8. Blocker 3: The PDF issuance authorization path strictly rejects legacy tokens without evaluationId', async () => {
+    const canonical = canonicalizeWillSnapshot({ ...validCompliantWillData, willId, userId });
+    const snapshotHash = crypto.createHash('sha256').update(canonical, 'utf8').digest('hex');
+
+    // Issue legacy token with evaluationId deliberately omitted
+    const legacyToken = await issuePdfIssuanceToken({
+      auth: { uid: userId },
+      willId,
+      orderId,
+      db: mockDb,
+      snapshotHash,
+      canGenerateWill: true
+      // evaluationId omitted
+    });
+
+    const { req, res } = createMockReqRes('POST', {}, {
+      orderId,
+      willId,
+      snapshotHash,
+      pdfIssuanceToken: legacyToken
+    }, { uid: userId });
+
+    await verifyDownloadHandler(req, res, {
+      db: mockDb,
+      verifyAuth: async () => ({ uid: userId }),
+      skipRateLimit: true
+    });
+
+    // Must be rejected with HTTP 403 ERR_MISSING_EVALUATION_ID
+    expect(res.statusCode).toBe(403);
+    expect(res.body.authorized).toBe(false);
+    expect(res.body.code).toBe('ERR_MISSING_EVALUATION_ID');
+  });
+
+  it('9. Blocker 2: Missing evaluation document in Firestore is rejected with HTTP 404 ERR_EVALUATION_NOT_FOUND', async () => {
+    const canonical = canonicalizeWillSnapshot({ ...validCompliantWillData, willId, userId });
+    const snapshotHash = crypto.createHash('sha256').update(canonical, 'utf8').digest('hex');
+    const phantomEvalId = 'eval_phantom_nonexistent_123';
+
+    // Token has an evaluationId that was NEVER saved in Firestore
+    const token = await issuePdfIssuanceToken({
+      auth: { uid: userId },
+      willId,
+      orderId,
+      db: mockDb,
+      snapshotHash,
+      canGenerateWill: true,
+      evaluationId: phantomEvalId
+    });
+
+    const { req, res } = createMockReqRes('POST', {}, {
+      orderId,
+      willId,
+      snapshotHash,
+      pdfIssuanceToken: token
+    }, { uid: userId });
+
+    await verifyDownloadHandler(req, res, {
+      db: mockDb,
+      verifyAuth: async () => ({ uid: userId }),
+      skipRateLimit: true
+    });
+
+    expect(res.statusCode).toBe(404);
+    expect(res.body.authorized).toBe(false);
+    expect(res.body.code).toBe('ERR_EVALUATION_NOT_FOUND');
+  });
+
+  it('10. Blocker 2: Evaluation document with mismatched userId or willId is rejected with HTTP 403 ERR_EVALUATION_OWNER_MISMATCH', async () => {
+    const canonical = canonicalizeWillSnapshot({ ...validCompliantWillData, willId, userId });
+    const snapshotHash = crypto.createHash('sha256').update(canonical, 'utf8').digest('hex');
+    const mismatchedEvalId = 'eval_mismatched_owner_123';
+
+    // Evaluation stored with a DIFFERENT userId
+    mockDb._store.evaluations.set(`${willId}_${mismatchedEvalId}`, {
+      evaluationId: mismatchedEvalId,
+      userId: 'different_attacker_user',
+      willId,
+      snapshotHash,
+      isProvisional: false,
+      canGenerateWill: true,
+      orderId
+    });
+
+    const token = await issuePdfIssuanceToken({
+      auth: { uid: userId },
+      willId,
+      orderId,
+      db: mockDb,
+      snapshotHash,
+      canGenerateWill: true,
+      evaluationId: mismatchedEvalId
+    });
+
+    const { req, res } = createMockReqRes('POST', {}, {
+      orderId,
+      willId,
+      snapshotHash,
+      pdfIssuanceToken: token
+    }, { uid: userId });
+
+    await verifyDownloadHandler(req, res, {
+      db: mockDb,
+      verifyAuth: async () => ({ uid: userId }),
+      skipRateLimit: true
+    });
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body.authorized).toBe(false);
+    expect(res.body.code).toBe('ERR_EVALUATION_OWNER_MISMATCH');
+  });
+
+  it('11. Blocker 2: Evaluation document with mismatched snapshotHash is rejected with HTTP 409 ERR_EVALUATION_SNAPSHOT_MISMATCH', async () => {
+    const canonical = canonicalizeWillSnapshot({ ...validCompliantWillData, willId, userId });
+    const snapshotHash = crypto.createHash('sha256').update(canonical, 'utf8').digest('hex');
+    const staleEvalId = 'eval_stale_hash_123';
+
+    // Evaluation stored with a corrupted/altered snapshotHash
+    mockDb._store.evaluations.set(`${willId}_${staleEvalId}`, {
+      evaluationId: staleEvalId,
+      userId,
+      willId,
+      snapshotHash: 'e'.repeat(64), // Mismatched hash
+      isProvisional: false,
+      canGenerateWill: true,
+      orderId
+    });
+
+    const token = await issuePdfIssuanceToken({
+      auth: { uid: userId },
+      willId,
+      orderId,
+      db: mockDb,
+      snapshotHash,
+      canGenerateWill: true,
+      evaluationId: staleEvalId
+    });
+
+    const { req, res } = createMockReqRes('POST', {}, {
+      orderId,
+      willId,
+      snapshotHash,
+      pdfIssuanceToken: token
+    }, { uid: userId });
+
+    await verifyDownloadHandler(req, res, {
+      db: mockDb,
+      verifyAuth: async () => ({ uid: userId }),
+      skipRateLimit: true
+    });
+
+    expect(res.statusCode).toBe(409);
+    expect(res.body.authorized).toBe(false);
+    expect(res.body.code).toBe('ERR_EVALUATION_SNAPSHOT_MISMATCH');
+  });
+
+  it('12. Blocker 2: Evaluation document with canGenerateWill === false is rejected with HTTP 403 ERR_EVALUATION_CANNOT_GENERATE', async () => {
+    const canonical = canonicalizeWillSnapshot({ ...validCompliantWillData, willId, userId });
+    const snapshotHash = crypto.createHash('sha256').update(canonical, 'utf8').digest('hex');
+    const blockedEvalId = 'eval_blocked_generation_123';
+
+    // Evaluation stored with canGenerateWill === false
+    mockDb._store.evaluations.set(`${willId}_${blockedEvalId}`, {
+      evaluationId: blockedEvalId,
+      userId,
+      willId,
+      snapshotHash,
+      isProvisional: false,
+      canGenerateWill: false, // Statutory blocker
+      orderId
+    });
+
+    const token = await issuePdfIssuanceToken({
+      auth: { uid: userId },
+      willId,
+      orderId,
+      db: mockDb,
+      snapshotHash,
+      canGenerateWill: true,
+      evaluationId: blockedEvalId
+    });
+
+    const { req, res } = createMockReqRes('POST', {}, {
+      orderId,
+      willId,
+      snapshotHash,
+      pdfIssuanceToken: token
+    }, { uid: userId });
+
+    await verifyDownloadHandler(req, res, {
+      db: mockDb,
+      verifyAuth: async () => ({ uid: userId }),
+      skipRateLimit: true
+    });
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body.authorized).toBe(false);
+    expect(res.body.code).toBe('ERR_EVALUATION_CANNOT_GENERATE');
+  });
+
+  it('13. Blocker 2: Evaluation document with isProvisional === true is rejected with HTTP 403 ERR_EVALUATION_PROVISIONAL', async () => {
+    const canonical = canonicalizeWillSnapshot({ ...validCompliantWillData, willId, userId });
+    const snapshotHash = crypto.createHash('sha256').update(canonical, 'utf8').digest('hex');
+    const provEvalId = 'eval_provisional_draft_123';
+
+    // Evaluation stored with isProvisional === true
+    mockDb._store.evaluations.set(`${willId}_${provEvalId}`, {
+      evaluationId: provEvalId,
+      userId,
+      willId,
+      snapshotHash,
+      isProvisional: true, // Provisional preview only
+      canGenerateWill: true,
+      orderId
+    });
+
+    const token = await issuePdfIssuanceToken({
+      auth: { uid: userId },
+      willId,
+      orderId,
+      db: mockDb,
+      snapshotHash,
+      canGenerateWill: true,
+      evaluationId: provEvalId
+    });
+
+    const { req, res } = createMockReqRes('POST', {}, {
+      orderId,
+      willId,
+      snapshotHash,
+      pdfIssuanceToken: token
+    }, { uid: userId });
+
+    await verifyDownloadHandler(req, res, {
+      db: mockDb,
+      verifyAuth: async () => ({ uid: userId }),
+      skipRateLimit: true
+    });
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body.authorized).toBe(false);
+    expect(res.body.code).toBe('ERR_EVALUATION_PROVISIONAL');
+  });
+
+  it('14. Blocker 2: Evaluation document bound to a different order is rejected with HTTP 403 ERR_EVALUATION_ORDER_MISMATCH', async () => {
+    const canonical = canonicalizeWillSnapshot({ ...validCompliantWillData, willId, userId });
+    const snapshotHash = crypto.createHash('sha256').update(canonical, 'utf8').digest('hex');
+    const otherOrderEvalId = 'eval_other_order_123';
+
+    // Evaluation stored with a DIFFERENT orderId
+    mockDb._store.evaluations.set(`${willId}_${otherOrderEvalId}`, {
+      evaluationId: otherOrderEvalId,
+      userId,
+      willId,
+      snapshotHash,
+      isProvisional: false,
+      canGenerateWill: true,
+      orderId: 'SW_DIFFERENT_ORDER_999'
+    });
+
+    const token = await issuePdfIssuanceToken({
+      auth: { uid: userId },
+      willId,
+      orderId,
+      db: mockDb,
+      snapshotHash,
+      canGenerateWill: true,
+      evaluationId: otherOrderEvalId
+    });
+
+    const { req, res } = createMockReqRes('POST', {}, {
+      orderId,
+      willId,
+      snapshotHash,
+      pdfIssuanceToken: token
+    }, { uid: userId });
+
+    await verifyDownloadHandler(req, res, {
+      db: mockDb,
+      verifyAuth: async () => ({ uid: userId }),
+      skipRateLimit: true
+    });
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body.authorized).toBe(false);
+    expect(res.body.code).toBe('ERR_EVALUATION_ORDER_MISMATCH');
+  });
+  it('16. Atomic rollback on audit-write failure: commits neither issuance nor audit record, returns HTTP 500', async () => {
+    const canonical = canonicalizeWillSnapshot({ ...validCompliantWillData, willId, userId });
+    const snapshotHash = crypto.createHash('sha256').update(canonical, 'utf8').digest('hex');
+    const atomicEvalId = 'eval_atomic_audit_fail_123';
+
+    mockDb._store.evaluations.set(`${willId}_${atomicEvalId}`, {
+      evaluationId: atomicEvalId,
+      userId,
+      willId,
+      snapshotHash,
+      isProvisional: false,
+      canGenerateWill: true,
+      orderId
+    });
+
+    const token = await issuePdfIssuanceToken({
+      auth: { uid: userId },
+      willId,
+      orderId,
+      db: mockDb,
+      snapshotHash,
+      canGenerateWill: true,
+      evaluationId: atomicEvalId
+    });
+    const jti = token.claims.jti;
+
+    // Create a mockDb with failure injected specifically on audit creation in transaction
+    const atomicFailDb = createMockFirestore({
+      orders: { [orderId]: paidOrder },
+      wills: { [willId]: { ...validCompliantWillData, willId, userId } },
+      evaluations: {
+        [`${willId}_${atomicEvalId}`]: {
+          evaluationId: atomicEvalId,
+          userId,
+          willId,
+          snapshotHash,
+          isProvisional: false,
+          canGenerateWill: true,
+          orderId
+        }
+      }
+    }, { failOnAuditCreate: true });
+
+    const { req, res } = createMockReqRes('POST', {}, {
+      orderId,
+      willId,
+      snapshotHash,
+      pdfIssuanceToken: token
+    }, { uid: userId });
+
+    await verifyDownloadHandler(req, res, {
+      db: atomicFailDb,
+      verifyAuth: async () => ({ uid: userId }),
+      skipRateLimit: true
+    });
+
+    // Request must fail with 500 (transaction aborted)
+    expect(res.statusCode).toBe(500);
+    expect(res.body.authorized).toBe(false);
+    expect(res.body.code).toBe('ERR_ISSUANCE_AUTHORIZATION_FAILED');
+
+    // ATOMIC ROLLBACK ASSERTIONS:
+    // 1. Issuance record was queued but transaction aborted: 0 issuance records committed!
+    expect(atomicFailDb._store.issuances.has(jti)).toBe(false);
+    expect(atomicFailDb._store.issuances.has(`${willId}_${jti}`)).toBe(false);
+    expect(atomicFailDb._store.issuances.size).toBe(0);
+
+    // 2. Audit record was never committed: 0 audit logs!
+    expect(atomicFailDb._store.auditLogs.length).toBe(0);
+  });
+
+  it('17. Atomic rollback on issuance-write failure: commits neither record, returns HTTP 500', async () => {
+    const canonical = canonicalizeWillSnapshot({ ...validCompliantWillData, willId, userId });
+    const snapshotHash = crypto.createHash('sha256').update(canonical, 'utf8').digest('hex');
+    const atomicEvalId = 'eval_atomic_issuance_fail_123';
+
+    const atomicFailDb = createMockFirestore({
+      orders: { [orderId]: paidOrder },
+      wills: { [willId]: { ...validCompliantWillData, willId, userId } },
+      evaluations: {
+        [`${willId}_${atomicEvalId}`]: {
+          evaluationId: atomicEvalId,
+          userId,
+          willId,
+          snapshotHash,
+          isProvisional: false,
+          canGenerateWill: true,
+          orderId
+        }
+      }
+    }, { failOnIssuanceCreate: true });
+
+    const token = await issuePdfIssuanceToken({
+      auth: { uid: userId },
+      willId,
+      orderId,
+      db: mockDb,
+      snapshotHash,
+      canGenerateWill: true,
+      evaluationId: atomicEvalId
+    });
+    const jti = token.claims.jti;
+
+    const { req, res } = createMockReqRes('POST', {}, {
+      orderId,
+      willId,
+      snapshotHash,
+      pdfIssuanceToken: token
+    }, { uid: userId });
+
+    await verifyDownloadHandler(req, res, {
+      db: atomicFailDb,
+      verifyAuth: async () => ({ uid: userId }),
+      skipRateLimit: true
+    });
+
+    expect(res.statusCode).toBe(500);
+    expect(res.body.authorized).toBe(false);
+    expect(res.body.code).toBe('ERR_ISSUANCE_AUTHORIZATION_FAILED');
+
+    // Both stores must remain completely empty
+    expect(atomicFailDb._store.issuances.has(jti)).toBe(false);
+    expect(atomicFailDb._store.issuances.size).toBe(0);
+    expect(atomicFailDb._store.auditLogs.length).toBe(0);
+  });
+
+  it('18. Atomic rollback on transaction commit failure: buffers writes and commits neither on crash', async () => {
+    const canonical = canonicalizeWillSnapshot({ ...validCompliantWillData, willId, userId });
+    const snapshotHash = crypto.createHash('sha256').update(canonical, 'utf8').digest('hex');
+    const atomicEvalId = 'eval_atomic_commit_fail_123';
+
+    const atomicFailDb = createMockFirestore({
+      orders: { [orderId]: paidOrder },
+      wills: { [willId]: { ...validCompliantWillData, willId, userId } },
+      evaluations: {
+        [`${willId}_${atomicEvalId}`]: {
+          evaluationId: atomicEvalId,
+          userId,
+          willId,
+          snapshotHash,
+          isProvisional: false,
+          canGenerateWill: true,
+          orderId
+        }
+      }
+    }, { failOnCommit: true });
+
+    const token = await issuePdfIssuanceToken({
+      auth: { uid: userId },
+      willId,
+      orderId,
+      db: mockDb,
+      snapshotHash,
+      canGenerateWill: true,
+      evaluationId: atomicEvalId
+    });
+    const jti = token.claims.jti;
+
+    const { req, res } = createMockReqRes('POST', {}, {
+      orderId,
+      willId,
+      snapshotHash,
+      pdfIssuanceToken: token
+    }, { uid: userId });
+
+    await verifyDownloadHandler(req, res, {
+      db: atomicFailDb,
+      verifyAuth: async () => ({ uid: userId }),
+      skipRateLimit: true
+    });
+
+    expect(res.statusCode).toBe(500);
+    expect(res.body.authorized).toBe(false);
+    expect(res.body.code).toBe('ERR_ISSUANCE_AUTHORIZATION_FAILED');
+
+    // Even though the callback ran, commit crashed -> 0 records committed
+    expect(atomicFailDb._store.issuances.has(jti)).toBe(false);
+    expect(atomicFailDb._store.issuances.size).toBe(0);
+    expect(atomicFailDb._store.auditLogs.length).toBe(0);
+  });
+
+  it('19. Review 33: Immutable evaluation persistence: Pre-seeded evaluation document cannot be overwritten via create-only persistence (HTTP 500 ERR_EVALUATION_PERSISTENCE_FAILED), does not overwrite existing record, and issues NO token', async () => {
+    const collisionEvalId = 'eval_collision_immutable_protected_999';
+
+    // Pre-seed an existing evaluation document with specific data
+    mockDb._store.evaluations.set(`${willId}_${collisionEvalId}`, {
+      evaluationId: collisionEvalId,
+      userId,
+      willId,
+      originalProtectedData: 'ORIGINAL_IMMUTABLE_RECORD_NEVER_OVERWRITE',
+      canGenerateWill: true,
+      snapshotHash: 'original_snapshot_hash_immutable',
+      createdAt: '2026-01-01T00:00:00Z'
+    });
+
+    const { req, res } = createMockReqRes('POST', {}, {
+      willId,
+      orderId,
+      saveBeforeEvaluate: true,
+      willData: validCompliantWillData,
+      legalEvaluationContext,
+      _testEvaluationId: collisionEvalId
+    }, { uid: userId });
+
+    await evaluateLegalHandler(req, res);
+
+    // Must fail closed with HTTP 500 ERR_EVALUATION_PERSISTENCE_FAILED
+    expect(res.statusCode).toBe(500);
+    expect(res.body.success).toBe(false);
+    expect(res.body.error).toBe('ERR_EVALUATION_PERSISTENCE_FAILED');
+    expect(res.body.pdfIssuanceToken).toBeUndefined();
+
+    // Verify existing document was NOT overwritten in Firestore
+    const storedEval = mockDb._store.evaluations.get(`${willId}_${collisionEvalId}`);
+    expect(storedEval).toBeDefined();
+    expect(storedEval.originalProtectedData).toBe('ORIGINAL_IMMUTABLE_RECORD_NEVER_OVERWRITE');
+    expect(storedEval.createdAt).toBe('2026-01-01T00:00:00Z');
+  });
+
+  it('20. Review 34: Fail-closed persistence: Firestore adapter lacking atomic .create() method fails closed with HTTP 500 ERR_EVALUATION_PERSISTENCE_FAILED and issues NO token', async () => {
+    // Create db wrapper where evaluation doc reference deliberately lacks .create() method
+    const dbWithoutCreate = {
+      collection(colName) {
+        const col = mockDb.collection(colName);
+        if (colName === 'wills') {
+          return {
+            doc(wId) {
+              const docRef = col.doc(wId);
+              return {
+                ...docRef,
+                get: docRef.get.bind(docRef),
+                set: docRef.set.bind(docRef),
+                collection(subColName) {
+                  const subCol = docRef.collection(subColName);
+                  if (subColName === 'evaluations') {
+                    return {
+                      doc(eId) {
+                        const evalDoc = subCol.doc(eId);
+                        // Deliberately omit .create method (only get/set available)
+                        return {
+                          get: evalDoc.get.bind(evalDoc),
+                          set: evalDoc.set.bind(evalDoc)
+                          // create is undefined
+                        };
+                      }
+                    };
+                  }
+                  return subCol;
+                }
+              };
+            }
+          };
+        }
+        return col;
+      }
+    };
+
+    const { req, res } = createMockReqRes('POST', {}, {
+      willId,
+      orderId,
+      saveBeforeEvaluate: true,
+      willData: validCompliantWillData,
+      legalEvaluationContext
+    }, { uid: userId });
+
+    await evaluateLegalHandler(req, res, { db: dbWithoutCreate });
+
+    // Must fail closed with HTTP 500 ERR_EVALUATION_PERSISTENCE_FAILED
+    expect(res.statusCode).toBe(500);
+    expect(res.body.success).toBe(false);
+    expect(res.body.error).toBe('ERR_EVALUATION_PERSISTENCE_FAILED');
+    expect(res.body.pdfIssuanceToken).toBeUndefined();
+  });
+});

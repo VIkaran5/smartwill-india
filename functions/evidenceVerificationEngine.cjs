@@ -140,6 +140,12 @@ function canonicalizeContextClaims(claims) {
       throw new Error('ERR_INVALID_PDF_ISSUANCE_CLAIMS');
     }
     fields.push(claims.snapshotHash, claims.jti, 'true', claims.orderId.trim());
+    if (claims.evaluationId !== undefined && claims.evaluationId !== null) {
+      if (typeof claims.evaluationId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(claims.evaluationId.trim())) {
+        throw new Error('ERR_INVALID_EVALUATION_ID');
+      }
+      fields.push(claims.evaluationId.trim());
+    }
   }
 
   if (claims.version === 3) {
@@ -210,13 +216,14 @@ function _signAuthenticatedServerContext({ userId, willId, purpose, ttlMs = 60_0
  * Issues a short-lived V2 token exclusively for PDF issuance authorization.
  * The Will owner is re-checked before signing; readiness must be literal true.
  */
-async function issuePdfIssuanceToken({ auth, willId, orderId, db, snapshotHash, canGenerateWill } = {}) {
+async function issuePdfIssuanceToken({ auth, willId, orderId, db, snapshotHash, canGenerateWill, evaluationId } = {}) {
   const uid = typeof auth?.uid === 'string' ? auth.uid.trim() : '';
   const cleanWillId = String(willId || '').trim();
   const cleanOrderId = typeof orderId === 'string' && orderId.trim() ? orderId.trim() : '';
   if (!uid || !cleanWillId || !/^[A-Za-z0-9_-]{1,128}$/.test(cleanOrderId) ||
       canGenerateWill !== true ||
-      typeof snapshotHash !== 'string' || !/^[a-f0-9]{64}$/.test(snapshotHash)) {
+      typeof snapshotHash !== 'string' || !/^[a-f0-9]{64}$/.test(snapshotHash) ||
+      (evaluationId !== undefined && evaluationId !== null && (typeof evaluationId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(evaluationId.trim())))) {
     throw new Error('ERR_INVALID_PDF_ISSUANCE_REQUEST');
   }
   if (!db || typeof db.collection !== 'function') throw new Error('ERR_DB_REQUIRED');
@@ -236,7 +243,8 @@ async function issuePdfIssuanceToken({ auth, willId, orderId, db, snapshotHash, 
     snapshotHash,
     jti: crypto.randomUUID(),
     canGenerateWill: true,
-    orderId: cleanOrderId
+    orderId: cleanOrderId,
+    ...(evaluationId ? { evaluationId: evaluationId.trim() } : {})
   };
   const signature = crypto.createHmac('sha256', getSigningKey())
     .update(canonicalizeContextClaims(claims))
@@ -358,7 +366,8 @@ function verifyCryptographicContextToken(context, expectedPurpose) {
     claims.expiresAt <= claims.issuedAt ||
     (isPdfIssuance && (claims.canGenerateWill !== true ||
       typeof claims.snapshotHash !== 'string' || !/^[a-f0-9]{64}$/.test(claims.snapshotHash) ||
-      typeof claims.jti !== 'string' || !/^[a-f0-9-]{36}$/i.test(claims.jti))) ||
+      typeof claims.jti !== 'string' || !/^[a-f0-9-]{36}$/i.test(claims.jti) ||
+      (claims.evaluationId !== undefined && claims.evaluationId !== null && (typeof claims.evaluationId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(claims.evaluationId))))) ||
     (isLegalEvaluation && claims.version === 3 && (
       typeof claims.snapshotHash !== 'string' || !/^[a-f0-9]{64}$/.test(claims.snapshotHash) ||
       typeof claims.jurisdictionStatus !== 'string' || !claims.jurisdictionStatus.trim()

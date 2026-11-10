@@ -44,16 +44,47 @@ function createMockReqRes(method = 'POST', headers = {}, body = {}, authUser = n
   return { req, res };
 }
 
-function createMockFirestore(initialData = {}) {
+const defaultUserId = 'usr-test-101';
+const defaultWillId = 'will-101';
+const defaultOrderId = 'SW_ORDER_101';
+const defaultEvalId = 'eval-test-101';
+
+const defaultWill = {
+  userId: defaultUserId,
+  willId: defaultWillId,
+  personal: { fullName: 'Rajesh Sharma', city: 'Mumbai', state: 'Maharashtra' },
+  familyStructure: { maritalStatus: 'MARRIED' },
+  beneficiaries: [{ name: 'Aarav Sharma', share: 100 }],
+  assets: [{ type: 'BANK', accountNo: '12345' }]
+};
+
+const defaultSnapshot = canonicalizeWillSnapshot(defaultWill);
+const defaultSnapshotHash = crypto.createHash('sha256').update(defaultSnapshot, 'utf8').digest('hex');
+
+function createMockFirestore(initialData = {}, options = {}) {
+  const defaultEvaluations = {
+    [defaultEvalId]: {
+      evaluationId: defaultEvalId,
+      userId: defaultUserId,
+      willId: defaultWillId,
+      snapshotHash: defaultSnapshotHash,
+      isProvisional: false,
+      canGenerateWill: true,
+      orderId: defaultOrderId
+    }
+  };
+
   const store = {
     orders: new Map(Object.entries(initialData.orders || {})),
     wills: new Map(Object.entries(initialData.wills || {})),
+    evaluations: new Map(Object.entries(initialData.evaluations || defaultEvaluations)),
     issuances: new Map(Object.entries(initialData.issuances || {})),
-    auditLogs: []
+    auditLogs: [],
+    _auditLogsMap: new Map()
   };
 
   const getDoc = (col, id) => {
-    const data = store[col]?.get(id);
+    const data = col === 'auditLogs' ? store._auditLogsMap.get(id) : store[col]?.get(id);
     return {
       exists: Boolean(data),
       id,
@@ -64,57 +95,129 @@ function createMockFirestore(initialData = {}) {
   const db = {
     _store: store,
     collection: (colName) => ({
-      doc: (docId) => ({
-        id: docId,
-        colName,
-        get: async () => getDoc(colName, docId),
-        set: async (val) => {
-          if (!store[colName]) store[colName] = new Map();
-          store[colName].set(docId, JSON.parse(JSON.stringify(val)));
-        },
-        update: async (val) => {
-          const curr = store[colName]?.get(docId) || {};
-          store[colName].set(docId, { ...curr, ...JSON.parse(JSON.stringify(val)) });
-        },
-        collection: (subCol) => ({
-          doc: (subId) => ({
-            id: subId,
-            colName: subCol,
-            get: async () => getDoc(subCol, `${docId}_${subId}`),
-            set: async (val) => {
-              if (!store[subCol]) store[subCol] = new Map();
-              store[subCol].set(`${docId}_${subId}`, JSON.parse(JSON.stringify(val)));
-            },
-            update: async (val) => {
-              const curr = store[subCol]?.get(`${docId}_${subId}`) || {};
-              store[subCol].set(`${docId}_${subId}`, { ...curr, ...JSON.parse(JSON.stringify(val)) });
+      doc: (docId) => {
+        const id = docId || ('auto_' + Math.random().toString(36).slice(2));
+        return {
+          id,
+          colName,
+          get: async () => getDoc(colName, id),
+          set: async (val) => {
+            const copy = JSON.parse(JSON.stringify(val));
+            if (colName === 'auditLogs') {
+              store.auditLogs.push(copy);
+              store._auditLogsMap.set(id, copy);
+            } else {
+              if (!store[colName]) store[colName] = new Map();
+              store[colName].set(id, copy);
+            }
+          },
+          update: async (val) => {
+            const curr = colName === 'auditLogs' ? (store._auditLogsMap.get(id) || {}) : (store[colName]?.get(id) || {});
+            const merged = { ...curr, ...JSON.parse(JSON.stringify(val)) };
+            if (colName === 'auditLogs') {
+              store.auditLogs.push(merged);
+              store._auditLogsMap.set(id, merged);
+            } else {
+              store[colName].set(id, merged);
+            }
+          },
+          collection: (subCol) => ({
+            doc: (subId) => {
+              const sid = subId || ('auto_' + Math.random().toString(36).slice(2));
+              return {
+                id: sid,
+                colName: subCol,
+                parentDocId: id,
+                get: async () => getDoc(subCol, `${id}_${sid}`) || getDoc(subCol, sid),
+                set: async (val) => {
+                  if (!store[subCol]) store[subCol] = new Map();
+                  store[subCol].set(`${id}_${sid}`, JSON.parse(JSON.stringify(val)));
+                  store[subCol].set(sid, JSON.parse(JSON.stringify(val)));
+                },
+                update: async (val) => {
+                  const curr = store[subCol]?.get(`${id}_${sid}`) || store[subCol]?.get(sid) || {};
+                  const merged = { ...curr, ...JSON.parse(JSON.stringify(val)) };
+                  store[subCol].set(`${id}_${sid}`, merged);
+                  store[subCol].set(sid, merged);
+                }
+              };
             }
           })
-        })
-      }),
+        };
+      },
       add: async (val) => {
         store.auditLogs.push(val);
-        return { id: 'audit_' + Date.now() };
+        const id = 'audit_' + Date.now();
+        store._auditLogsMap.set(id, val);
+        return { id };
       }
     }),
     runTransaction: async (updateFunction) => {
+      const pendingWrites = [];
       const tx = {
         get: async (ref) => {
           if (ref.colName && ref.id) {
+            const composite = ref.parentDocId ? `${ref.parentDocId}_${ref.id}` : null;
+            if (composite && store[ref.colName]?.has(composite)) {
+              return getDoc(ref.colName, composite);
+            }
             return getDoc(ref.colName, ref.id);
           }
           return { exists: false, data: () => undefined };
         },
+        create: (ref, val) => {
+          if (options.failOnAuditCreate && ref.colName === 'auditLogs') {
+            throw new Error('INJECTED_AUDIT_WRITE_FAILURE');
+          }
+          if (options.failOnIssuanceCreate && ref.colName === 'issuances') {
+            throw new Error('INJECTED_ISSUANCE_WRITE_FAILURE');
+          }
+          const key = ref.parentDocId ? `${ref.parentDocId}_${ref.id}` : ref.id;
+          const map = ref.colName === 'auditLogs' ? store._auditLogsMap : store[ref.colName];
+          if (map?.has(key)) {
+            const err = new Error(`6 ALREADY_EXISTS: Document already exists: ${ref.colName}/${key}`);
+            err.code = 6;
+            throw err;
+          }
+          pendingWrites.push({ type: 'create', ref, val });
+        },
         set: (ref, val) => {
-          if (!store[ref.colName]) store[ref.colName] = new Map();
-          store[ref.colName].set(ref.id, JSON.parse(JSON.stringify(val)));
+          pendingWrites.push({ type: 'set', ref, val });
         },
         update: (ref, val) => {
-          const curr = store[ref.colName]?.get(ref.id) || {};
-          store[ref.colName].set(ref.id, { ...curr, ...JSON.parse(JSON.stringify(val)) });
+          pendingWrites.push({ type: 'update', ref, val });
         }
       };
-      return updateFunction(tx);
+
+      const result = await updateFunction(tx);
+
+      if (options.failOnCommit) {
+        throw new Error('INJECTED_TRANSACTION_COMMIT_FAILURE');
+      }
+
+      // Commit phase: apply buffered writes atomically
+      for (const write of pendingWrites) {
+        const { type, ref, val } = write;
+        const key = ref.parentDocId ? `${ref.parentDocId}_${ref.id}` : ref.id;
+        const copy = JSON.parse(JSON.stringify(val));
+        if (ref.colName === 'auditLogs') {
+          store.auditLogs.push(copy);
+          store._auditLogsMap.set(key, copy);
+        } else {
+          if (!store[ref.colName]) store[ref.colName] = new Map();
+          if (type === 'create' || type === 'set') {
+            store[ref.colName].set(key, copy);
+            if (ref.parentDocId) store[ref.colName].set(ref.id, copy);
+          } else if (type === 'update') {
+            const curr = store[ref.colName].get(key) || {};
+            const merged = { ...curr, ...copy };
+            store[ref.colName].set(key, merged);
+            if (ref.parentDocId) store[ref.colName].set(ref.id, merged);
+          }
+        }
+      }
+
+      return result;
     }
   };
 
@@ -125,6 +228,7 @@ describe('api/verify-download — Real Handler-Level Integration Tests', () => {
   const userId = 'usr-test-101';
   const willId = 'will-101';
   const orderId = 'SW_ORDER_101';
+  const evaluationId = 'eval-test-101';
 
   const sampleWill = {
     userId,
@@ -137,6 +241,16 @@ describe('api/verify-download — Real Handler-Level Integration Tests', () => {
 
   const canonicalSnapshot = canonicalizeWillSnapshot(sampleWill);
   const snapshotHash = crypto.createHash('sha256').update(canonicalSnapshot, 'utf8').digest('hex');
+
+  const sampleEvaluation = {
+    evaluationId,
+    userId,
+    willId,
+    snapshotHash,
+    isProvisional: false,
+    canGenerateWill: true,
+    orderId
+  };
 
   beforeEach(() => {
     _resetRateLimitStore();
@@ -155,17 +269,8 @@ describe('api/verify-download — Real Handler-Level Integration Tests', () => {
   });
 
   it('2. Unknown order ID (not in Firestore) -> rejected with HTTP 403', async () => {
-    const mockDb = createMockFirestore({
-      wills: { [willId]: sampleWill }
-    });
-    const token = await issuePdfIssuanceToken({
-      auth: { uid: userId },
-      willId,
-      orderId: 'SW_UNKNOWN_999',
-      db: mockDb,
-      snapshotHash,
-      canGenerateWill: true
-    });
+    const mockDb = createMockFirestore({ wills: { [willId]: sampleWill }, evaluations: { [evaluationId]: sampleEvaluation } });
+    const token = await issuePdfIssuanceToken({ auth: { uid: userId }, willId, orderId: 'SW_UNKNOWN_999', db: mockDb, snapshotHash, canGenerateWill: true, evaluationId });
 
     const { req, res } = createMockReqRes('POST', {}, {
       orderId: 'SW_UNKNOWN_999',
@@ -200,14 +305,7 @@ describe('api/verify-download — Real Handler-Level Integration Tests', () => {
       wills: { [willId]: sampleWill }
     });
 
-    const token = await issuePdfIssuanceToken({
-      auth: { uid: userId },
-      willId,
-      orderId,
-      db: mockDb,
-      snapshotHash,
-      canGenerateWill: true
-    });
+    const token = await issuePdfIssuanceToken({ auth: { uid: userId }, willId, orderId, db: mockDb, snapshotHash, canGenerateWill: true, evaluationId });
 
     const { req, res } = createMockReqRes('POST', {}, {
       orderId,
@@ -240,14 +338,7 @@ describe('api/verify-download — Real Handler-Level Integration Tests', () => {
       wills: { [willId]: sampleWill }
     });
 
-    const token = await issuePdfIssuanceToken({
-      auth: { uid: userId },
-      willId,
-      orderId,
-      db: mockDb,
-      snapshotHash,
-      canGenerateWill: true
-    });
+    const token = await issuePdfIssuanceToken({ auth: { uid: userId }, willId, orderId, db: mockDb, snapshotHash, canGenerateWill: true, evaluationId });
 
     const { req, res } = createMockReqRes('POST', {}, {
       orderId,
@@ -282,14 +373,7 @@ describe('api/verify-download — Real Handler-Level Integration Tests', () => {
       wills: { [willId]: sampleWill }
     });
 
-    const token = await issuePdfIssuanceToken({
-      auth: { uid: userId },
-      willId,
-      orderId: 'SW_REQUESTED_MISSING',
-      db: mockDb,
-      snapshotHash,
-      canGenerateWill: true
-    });
+    const token = await issuePdfIssuanceToken({ auth: { uid: userId }, willId, orderId: 'SW_REQUESTED_MISSING', db: mockDb, snapshotHash, canGenerateWill: true, evaluationId });
 
     const { req, res } = createMockReqRes('POST', {}, {
       orderId: 'SW_REQUESTED_MISSING',
@@ -337,14 +421,7 @@ describe('api/verify-download — Real Handler-Level Integration Tests', () => {
       wills: { [willId]: sampleWill }
     });
 
-    const token = await issuePdfIssuanceToken({
-      auth: { uid: userId },
-      willId,
-      orderId,
-      db: mockDb,
-      snapshotHash,
-      canGenerateWill: true
-    });
+    const token = await issuePdfIssuanceToken({ auth: { uid: userId }, willId, orderId, db: mockDb, snapshotHash, canGenerateWill: true, evaluationId });
 
     const { req, res } = createMockReqRes('POST', {}, {
       orderId,
@@ -377,7 +454,18 @@ describe('api/verify-download — Real Handler-Level Integration Tests', () => {
           verifiedAt: Date.now() - 100000
         }
       },
-      wills: { [willId]: sampleWill }
+      wills: { [willId]: sampleWill },
+      evaluations: {
+        [evaluationId]: {
+          evaluationId,
+          userId,
+          willId,
+          snapshotHash,
+          isProvisional: false,
+          canGenerateWill: true,
+          orderId: 'SW_LEGACY_PAID'
+        }
+      }
     });
 
     const token = await issuePdfIssuanceToken({
@@ -386,7 +474,8 @@ describe('api/verify-download — Real Handler-Level Integration Tests', () => {
       orderId: 'SW_LEGACY_PAID',
       db: mockDb,
       snapshotHash,
-      canGenerateWill: true
+      canGenerateWill: true,
+      evaluationId
     });
 
     const { req, res } = createMockReqRes('POST', {}, {
@@ -425,14 +514,7 @@ describe('api/verify-download — Real Handler-Level Integration Tests', () => {
       wills: { [willId]: sampleWill }
     });
 
-    const token = await issuePdfIssuanceToken({
-      auth: { uid: userId },
-      willId,
-      orderId,
-      db: mockDb,
-      snapshotHash,
-      canGenerateWill: true
-    });
+    const token = await issuePdfIssuanceToken({ auth: { uid: userId }, willId, orderId, db: mockDb, snapshotHash, canGenerateWill: true, evaluationId });
 
     const { req, res } = createMockReqRes('POST', {}, {
       orderId,
@@ -478,17 +560,21 @@ describe('api/verify-download — Real Handler-Level Integration Tests', () => {
       wills: {
         [willAId]: willA,
         [willBId]: willB
+      },
+      evaluations: {
+        'eval-concurrent-a': { evaluationId: 'eval-concurrent-a', userId, willId: willAId, snapshotHash: hashA, isProvisional: false, canGenerateWill: true, orderId },
+        'eval-concurrent-b': { evaluationId: 'eval-concurrent-b', userId, willId: willBId, snapshotHash: hashB, isProvisional: false, canGenerateWill: true, orderId }
       }
     });
 
     const [tokenA, tokenB] = await Promise.all([
       issuePdfIssuanceToken({
         auth: { uid: userId }, willId: willAId, orderId,
-        db: mockDb, snapshotHash: hashA, canGenerateWill: true
+        db: mockDb, snapshotHash: hashA, canGenerateWill: true, evaluationId: 'eval-concurrent-a'
       }),
       issuePdfIssuanceToken({
         auth: { uid: userId }, willId: willBId, orderId,
-        db: mockDb, snapshotHash: hashB, canGenerateWill: true
+        db: mockDb, snapshotHash: hashB, canGenerateWill: true, evaluationId: 'eval-concurrent-b'
       })
     ]);
 
@@ -534,17 +620,11 @@ describe('api/verify-download — Real Handler-Level Integration Tests', () => {
           verifiedAt: Date.now()
         }
       },
-      wills: { [willId]: mutatedWill } // Mutated in DB after token was issued!
+      wills: { [willId]: mutatedWill },
+      evaluations: { [evaluationId]: sampleEvaluation }
     });
 
-    const token = await issuePdfIssuanceToken({
-      auth: { uid: userId },
-      willId,
-      orderId,
-      db: createMockFirestore({ wills: { [willId]: sampleWill } }),
-      snapshotHash,
-      canGenerateWill: true
-    });
+    const token = await issuePdfIssuanceToken({ auth: { uid: userId }, willId, orderId, db: createMockFirestore({ wills: { [willId]: sampleWill }, evaluations: { [evaluationId]: sampleEvaluation } }), snapshotHash, canGenerateWill: true, evaluationId });
 
     const { req, res } = createMockReqRes('POST', {}, {
       orderId,
@@ -559,15 +639,8 @@ describe('api/verify-download — Real Handler-Level Integration Tests', () => {
   });
 
   it('11. Database unavailable -> fails closed with HTTP 503 ERR_DB_UNAVAILABLE', async () => {
-    const mockDb = createMockFirestore({ wills: { [willId]: sampleWill } });
-    const token = await issuePdfIssuanceToken({
-      auth: { uid: userId },
-      willId,
-      orderId,
-      db: mockDb,
-      snapshotHash,
-      canGenerateWill: true
-    });
+    const mockDb = createMockFirestore({ wills: { [willId]: sampleWill }, evaluations: { [evaluationId]: sampleEvaluation } });
+    const token = await issuePdfIssuanceToken({ auth: { uid: userId }, willId, orderId, db: mockDb, snapshotHash, canGenerateWill: true, evaluationId });
 
     const { req, res } = createMockReqRes('POST', {}, {
       orderId,
@@ -602,14 +675,7 @@ describe('api/verify-download — Real Handler-Level Integration Tests', () => {
       wills: { [willId]: sampleWill }
     });
 
-    const token = await issuePdfIssuanceToken({
-      auth: { uid: userId },
-      willId,
-      orderId,
-      db: mockDb,
-      snapshotHash,
-      canGenerateWill: true
-    });
+    const token = await issuePdfIssuanceToken({ auth: { uid: userId }, willId, orderId, db: mockDb, snapshotHash, canGenerateWill: true, evaluationId });
 
     const { req, res } = createMockReqRes('POST', {}, {
       orderId,
@@ -625,9 +691,8 @@ describe('api/verify-download — Real Handler-Level Integration Tests', () => {
     expect(res.body.willId).toBe(willId);
     expect(res.body.snapshotHash).toBe(snapshotHash);
     expect(res.body.authorizationStatus).toBe('AUTHORIZED_FOR_CLIENT_RENDER');
-    expect(res.body.isRetry).toBe(false);
 
-    // Verify retry idempotency
+    // Verify replay rejection with ERR_TOKEN_ALREADY_CONSUMED -> HTTP 409
     const retryRes = createMockReqRes('POST', {}, {
       orderId,
       willId,
@@ -636,8 +701,8 @@ describe('api/verify-download — Real Handler-Level Integration Tests', () => {
     }, { uid: userId }).res;
 
     await verifyDownloadHandler(req, retryRes, { db: mockDb, skipRateLimit: true });
-    expect(retryRes.statusCode).toBe(200);
-    expect(retryRes.body.authorized).toBe(true);
-    expect(retryRes.body.isRetry).toBe(true);
+    expect(retryRes.statusCode).toBe(409);
+    expect(retryRes.body.authorized).toBe(false);
+    expect(retryRes.body.code).toBe('ERR_TOKEN_ALREADY_CONSUMED');
   });
 });
