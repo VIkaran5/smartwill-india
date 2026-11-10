@@ -461,6 +461,15 @@ describe('Stage 4 WP4.4: Preview & Download Integration', () => {
 
     await savePdfToDevice(mockBlob, fileName);
     expect(clickSpy).toHaveBeenCalled();
+
+    // Subtest 7D: Non-AbortError error containing "cancel" in message -> does NOT suppress fallback, triggers anchor download
+    clickSpy.mockClear();
+    const cancelMsgError = new Error('Upstream network connection cancelled by server');
+    cancelMsgError.name = 'NetworkError';
+    navigator.share = vi.fn().mockRejectedValue(cancelMsgError);
+
+    await savePdfToDevice(mockBlob, fileName);
+    expect(clickSpy).toHaveBeenCalled();
   });
 
   // ── TEST 8: STEP 5 DRAFT PREVIEW ISOLATION ───────────────────────────────────

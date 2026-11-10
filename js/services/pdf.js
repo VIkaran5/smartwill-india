@@ -381,9 +381,9 @@ export async function savePdfToDevice(docOrBlob, fileName) {
         return;
       }
     } catch (err) {
-      if (err && (err.name === 'AbortError' || String(err.message || '').includes('AbortError') || String(err.message || '').toLowerCase().includes('cancel'))) {
-        // User intentionally dismissed or cancelled the mobile share sheet; respect user intent and do not force download
-        logger.info('User cancelled Web Share sheet; suppressing unwanted anchor download.');
+      if (err && (err.name === 'AbortError' || String(err.message || '').includes('AbortError'))) {
+        // User intentionally dismissed or cancelled the mobile share sheet (W3C Web Share AbortError); respect user intent and do not force download
+        logger.info('User cancelled Web Share sheet (AbortError); suppressing unwanted anchor download.');
         return;
       }
       // System error or unsupported file transfer — fall through to anchor download fallback
