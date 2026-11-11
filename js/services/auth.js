@@ -1,3 +1,4 @@
+import { resolveClientFirebaseConfig } from '../config/firebaseClientConfig.js';
 import { showToast } from '../ui/toast.js';
 import { escapeHTML } from '../utils/sanitizer.js';
 import { getState, updateState, resetState } from '../state/store.js';
@@ -26,16 +27,6 @@ async function getSessionGuardian() {
   }
   return sessionGuardianModule;
 }
-
-const firebaseConfig = {
-  apiKey: "AIzaSyAFUIL7CyBs85Wq52-3Ax87qdzi2prGbV4",
-  authDomain: "smartwill-india.firebaseapp.com",
-  projectId: "smartwill-india",
-  storageBucket: "smartwill-india.firebasestorage.app",
-  messagingSenderId: "809704555018",
-  appId: "1:809704555018:web:dfc747e0bdd796a5ad15f3",
-  measurementId: "G-HGQ9XHMEWH"
-};
 
 let firebaseApp = null;
 let firebaseAuth = null;
@@ -91,19 +82,50 @@ function loadFirebaseSDK() {
   return firebaseLoadPromise;
 }
 
-export function initAuthService() {
+export async function initAuthService() {
   if (typeof window.firebase !== 'undefined') {
     try {
-      if (!window.firebase.apps.length) {
-        firebaseApp = window.firebase.initializeApp(firebaseConfig);
+      const hostname = String(window.location && window.location.hostname || '').toLowerCase();
+      const isProductionHost = hostname === 'smartwillindia.in' || hostname === 'www.smartwillindia.in';
+      const isNonProductionHost = hostname === 'localhost' || hostname === '127.0.0.1' || hostname.endsWith('.vercel.app');
+      if (isNonProductionHost && !window.SMARTWILL_FIREBASE_CONFIG) {
+        const configResponse = await fetch('/api/public-firebase-config', {
+          method: 'GET',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { Accept: 'application/json' }
+        });
+        if (!configResponse.ok) {
+          throw new Error(`ERR_CLIENT_CONFIG_FETCH_FAILED: Firebase runtime config endpoint returned HTTP ${configResponse.status}.`);
+        }
+        window.SMARTWILL_FIREBASE_CONFIG = await configResponse.json();
+      }
+      if (!isProductionHost && !isNonProductionHost) {
+        throw new Error('ERR_UNTRUSTED_CLIENT_ORIGIN: Firebase is disabled on this hostname.');
+      }
+      // Resolve the Firebase project from the current trusted hostname.
+      // Preview/local configuration must be explicitly injected; there is no
+      // production fallback for non-production hosts.
+      const { config, env } = resolveClientFirebaseConfig();
+      if (window.firebase.apps && window.firebase.apps.length > 0) {
+        const existingApp = window.firebase.app();
+        const existingProjectId = existingApp.options && existingApp.options.projectId;
+        const existingAuthDomain = existingApp.options && existingApp.options.authDomain;
+        if (existingProjectId !== config.projectId || (config.authDomain && existingAuthDomain !== config.authDomain)) {
+          throw new Error(
+            `ERR_EXISTING_CLIENT_APP_PROJECT_MISMATCH: Existing Firebase app targets '${existingProjectId || 'UNKNOWN'}' (${existingAuthDomain || 'UNKNOWN'}), ` +
+            `but ${env} requires '${config.projectId}' (${config.authDomain}).`
+          );
+        }
+        firebaseApp = existingApp;
       } else {
-        firebaseApp = window.firebase.app();
+        firebaseApp = window.firebase.initializeApp(config);
       }
       firebaseAuth = window.firebase.auth();
       if (typeof window.firebase.firestore === 'function') {
         firebaseDb = window.firebase.firestore();
       }
-      logger.info('Firebase initialized successfully');
+      logger.info(`Firebase initialized successfully (${env}: ${config.projectId})`);
 
       // Fix 3: Properly handle redirect result — fires on page reload when
       // signInWithRedirect() is used as a fallback on mobile browsers.
@@ -144,7 +166,14 @@ export function initAuthService() {
         });
       }
     } catch (e) {
-      logger.warn('Firebase init warning', e);
+      // Fail closed: do not initialize Auth/Firestore when project selection or
+      // existing-app validation fails. Keep the rest of the page operational.
+      logger.error('[Firebase Initialization Blocked]', e && (e.message || e));
+      showToast('error', 'Authentication Unavailable', 'Secure authentication configuration is unavailable. Please try again later.');
+      firebaseApp = null;
+      firebaseAuth = null;
+      firebaseDb = null;
+      throw e;
     }
   } else {
     // 1. Render default signed-out UI buttons immediately
@@ -166,6 +195,18 @@ export function initAuthService() {
   }
 }
 
+async function ensureFirebaseAuthReady() {
+  if (firebaseAuth) return true;
+  try {
+    if (typeof window.firebase === 'undefined') await loadFirebaseSDK();
+    await initAuthService();
+    return Boolean(firebaseAuth);
+  } catch (error) {
+    logger.error('[Firebase Auth Bootstrap Failed]', error && (error.message || error));
+    return false;
+  }
+}
+
 export function updateAuthUI(user) {
   const authNavContainers = document.querySelectorAll('.auth-nav-box, .auth-nav-box-mobile');
 
@@ -177,7 +218,7 @@ export function updateAuthUI(user) {
       const photoURL = user.photoURL ? escapeHTML(user.photoURL) : `https://ui-avatars.com/api/?name=${encodeURIComponent(rawDisplayName)}&background=2563eb&color=fff`;
 
       const isUnverified = user.providerData && user.providerData[0] && user.providerData[0].providerId === 'password' && !user.emailVerified;
-      const statusBadge = isUnverified 
+      const statusBadge = isUnverified
         ? `<div class="mt-2 pt-2 flex align-center justify-between gap-2" style="border-top:1px solid var(--border-light);">
              <span class="text-xs flex align-center gap-1" style="color:#f59e0b; font-weight:600; font-size:0.75rem;">⚠️ Unverified</span>
              <button type="button" class="btn btn-gold text-xs" style="font-size:0.7rem; padding:3px 8px; border-radius:4px;" onclick="resendEmailVerificationLink()">📩 Resend Link</button>
@@ -213,10 +254,10 @@ export function updateAuthUI(user) {
           </div>
         </div>
       `;
-      
+
       const emailInput = document.getElementById('email');
       if (emailInput && !emailInput.value) emailInput.value = user.email;
-      
+
       const nameInput = document.getElementById('fullName');
       const currentState = (typeof getState === 'function') ? getState() : null;
       const draftName = currentState?.personal?.fullName;
@@ -376,8 +417,8 @@ export async function openDashboardModal() {
     const paidAmount = paidOrder ? (paidOrder.amount || 299) : 299;
     const isDiscounted = isPaid && paidAmount < 299;
 
-    const willTitle = p.fullName 
-      ? `${escapeHTML(p.fullName)}'s ${isPaid ? 'Legal Will & Testament' : 'Draft Will'}` 
+    const willTitle = p.fullName
+      ? `${escapeHTML(p.fullName)}'s ${isPaid ? 'Legal Will & Testament' : 'Draft Will'}`
       : (isPaid ? "Official Legal Will & Testament" : "Draft Legal Will & Testament");
     const assetCount = (state.assets || []).length;
     const benCount = (state.beneficiaries || []).length;
@@ -704,8 +745,8 @@ function getLocalizedAuthErrorMessage(errorCode) {
 
 export async function handleEmailSignUp(email, password, fullName) {
   if (isSubmitting) return;
-  if (!firebaseAuth) {
-    showToast('error', 'Auth Error', 'Authentication service unavailable.');
+  if (!await ensureFirebaseAuthReady()) {
+    showToast('error', 'Auth Error', 'Authentication service unavailable. Please try again later.');
     return;
   }
 
@@ -775,8 +816,8 @@ export async function handleEmailSignUp(email, password, fullName) {
 
 export async function handleEmailSignIn(email, password) {
   if (isSubmitting) return;
-  if (!firebaseAuth) {
-    showToast('error', 'Auth Error', 'Authentication service unavailable.');
+  if (!await ensureFirebaseAuthReady()) {
+    showToast('error', 'Auth Error', 'Authentication service unavailable. Please try again later.');
     return;
   }
 
@@ -836,8 +877,8 @@ export async function handleGoogleSignIn() {
   if (isSubmitting) return;
   // Upfront snapshot: ensure inputs and wizard step are securely preserved before opening any auth popup/redirect
   preserveStateBeforeRedirect();
-  if (!firebaseAuth) {
-    showToast('error', 'Auth Error', 'Authentication service unavailable.');
+  if (!await ensureFirebaseAuthReady()) {
+    showToast('error', 'Auth Error', 'Authentication service unavailable. Please try again later.');
     return;
   }
 
@@ -1005,3 +1046,13 @@ window.handleEmailSignIn = handleEmailSignIn;
 window.handleGoogleSignIn = handleGoogleSignIn;
 window.copyReferralShareLink = copyReferralShareLink;
 window.updateAuthUI = updateAuthUI;
+
+export function _resetAuthServiceForTesting() {
+  firebaseApp = null;
+  firebaseAuth = null;
+  firebaseDb = null;
+  currentUser = null;
+  authListenerAttached = false;
+  isSubmitting = false;
+  firebaseLoadPromise = null;
+}

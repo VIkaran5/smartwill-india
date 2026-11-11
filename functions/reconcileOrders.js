@@ -26,197 +26,280 @@ const functions = require('firebase-functions');
 const admin = require('firebase-admin');
 const { fetchCreditDocs, applyCreditWrites } = require('./referral-helpers');
 const { isCashfreeOrderPaymentValid, resolveCashfreeOrderStatus } = require('./cashfreePayment.cjs');
+const { getValidatedReconcileCashfreeConfig } = require('./cashfreeEnvironment.cjs');
 
-if (!admin.apps.length) { admin.initializeApp(); }
-const db = admin.firestore();
+function getReconciliationDb(overrides = {}) {
+  if (overrides.db) {
+    return overrides.db;
+  }
+  const env = overrides.env || process.env;
+  const nodeEnv = String(overrides.NODE_ENV !== undefined ? overrides.NODE_ENV : (env.NODE_ENV || '')).trim().toLowerCase();
+  const vercelEnv = String(overrides.VERCEL_ENV !== undefined ? overrides.VERCEL_ENV : (env.VERCEL_ENV || '')).trim().toLowerCase();
+  const emulatorHost = String(overrides.FIRESTORE_EMULATOR_HOST !== undefined ? overrides.FIRESTORE_EMULATOR_HOST : (env.FIRESTORE_EMULATOR_HOST || '')).trim();
+  const sdk = overrides.adminSdk || admin;
+
+  // 1. Validate every non-empty FIRESTORE_EMULATOR_HOST before runtime-mode branches
+  if (emulatorHost) {
+    // Reject non-loopback hosts in every runtime mode (production, test, development, unset, etc.)
+    const isLoopbackEmulator = /^(localhost|127\.0\.0\.1|\[::1\]):\d+$/.test(emulatorHost);
+    if (!isLoopbackEmulator) {
+      const err = new Error('ERR_UNSAFE_EMULATOR_HOST: Local Firestore Emulator must use a loopback host.');
+      err.code = 'ERR_UNSAFE_EMULATOR_HOST';
+      throw err;
+    }
+
+    // Reject emulator configuration entirely in production mode
+    const isProduction = nodeEnv === 'production' || vercelEnv === 'production';
+    if (isProduction) {
+      const err = new Error('ERR_EMULATOR_FORBIDDEN_IN_PRODUCTION: FIRESTORE_EMULATOR_HOST is strictly forbidden in production mode.');
+      err.code = 'ERR_EMULATOR_FORBIDDEN_IN_PRODUCTION';
+      throw err;
+    }
+  }
+
+  // 2. Test mode isolation: do NOT silently initialize real Admin SDK
+  if (nodeEnv === 'test') {
+    if (emulatorHost) {
+      if (!sdk.apps.length) {
+        sdk.initializeApp({ projectId: env.GCLOUD_PROJECT || 'smartwill-india-staging-65a7f' });
+      }
+      return sdk.firestore();
+    }
+    const err = new Error('ERR_TEST_MODE_REQUIRES_EMULATOR_OR_DOUBLE: Reconcile in test mode requires FIRESTORE_EMULATOR_HOST or an injected test double.');
+    err.code = 'ERR_TEST_MODE_REQUIRES_EMULATOR_OR_DOUBLE';
+    throw err;
+  }
+
+  // 3. Production / Runtime Cloud Functions invocation
+  if (!sdk.apps.length) {
+    sdk.initializeApp();
+  }
+  return sdk.firestore();
+}
 
 const STALE_THRESHOLD_MS = 30 * 60 * 1000; // 30 minutes
 const MAX_PER_RUN = 50; // cost + rate-limit protection
 
-exports.reconcileOrders = functions.pubsub
-  .schedule('every 60 minutes')
-  .onRun(async (context) => {
-    const runId = `reconcile_${Date.now()}`;
-    console.log(`[Reconcile Start] runId=${runId}`);
+async function runReconciliation(context = {}, overrides = {}) {
+  const runId = `reconcile_${Date.now()}`;
+  console.log(`[Reconcile Start] runId=${runId}`);
 
-    const cutoff = admin.firestore.Timestamp.fromMillis(Date.now() - STALE_THRESHOLD_MS);
+  // 1. Validate Cashfree environment and credentials before querying or fetching
+  let cashfreeConfig;
+  try {
+    cashfreeConfig = getValidatedReconcileCashfreeConfig(
+      overrides.env || process.env,
+      overrides.cashfree || {}
+    );
+  } catch (configErr) {
+    console.error(`[Reconcile] Cashfree configuration invalid: ${configErr.message}`);
+    return {
+      error: configErr.message,
+      code: configErr.code || 'ERR_CASHFREE_CONFIG_INVALID',
+      runId,
+      results: { reconciled: 0, failed: 0, skipped: 0 }
+    };
+  }
 
-    let staleSnap;
+  let effectiveDb;
+  try {
+    effectiveDb = getReconciliationDb(overrides);
+  } catch (dbErr) {
+    console.error(`[Reconcile] Database resolution failed: ${dbErr.message}`);
+    return {
+      error: dbErr.message,
+      code: dbErr.code || 'ERR_DB_INIT_FAILED',
+      runId,
+      results: { reconciled: 0, failed: 0, skipped: 0 }
+    };
+  }
+  const effectiveFetch = overrides.fetch || global.fetch || fetch;
+
+  const cutoff = admin.firestore.Timestamp.fromMillis(Date.now() - STALE_THRESHOLD_MS);
+
+  let staleSnap;
+  try {
+    staleSnap = await effectiveDb.collection('orders')
+      .where('status', '==', 'PENDING')
+      .where('createdAt', '<', cutoff)
+      .limit(MAX_PER_RUN)
+      .get();
+  } catch (err) {
+    console.error(`[Reconcile] Query failed: ${err.message}`);
+    return null;
+  }
+
+  if (staleSnap.empty) {
+    console.log(`[Reconcile] No stale orders. runId=${runId}`);
+    return { runId, results: { reconciled: 0, failed: 0, skipped: 0 } };
+  }
+
+  console.log(`[Reconcile] ${staleSnap.size} stale order(s). runId=${runId}`);
+
+  const results = { reconciled: 0, failed: 0, skipped: 0 };
+
+  for (const doc of staleSnap.docs) {
+    const orderId = doc.id;
+    const orderData = doc.data();
+
     try {
-      staleSnap = await db.collection('orders')
-        .where('status', '==', 'PENDING')
-        .where('createdAt', '<', cutoff)
-        .limit(MAX_PER_RUN)
-        .get();
-    } catch (err) {
-      console.error(`[Reconcile] Query failed: ${err.message}`);
-      return null;
-    }
+      const orderUrl = `${cashfreeConfig.baseUrl}/pg/orders/${encodeURIComponent(orderId)}`;
+      const cfRes = await effectiveFetch(orderUrl, {
+        method: 'GET',
+        headers: {
+          'x-client-id': cashfreeConfig.appId,
+          'x-client-secret': cashfreeConfig.secretKey,
+          'x-api-version': '2023-08-01',
+          'Content-Type': 'application/json'
+        }
+      });
 
-    if (staleSnap.empty) {
-      console.log(`[Reconcile] No stale orders. runId=${runId}`);
-      return null;
-    }
+      if (!cfRes.ok) {
+        if (cfRes.status === 404) {
+          // A confirmed Cashfree 404 means no gateway order exists. Mark
+          // the stale local order terminal and release only its own credit
+          // reservation in the same transaction.
+          const orderRef = effectiveDb.collection('orders').doc(orderId);
+          const auditRef = effectiveDb.collection('auditLogs').doc(`reconcile_${orderId}`);
+          const creditParams = {
+            payerUid: orderData.uid,
+            referredBy: orderData.referredBy || null,
+            creditRedeemed: orderData.creditRedeemed || 0,
+            isPaid: false
+          };
 
-    console.log(`[Reconcile] ${staleSnap.size} stale order(s). runId=${runId}`);
-
-    // Use same env var names as middleware.js
-    const appId = process.env.CASHFREE_CLIENT_ID || process.env.CASHFREE_APP_ID;
-    const secretKey = process.env.CASHFREE_SECRET_KEY;
-    if (!appId || !secretKey) {
-      console.error('[Reconcile] Missing Cashfree credentials (CASHFREE_APP_ID / CASHFREE_SECRET_KEY)');
-      return null;
-    }
-
-    const results = { reconciled: 0, failed: 0, skipped: 0 };
-
-    for (const doc of staleSnap.docs) {
-      const orderId = doc.id;
-      const orderData = doc.data();
-
-      try {
-        const cfRes = await fetch(`https://api.cashfree.com/pg/orders/${orderId}`, {
-          method: 'GET',
-          headers: {
-            'x-client-id': appId,
-            'x-client-secret': secretKey,
-            'x-api-version': '2023-08-01',
-            'Content-Type': 'application/json'
-          }
-        });
-
-        if (!cfRes.ok) {
-          if (cfRes.status === 404) {
-            // A confirmed Cashfree 404 means no gateway order exists. Mark
-            // the stale local order terminal and release only its own credit
-            // reservation in the same transaction.
-            const orderRef = db.collection('orders').doc(orderId);
-            const auditRef = db.collection('auditLogs').doc(`reconcile_${orderId}`);
-            const creditParams = {
-              payerUid: orderData.uid,
-              referredBy: orderData.referredBy || null,
-              creditRedeemed: orderData.creditRedeemed || 0,
-              isPaid: false
-            };
-            const didReconcile = await db.runTransaction(async (t) => {
-              const fresh = await t.get(orderRef);
-              if (!fresh.exists || fresh.data().status !== 'PENDING') return false;
-              const { payerCreditDoc, referrerCreditDoc } = await fetchCreditDocs(t, db, creditParams);
-              t.update(orderRef, {
-                status: 'FAILED',
-                failureReason: 'Cashfree order not found during reconciliation',
-                verifiedAt: admin.firestore.FieldValue.serverTimestamp(),
-                reconciledAt: admin.firestore.FieldValue.serverTimestamp()
-              });
-              t.set(auditRef, {
-                event: 'Reconciliation: FAILED (Cashfree order not found)',
-                orderId, runId, cashfreeStatus: 'NOT_FOUND', isPaid: false,
-                timestamp: admin.firestore.FieldValue.serverTimestamp()
-              }, { merge: true });
-              applyCreditWrites(t, db, admin, {
-                orderId, ...creditParams, payerCreditDoc, referrerCreditDoc
-              });
-              return true;
+          const didReconcile = await effectiveDb.runTransaction(async (t) => {
+            const fresh = await t.get(orderRef);
+            if (!fresh.exists || fresh.data().status !== 'PENDING') return false;
+            const { payerCreditDoc, referrerCreditDoc } = await fetchCreditDocs(t, effectiveDb, creditParams);
+            t.update(orderRef, {
+              status: 'FAILED',
+              failureReason: 'Cashfree order not found during reconciliation',
+              verifiedAt: admin.firestore.FieldValue.serverTimestamp(),
+              reconciledAt: admin.firestore.FieldValue.serverTimestamp()
             });
-            if (didReconcile) {
-              results.reconciled++;
-              console.warn(`[Reconcile] ${orderId} -> FAILED (Cashfree 404). runId=${runId}`);
-            } else {
-              results.skipped++;
-            }
-            continue;
+            t.set(auditRef, {
+              event: 'Reconciliation: FAILED (Cashfree order not found)',
+              orderId, runId, cashfreeStatus: 'NOT_FOUND', isPaid: false,
+              timestamp: admin.firestore.FieldValue.serverTimestamp()
+            }, { merge: true });
+            applyCreditWrites(t, effectiveDb, admin, {
+              orderId, ...creditParams, payerCreditDoc, referrerCreditDoc
+            });
+            return true;
+          });
+          if (didReconcile) {
+            results.reconciled++;
+            console.warn(`[Reconcile] ${orderId} -> FAILED (Cashfree 404). runId=${runId}`);
+          } else {
+            results.skipped++;
           }
-          console.warn(`[Reconcile] Cashfree ${cfRes.status} for ${orderId} - skipping`);
-          results.skipped++;
           continue;
         }
-
-        const cfData = await cfRes.json();
-        const cfStatus = cfData.order_status;
-
-        // Cashfree still processing - not ready to close yet
-        if (cfStatus === 'ACTIVE') { results.skipped++; continue; }
-
-        // Validate Cashfree response against immutable server-created order provenance.
-        const expectedAmount = Number(orderData.expectedAmount);
-        const hasValidOrderTerms = Number.isFinite(expectedAmount) && expectedAmount >= 0 &&
-          Number(orderData.amount) === expectedAmount && orderData.currency === 'INR';
-        const isPaid = hasValidOrderTerms && isCashfreeOrderPaymentValid(cfData, {
-          expectedAmount,
-          userId: orderData.uid,
-          orderId
-        });
-
-        const finalStatus = resolveCashfreeOrderStatus(cfData, isPaid);
-
-        const orderRef = db.collection('orders').doc(orderId);
-        const auditRef = db.collection('auditLogs').doc(`reconcile_${orderId}`);
-
-        const creditParams = {
-          payerUid: orderData.uid,
-          referredBy: orderData.referredBy || null,
-          creditRedeemed: orderData.creditRedeemed || 0,
-          isPaid
-        };
-
-        // Single transaction: status update + referral credit are one atomic commit.
-        // Transaction ordering strictly enforced: ALL reads first, then ALL writes.
-        await db.runTransaction(async (t) => {
-          // ── PHASE 1: ALL READS ──────────────────────────────────────────
-          const fresh = await t.get(orderRef);
-          // Guard: client-pull (verify-payment.js) may have resolved this
-          // concurrently. If status is no longer PENDING, skip silently.
-          if (!fresh.exists || fresh.data().status !== 'PENDING') return;
-
-          // Pre-fetch whichever credit docs the write phase will need
-          const { payerCreditDoc, referrerCreditDoc } = await fetchCreditDocs(t, db, creditParams);
-
-          // ── PHASE 2: ALL WRITES ─────────────────────────────────────────
-          t.update(orderRef, {
-            status: finalStatus,
-            amount_paid: Number(cfData.order_amount),
-            currency: cfData.order_currency,
-            cashfreeOrderId: cfData.order_id || null,
-            cashfreeCustomerId: cfData.customer_details?.customer_id || null,
-            verifiedAt: admin.firestore.FieldValue.serverTimestamp(),
-            reconciledAt: admin.firestore.FieldValue.serverTimestamp(),
-            paidAt: isPaid ? admin.firestore.FieldValue.serverTimestamp() : null
-          });
-
-          t.set(auditRef, {
-            event: `Reconciliation: ${finalStatus}`,
-            orderId, runId, cashfreeStatus: cfStatus, isPaid,
-            timestamp: admin.firestore.FieldValue.serverTimestamp()
-          }, { merge: true });
-
-          // Referral credit writes — same logic as verify-payment.js (primary path),
-          // one implementation, two callers.
-          applyCreditWrites(t, db, admin, {
-            orderId, ...creditParams, payerCreditDoc, referrerCreditDoc
-          });
-        });
-
-        console.log(`[Reconcile] ${orderId} -> ${finalStatus}. runId=${runId}`);
-        results.reconciled++;
-
-      } catch (err) {
-        console.error(`[Reconcile] Error on ${orderId}: ${err.message}`);
-        if (err.code === 'ERR_CREDIT_RESERVATION_MISMATCH') {
-          await db.collection('auditLogs').doc(`credit_reservation_${orderId}`).set({
-            event: 'Reconciliation blocked by referral credit reservation mismatch',
-            orderId,
-            uid: orderData.uid || null,
-            code: err.code,
-            runId,
-            timestamp: admin.firestore.FieldValue.serverTimestamp()
-          }, { merge: true }).catch((auditError) => {
-            console.error(`[Reconcile Credit Audit Failure] orderId=${orderId}, error=${auditError.message}`);
-          });
-        }
-        results.failed++;
+        console.warn(`[Reconcile] Cashfree ${cfRes.status} for ${orderId} - skipping`);
+        results.skipped++;
+        continue;
       }
-    }
 
-    console.log(`[Reconcile Done] runId=${runId}`, results);
-    return null;
-  });
+      const cfData = await cfRes.json();
+      const cfStatus = cfData.order_status;
+
+      // Cashfree still processing - not ready to close yet
+      if (cfStatus === 'ACTIVE') { results.skipped++; continue; }
+
+      // Validate Cashfree response against immutable server-created order provenance.
+      const expectedAmount = Number(orderData.expectedAmount);
+      const hasValidOrderTerms = Number.isFinite(expectedAmount) && expectedAmount >= 0 &&
+        Number(orderData.amount) === expectedAmount && orderData.currency === 'INR';
+      const isPaid = hasValidOrderTerms && isCashfreeOrderPaymentValid(cfData, {
+        expectedAmount,
+        userId: orderData.uid,
+        orderId
+      });
+
+      const finalStatus = resolveCashfreeOrderStatus(cfData, isPaid);
+
+      const orderRef = effectiveDb.collection('orders').doc(orderId);
+      const auditRef = effectiveDb.collection('auditLogs').doc(`reconcile_${orderId}`);
+
+      const creditParams = {
+        payerUid: orderData.uid,
+        referredBy: orderData.referredBy || null,
+        creditRedeemed: orderData.creditRedeemed || 0,
+        isPaid
+      };
+
+      // Single transaction: status update + referral credit are one atomic commit.
+      // Transaction ordering strictly enforced: ALL reads first, then ALL writes.
+      await effectiveDb.runTransaction(async (t) => {
+        // ── PHASE 1: ALL READS ──────────────────────────────────────────
+        const fresh = await t.get(orderRef);
+        // Guard: client-pull (verify-payment.js) may have resolved this
+        // concurrently. If status is no longer PENDING, skip silently.
+        if (!fresh.exists || fresh.data().status !== 'PENDING') return;
+
+        // Pre-fetch whichever credit docs the write phase will need
+        const { payerCreditDoc, referrerCreditDoc } = await fetchCreditDocs(t, effectiveDb, creditParams);
+
+        // ── PHASE 2: ALL WRITES ─────────────────────────────────────────
+        t.update(orderRef, {
+          status: finalStatus,
+          amount_paid: Number(cfData.order_amount),
+          currency: cfData.order_currency,
+          cashfreeOrderId: cfData.order_id || null,
+          cashfreeCustomerId: cfData.customer_details?.customer_id || null,
+          verifiedAt: admin.firestore.FieldValue.serverTimestamp(),
+          reconciledAt: admin.firestore.FieldValue.serverTimestamp(),
+          paidAt: isPaid ? admin.firestore.FieldValue.serverTimestamp() : null
+        });
+
+        t.set(auditRef, {
+          event: `Reconciliation: ${finalStatus}`,
+          orderId, runId, cashfreeStatus: cfStatus, isPaid,
+          timestamp: admin.firestore.FieldValue.serverTimestamp()
+        }, { merge: true });
+
+        // Referral credit writes — same logic as verify-payment.js (primary path),
+        // one implementation, two callers.
+        applyCreditWrites(t, effectiveDb, admin, {
+          orderId, ...creditParams, payerCreditDoc, referrerCreditDoc
+        });
+      });
+
+      console.log(`[Reconcile] ${orderId} -> ${finalStatus}. runId=${runId}`);
+      results.reconciled++;
+
+    } catch (err) {
+      console.error(`[Reconcile] Error on ${orderId}: ${err.message}`);
+      if (err.code === 'ERR_CREDIT_RESERVATION_MISMATCH') {
+        await effectiveDb.collection('auditLogs').doc(`credit_reservation_${orderId}`).set({
+          event: 'Reconciliation blocked by referral credit reservation mismatch',
+          orderId,
+          uid: orderData.uid || null,
+          code: err.code,
+          runId,
+          timestamp: admin.firestore.FieldValue.serverTimestamp()
+        }, { merge: true }).catch((auditError) => {
+          console.error(`[Reconcile Credit Audit Failure] orderId=${orderId}, error=${auditError.message}`);
+        });
+      }
+      results.failed++;
+    }
+  }
+
+  console.log(`[Reconcile Done] runId=${runId}`, results);
+  return { runId, results };
+}
+
+const scheduledFunction = functions.pubsub
+  .schedule('every 60 minutes')
+  .onRun((context) => runReconciliation(context));
+
+// Support both Cloud Function schedule invocation and direct test invocation
+scheduledFunction.run = (context = {}, overrides = {}) => runReconciliation(context, overrides);
+
+module.exports = {
+  reconcileOrders: scheduledFunction,
+  runReconciliation,
+  getReconciliationDb
+};

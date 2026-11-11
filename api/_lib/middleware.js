@@ -61,25 +61,193 @@ function enforcePost(req, res) {
 }
 
 /**
- * Validates Cashfree environment variables are configured.
- * Returns { appId, secretKey } or null (sends 500 response on failure).
+ * Resolves Cashfree credentials and an environment-locked gateway origin.
+ * Preview/local can only use Sandbox; Production can only use the production API.
  */
-function getCashfreeCredentials(res) {
-  const appId = process.env.CASHFREE_CLIENT_ID || process.env.CASHFREE_APP_ID;
-  const secretKey = process.env.CASHFREE_SECRET_KEY;
+function parseFirebaseConfigSafe(raw) {
+  if (raw === undefined || raw === null || raw === '') {
+    return { projectId: '' };
+  }
+  let parsed;
+  if (typeof raw === 'object') {
+    parsed = raw;
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      return { projectId: '' };
+    }
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch (err) {
+      return {
+        error: 'ERR_MALFORMED_FIREBASE_CONFIG',
+        message: 'Malformed FIREBASE_CONFIG: invalid JSON string.'
+      };
+    }
+  } else {
+    return {
+      error: 'ERR_MALFORMED_FIREBASE_CONFIG',
+      message: 'Malformed FIREBASE_CONFIG: expected JSON string or object.'
+    };
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return {
+      error: 'ERR_MALFORMED_FIREBASE_CONFIG',
+      message: 'Malformed FIREBASE_CONFIG: expected JSON object.'
+    };
+  }
+
+  const projectId = parsed.projectId ? String(parsed.projectId).trim() : '';
+  if (!projectId) {
+    return {
+      error: 'ERR_MALFORMED_FIREBASE_CONFIG',
+      message: 'Malformed FIREBASE_CONFIG: missing or empty projectId property.'
+    };
+  }
+
+  return { projectId };
+}
+
+function getValidatedCashfreeConfig(res, overrides = {}) {
+  const env = overrides.env || process.env;
+  const vercelEnv = String(overrides.VERCEL_ENV !== undefined ? overrides.VERCEL_ENV : (env.VERCEL_ENV || '')).trim().toLowerCase();
+  const nodeEnv = String(overrides.NODE_ENV !== undefined ? overrides.NODE_ENV : (env.NODE_ENV || '')).trim().toLowerCase();
+
+  const rawConfiguredUrl = overrides.baseUrl !== undefined ? overrides.baseUrl : env.CASHFREE_BASE_URL;
+  const configuredUrl = String(rawConfiguredUrl || '').trim().replace(/\/+$/, '');
+
+  const rawFirebaseConfig = overrides.FIREBASE_CONFIG !== undefined ? overrides.FIREBASE_CONFIG : env.FIREBASE_CONFIG;
+  const fbResult = parseFirebaseConfigSafe(rawFirebaseConfig);
+  if (fbResult.error) {
+    return cashfreeConfigError(res, fbResult.error, fbResult.message);
+  }
+  const firebaseProjectId = fbResult.projectId;
+
+  const gcloudProject = String(overrides.GCLOUD_PROJECT !== undefined ? overrides.GCLOUD_PROJECT : (env.GCLOUD_PROJECT || '')).trim();
+
+  // Cross-signal validation between GCLOUD_PROJECT and FIREBASE_CONFIG
+  if (gcloudProject && firebaseProjectId && gcloudProject !== firebaseProjectId) {
+    return cashfreeConfigError(res, 'ERR_ENV_CONFLICT', `Conflicting project identifiers: GCLOUD_PROJECT is '${gcloudProject}' but FIREBASE_CONFIG projectId is '${firebaseProjectId}'.`);
+  }
+
+  // Conflict Detection between VERCEL_ENV and GCLOUD_PROJECT / FIREBASE_CONFIG
+  if (vercelEnv === 'production') {
+    if (gcloudProject && gcloudProject !== 'smartwill-india') {
+      return cashfreeConfigError(res, 'ERR_ENV_CONFLICT', `Conflicting environment signals: VERCEL_ENV is 'production' but GCLOUD_PROJECT is '${gcloudProject}' (expected 'smartwill-india').`);
+    }
+    if (firebaseProjectId && firebaseProjectId !== 'smartwill-india') {
+      return cashfreeConfigError(res, 'ERR_ENV_CONFLICT', `Conflicting environment signals: VERCEL_ENV is 'production' but FIREBASE_CONFIG projectId is '${firebaseProjectId}' (expected 'smartwill-india').`);
+    }
+  }
+
+  if (vercelEnv === 'preview') {
+    const gitBranch = String(env.VERCEL_GIT_COMMIT_REF || '').trim();
+    if (gitBranch !== 'feature/wp44-preview-download-integration') {
+      return cashfreeConfigError(res, 'ERR_UNAUTHORIZED_PREVIEW_BRANCH', 'This Preview branch is not authorized to access staging services.', 403);
+    }
+    if (gcloudProject && gcloudProject !== 'smartwill-india-staging-65a7f') {
+      return cashfreeConfigError(res, 'ERR_ENV_CONFLICT', `Conflicting environment signals: VERCEL_ENV is 'preview' but GCLOUD_PROJECT is '${gcloudProject}' (expected 'smartwill-india-staging-65a7f').`);
+    }
+    if (firebaseProjectId && firebaseProjectId !== 'smartwill-india-staging-65a7f') {
+      return cashfreeConfigError(res, 'ERR_ENV_CONFLICT', `Conflicting environment signals: VERCEL_ENV is 'preview' but FIREBASE_CONFIG projectId is '${firebaseProjectId}' (expected 'smartwill-india-staging-65a7f').`);
+    }
+  }
+
+  const effectiveProject = gcloudProject || firebaseProjectId;
+  if (effectiveProject === 'smartwill-india' && vercelEnv && vercelEnv !== 'production') {
+    return cashfreeConfigError(res, 'ERR_ENV_CONFLICT', `Conflicting environment signals: Firebase project is 'smartwill-india' (production) but VERCEL_ENV is '${vercelEnv}'.`);
+  }
+  if (effectiveProject === 'smartwill-india-staging-65a7f' && vercelEnv && vercelEnv !== 'preview' && vercelEnv !== 'development') {
+    return cashfreeConfigError(res, 'ERR_ENV_CONFLICT', `Conflicting environment signals: Firebase project is 'smartwill-india-staging-65a7f' but VERCEL_ENV is '${vercelEnv}'.`);
+  }
+
+  const appId = String(overrides.appId !== undefined ? overrides.appId : (env.CASHFREE_CLIENT_ID || env.CASHFREE_APP_ID || '')).trim();
+  const secretKey = String(overrides.secretKey !== undefined ? overrides.secretKey : (env.CASHFREE_SECRET_KEY || '')).trim();
+
+  let environment;
+  let baseUrl;
+  if (vercelEnv === 'preview') {
+    environment = 'sandbox';
+    baseUrl = 'https://sandbox.cashfree.com';
+    if (configuredUrl && configuredUrl !== baseUrl) {
+      if (configuredUrl === 'https://api.cashfree.com') {
+        return cashfreeConfigError(res, 'ERR_PRODUCTION_GATEWAY_IN_SANDBOX', 'Production Cashfree gateway is strictly forbidden in Vercel Preview.');
+      }
+      return cashfreeConfigError(res, 'ERR_PREVIEW_GATEWAY_VIOLATION', 'Vercel Preview requires CASHFREE_BASE_URL=https://sandbox.cashfree.com.');
+    }
+  } else if (vercelEnv === 'production') {
+    environment = 'production';
+    baseUrl = 'https://api.cashfree.com';
+    if (configuredUrl && configuredUrl !== baseUrl) {
+      if (configuredUrl === 'https://sandbox.cashfree.com') {
+        return cashfreeConfigError(res, 'ERR_SANDBOX_GATEWAY_IN_PRODUCTION', 'Sandbox Cashfree gateway is strictly forbidden in Vercel Production.');
+      }
+      return cashfreeConfigError(res, 'ERR_PRODUCTION_GATEWAY_VIOLATION', 'Vercel Production requires CASHFREE_BASE_URL=https://api.cashfree.com.');
+    }
+  } else if (vercelEnv === 'development' || nodeEnv === 'development' || nodeEnv === 'test') {
+    if (vercelEnv === 'development' && nodeEnv === 'production') {
+      return cashfreeConfigError(res, 'ERR_ENV_ISOLATION_VIOLATION', 'Vercel development cannot run with NODE_ENV=production.');
+    }
+    if (vercelEnv && vercelEnv !== 'development') {
+      return cashfreeConfigError(res, 'ERR_INVALID_VERCEL_ENV', `Unrecognized VERCEL_ENV '${vercelEnv}'.`);
+    }
+    environment = 'development';
+    baseUrl = 'https://sandbox.cashfree.com';
+    if (configuredUrl && configuredUrl !== baseUrl) {
+      if (configuredUrl === 'https://api.cashfree.com') {
+        return cashfreeConfigError(res, 'ERR_PRODUCTION_GATEWAY_IN_SANDBOX', 'Production Cashfree gateway is strictly blocked in local/test execution.');
+      }
+      return cashfreeConfigError(res, 'ERR_LOCAL_PRODUCTION_GATEWAY_BLOCKED', 'Local execution is restricted to the Cashfree Sandbox gateway.');
+    }
+  } else {
+    return cashfreeConfigError(res, 'ERR_UNKNOWN_ENVIRONMENT', 'Payment gateway environment is not explicitly classified.');
+  }
 
   if (!appId || !secretKey) {
-    res.status(500).json({ error: 'Server misconfiguration: Payment gateway secrets are not configured.' });
-    return null;
+    return cashfreeConfigError(res, 'ERR_GATEWAY_CREDENTIALS_MISSING', 'Cashfree credentials are not configured.');
   }
-  return { appId, secretKey };
+  const isTestAppId = appId.toUpperCase().startsWith('TEST');
+  if ((environment === 'sandbox' || environment === 'development') && !isTestAppId) {
+    return cashfreeConfigError(res, 'ERR_SANDBOX_CREDENTIALS_REQUIRED', 'Sandbox requires a Cashfree TEST application ID.');
+  }
+  if (environment === 'production' && isTestAppId) {
+    return cashfreeConfigError(res, 'ERR_TEST_CREDENTIALS_IN_PRODUCTION', 'Cashfree TEST credentials are forbidden in Production.');
+  }
+
+  return { baseUrl, appId, secretKey, environment };
 }
+
+function cashfreeConfigError(res, code, error, statusCode = 500) {
+  if (res && typeof res.status === 'function' && typeof res.json === 'function') {
+    res.status(statusCode).json({ success: false, code, error });
+  }
+  return null;
+}
+
+// Backward-compatible alias; existing callers receive the validated config.
+const getCashfreeCredentials = getValidatedCashfreeConfig;
 
 /**
  * Verifies Firebase ID token from Authorization header.
  * Returns { uid, email } or null (sends 401 response on failure).
  */
 async function verifyAuth(req, res) {
+  const vercelEnv = String(process.env.VERCEL_ENV || '').trim().toLowerCase();
+  if (vercelEnv === 'preview') {
+    const gitBranch = String(process.env.VERCEL_GIT_COMMIT_REF || '').trim();
+    if (gitBranch !== 'feature/wp44-preview-download-integration') {
+      if (res && typeof res.status === 'function' && typeof res.json === 'function') {
+        res.status(403).json({
+          success: false,
+          code: 'ERR_UNAUTHORIZED_PREVIEW_BRANCH',
+          error: 'This Preview branch is not authorized to access staging services.'
+        });
+      }
+      return null;
+    }
+  }
+
   if (req && req.auth && req.auth.uid) {
     return req.auth;
   }
@@ -214,6 +382,7 @@ function _resetRateLimitStore() {
 module.exports = {
   handleCORS,
   enforcePost,
+  getValidatedCashfreeConfig,
   getCashfreeCredentials,
   verifyAuth,
   generateRequestId,

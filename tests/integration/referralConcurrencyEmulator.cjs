@@ -6,6 +6,7 @@
 //   firebase emulators:exec --only firestore "node tests/integration/referralConcurrencyEmulator.cjs"
 
 const assert = require('node:assert/strict');
+process.env.NODE_ENV = 'test';
 const fs = require('node:fs');
 const path = require('node:path');
 const admin = require('firebase-admin');
@@ -81,7 +82,7 @@ async function createOrder(uid, willId, cashfreeBehavior = 'success', tracker = 
     db: dbOverride,
     skipRateLimit: true,
     verifyAuth: async () => ({ uid, email: `${uid}@example.test` }),
-    cashfree: { appId: 'emulator-app', secretKey: 'emulator-secret' },
+    cashfree: { appId: 'TEST_emulator-app', secretKey: 'emulator-secret' },
     fetch: async (_url, options) => {
       if (tracker) tracker.calls = (tracker.calls || 0) + 1;
       const payload = JSON.parse(options.body);
@@ -110,7 +111,7 @@ async function settleOrder(uid, orderId) {
     db,
     skipRateLimit: true,
     verifyAuth: async () => ({ uid }),
-    cashfree: { appId: 'emulator-app', secretKey: 'emulator-secret' },
+    cashfree: { appId: 'TEST_emulator-app', secretKey: 'emulator-secret' },
     fetch: async () => ({
       ok: true,
       json: async () => ({

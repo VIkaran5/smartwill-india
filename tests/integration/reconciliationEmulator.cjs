@@ -26,6 +26,7 @@
  */
 
 const assert = require('node:assert/strict');
+process.env.NODE_ENV = 'test';
 const crypto = require('crypto');
 const admin = require('firebase-admin');
 

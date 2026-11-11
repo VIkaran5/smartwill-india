@@ -1,20 +1,28 @@
 const { db } = require('./_lib/firebase');
-const { handleCORS, enforcePost, getCashfreeCredentials, verifyAuth, generateRequestId, checkRateLimit } = require('./_lib/middleware');
+const { handleCORS, enforcePost, getValidatedCashfreeConfig, verifyAuth, generateRequestId, checkRateLimit } = require('./_lib/middleware');
 const { fetchCreditDocs, applyCreditWrites } = require('./_lib/referral-helpers');
 const { validateVerifyPaymentPayload } = require('./_lib/validation/verifyPaymentSchema');
 const { sendTransactionEmail } = require('./email');
 const { isCashfreeOrderPaymentValid, resolveCashfreeOrderStatus } = require('../functions/cashfreePayment.cjs');
 
 module.exports = async function handler(req, res, testDeps = {}) {
-  const effectiveDb = testDeps.db !== undefined ? testDeps.db : db;
-  const effectiveFetch = testDeps.fetch || fetch;
+  const hasBodyInjection = Boolean(req && req.body && typeof req.body === 'object' && 'testDeps' in req.body);
+  const hasQueryInjection = Boolean(req && req.query && typeof req.query === 'object' && 'testDeps' in req.query);
+  const hasHeaderInjection = Boolean(req && req.headers && Object.keys(req.headers).some((name) => ['x-test-deps', 'test-deps'].includes(name.toLowerCase())));
+  if (hasBodyInjection || hasQueryInjection || hasHeaderInjection) {
+    return res.status(400).json({ success: false, code: 'ERR_TEST_INJECTION_REJECTED', error: 'Test dependency injection via HTTP is prohibited.' });
+  }
+
+  const effectiveTestDeps = process.env.NODE_ENV === 'test' && !process.env.VERCEL_ENV ? (testDeps || {}) : {};
+  const effectiveDb = effectiveTestDeps.db !== undefined ? effectiveTestDeps.db : db;
+  const effectiveFetch = effectiveTestDeps.fetch || fetch;
 
   // 1. CORS
   if (handleCORS(req, res)) return res.status(200).end();
   if (enforcePost(req, res)) return;
 
-  // 2. Cashfree credentials check
-  const cashfree = testDeps.cashfree || getCashfreeCredentials(res);
+  // 2. Cashfree credentials check — always validate, even when testDeps.cashfree is supplied
+  const cashfree = getValidatedCashfreeConfig(res, effectiveTestDeps.cashfree);
   if (!cashfree) return;
 
   // 3. Zod Payload Validation
@@ -25,11 +33,11 @@ module.exports = async function handler(req, res, testDeps = {}) {
   const { orderId } = validation.data;
 
   // 4. Firebase Authentication
-  const auth = await (testDeps.verifyAuth ? testDeps.verifyAuth(req, res) : verifyAuth(req, res));
+  const auth = await (effectiveTestDeps.verifyAuth ? effectiveTestDeps.verifyAuth(req, res) : verifyAuth(req, res));
   if (!auth) return;
 
   // 4b. Rate Limiting — Max 15 verification polls per 60s per user
-  if (!testDeps.skipRateLimit && checkRateLimit(req, res, {
+  if (!effectiveTestDeps.skipRateLimit && checkRateLimit(req, res, {
     windowMs: 60000,
     max: 15,
     keyPrefix: 'verify-payment',
@@ -62,7 +70,7 @@ module.exports = async function handler(req, res, testDeps = {}) {
     }
 
     // 6. Fetch Order Status from Cashfree API
-    const response = await effectiveFetch(`https://api.cashfree.com/pg/orders/${orderId}`, {
+    const response = await effectiveFetch(`${cashfree.baseUrl}/pg/orders/${orderId}`, {
       method: 'GET',
       headers: {
         'x-client-id': cashfree.appId,
