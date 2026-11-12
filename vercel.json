@@ -3,7 +3,88 @@
   "outputDirectory": "dist",
   "cleanUrls": true,
   "trailingSlash": false,
+  "redirects": [
+    {
+      "source": "/api/public-firebase-config",
+      "has": [
+        {
+          "type": "host",
+          "value": "^(smartwillindia\\.in|www\\.smartwillindia\\.in)$"
+        }
+      ],
+      "destination": "/404",
+      "permanent": false
+    },
+    {
+      "source": "/api/public-firebase-config.json",
+      "has": [
+        {
+          "type": "host",
+          "value": "^(smartwillindia\\.in|www\\.smartwillindia\\.in)$"
+        }
+      ],
+      "destination": "/404",
+      "permanent": false
+    },
+    {
+      "source": "/_staging_config/:match*",
+      "has": [
+        {
+          "type": "host",
+          "value": "^(smartwillindia\\.in|www\\.smartwillindia\\.in)$"
+        }
+      ],
+      "destination": "/404",
+      "permanent": false
+    }
+  ],
+  "rewrites": [
+    {
+      "source": "/api/public-firebase-config",
+      "has": [
+        {
+          "type": "host",
+          "value": "^((?<subdomain>[a-zA-Z0-9_-]+)\\.vercel\\.app|localhost(:[0-9]+)?|127\\.0\\.0\\.1(:[0-9]+)?)$"
+        }
+      ],
+      "destination": "/_staging_config/public-firebase-config"
+    }
+  ],
   "headers": [
+    {
+      "source": "/_staging_config/public-firebase-config",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/json; charset=utf-8"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "no-store, max-age=0, must-revalidate"
+        },
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        }
+      ]
+    },
+    {
+      "source": "/api/public-firebase-config",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/json; charset=utf-8"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "no-store, max-age=0, must-revalidate"
+        },
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        }
+      ]
+    },
     {
       "source": "/assets/(.*)",
       "headers": [
