@@ -26,6 +26,17 @@ module.exports = async function handler(req, res, testDeps = {}) {
   const cashfree = getValidatedCashfreeConfig(res, effectiveTestDeps.cashfree);
   if (!cashfree) return;
 
+  // Resolve the browser SDK mode only from a validated gateway configuration.
+  // Reject unknown values and environment/base-URL mismatches; never default.
+  const cfMode = resolveCashfreeCheckoutMode(cashfree);
+  if (!cfMode) {
+    return res.status(503).json({
+      success: false,
+      code: 'ERR_CASHFREE_ENVIRONMENT_UNCLASSIFIED',
+      error: 'Payment gateway environment is not configured safely.'
+    });
+  }
+
   // 3. Firebase Authentication
   const auth = await (effectiveTestDeps.verifyAuth ? effectiveTestDeps.verifyAuth(req, res) : verifyAuth(req, res));
   if (!auth) return;
@@ -62,6 +73,31 @@ module.exports = async function handler(req, res, testDeps = {}) {
   const requestOrigin = (req.headers && req.headers.origin) || '';
   const isAndroid = requestOrigin === 'https://localhost' || requestOrigin === 'capacitor://localhost';
 
+  // Preview web checkout must return to the same deployment that created the
+  // Staging order. VERCEL_URL is platform-provided deployment metadata; never
+  // derive this URL from the caller-controlled Origin header.
+  let previewWebBaseUrl = null;
+  const runtimeVercelEnv = String(
+    (effectiveTestDeps.cashfree && effectiveTestDeps.cashfree.env && effectiveTestDeps.cashfree.env.VERCEL_ENV) ||
+    process.env.VERCEL_ENV || ''
+  ).trim().toLowerCase();
+  if (!isAndroid && runtimeVercelEnv === 'preview') {
+    const rawVercelUrl = (effectiveTestDeps.cashfree && effectiveTestDeps.cashfree.env && effectiveTestDeps.cashfree.env.VERCEL_URL) ||
+      process.env.VERCEL_URL;
+    const validDeploymentHost = typeof rawVercelUrl === 'string' &&
+      rawVercelUrl.length > 0 &&
+      rawVercelUrl === rawVercelUrl.trim() &&
+      !/[\\/:?#@\s]/.test(rawVercelUrl) &&
+      /^smartwill-india-[a-z0-9]+(?:-[a-z0-9]+)*-smartwillindia\.vercel\.app$/i.test(rawVercelUrl);
+    if (!validDeploymentHost) {
+      return res.status(503).json({
+        error: 'Preview checkout is unavailable because its deployment URL is not configured safely.',
+        code: 'ERR_PREVIEW_RETURN_URL_INVALID'
+      });
+    }
+    previewWebBaseUrl = `https://${rawVercelUrl.toLowerCase()}`;
+  }
+
   // 6. Create New Order & Bind to Will
   let createdOrderId = null;
   let cashfreeRequestStarted = false;
@@ -69,10 +105,11 @@ module.exports = async function handler(req, res, testDeps = {}) {
   try {
     const orderId = 'SW_' + require('crypto').randomUUID().replace(/-/g, '').slice(0, 16).toUpperCase();
     createdOrderId = orderId;
-    const appBaseUrl = 'https://www.smartwillindia.in';
+    const productionAppBaseUrl = 'https://www.smartwillindia.in';
+    const webAppBaseUrl = previewWebBaseUrl || productionAppBaseUrl;
     const returnUrl = isAndroid
-      ? `${appBaseUrl}/pay.html?order_id={order_id}`
-      : `${appBaseUrl}/app.html?order_id={order_id}`;
+      ? `${productionAppBaseUrl}/pay.html?order_id={order_id}`
+      : `${webAppBaseUrl}/app.html?order_id={order_id}`;
 
     let referredBy = null;
 
@@ -125,7 +162,8 @@ module.exports = async function handler(req, res, testDeps = {}) {
             return res.status(200).json({
               payment_session_id: order.cashfreeSessionId,
               order_id: doc.id,
-              reused: true
+              reused: true,
+              cfMode
             });
           }
           return res.status(409).json({
@@ -312,7 +350,8 @@ module.exports = async function handler(req, res, testDeps = {}) {
         return res.status(200).json({
           payment_session_id: reservationResult.paymentSessionId,
           order_id: reservationResult.orderId,
-          reused: true
+          reused: true,
+          cfMode
         });
       }
       if (reservationResult.kind === 'initializing') {
@@ -397,7 +436,8 @@ module.exports = async function handler(req, res, testDeps = {}) {
 
     return res.status(200).json({
       payment_session_id: cfResult.payment_session_id,
-      order_id: cfResult.order_id
+      order_id: cfResult.order_id,
+      cfMode
     });
   } catch (error) {
     if (createdOrderId && !cashfreeRequestStarted) {
@@ -451,3 +491,25 @@ async function releaseFailedOrderReservation(db, admin, orderId, payerUid, reaso
     }
   });
 }
+
+/**
+ * Resolve the Cashfree browser SDK mode from the validated server configuration.
+ * Local/test development intentionally uses the Sandbox SDK.
+ */
+function resolveCashfreeCheckoutMode(config) {
+  if (!config || typeof config !== 'object') return null;
+
+  if (config.environment === 'production' &&
+      config.baseUrl === 'https://api.cashfree.com') {
+    return 'production';
+  }
+
+  if ((config.environment === 'sandbox' || config.environment === 'development') &&
+      config.baseUrl === 'https://sandbox.cashfree.com') {
+    return 'sandbox';
+  }
+
+  return null;
+}
+
+module.exports.resolveCashfreeCheckoutMode = resolveCashfreeCheckoutMode;

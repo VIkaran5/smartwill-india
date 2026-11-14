@@ -11,7 +11,48 @@
 import { describe, it, expect, vi } from 'vitest';
 const { getValidatedCashfreeConfig } = require('../../api/_lib/middleware.js');
 const createOrderHandler = require('../../api/create-order.js');
+const resolveCashfreeCheckoutMode = createOrderHandler.resolveCashfreeCheckoutMode;
 const verifyPaymentHandler = require('../../api/verify-payment.js');
+
+describe('G4-09 — Fail-Closed Cashfree SDK Mode Resolution', () => {
+  it('maps validated Production configuration to Production SDK mode', () => {
+    expect(resolveCashfreeCheckoutMode({
+      environment: 'production',
+      baseUrl: 'https://api.cashfree.com'
+    })).toBe('production');
+  });
+
+  it('maps validated Sandbox configuration to Sandbox SDK mode', () => {
+    expect(resolveCashfreeCheckoutMode({
+      environment: 'sandbox',
+      baseUrl: 'https://sandbox.cashfree.com'
+    })).toBe('sandbox');
+  });
+
+  it('maps local/test development configuration to Sandbox SDK mode', () => {
+    expect(resolveCashfreeCheckoutMode({
+      environment: 'development',
+      baseUrl: 'https://sandbox.cashfree.com'
+    })).toBe('sandbox');
+  });
+
+  it.each([null, undefined, {}, { environment: null, baseUrl: 'https://sandbox.cashfree.com' }])(
+    'rejects missing or null gateway configuration (%j)',
+    (config) => {
+      expect(resolveCashfreeCheckoutMode(config)).toBeNull();
+    }
+  );
+
+  it.each([
+    { environment: 'staging', baseUrl: 'https://sandbox.cashfree.com' },
+    { environment: 'unknown', baseUrl: 'https://api.cashfree.com' },
+    { environment: 'production', baseUrl: 'https://sandbox.cashfree.com' },
+    { environment: 'sandbox', baseUrl: 'https://api.cashfree.com' },
+    { environment: 'development', baseUrl: 'https://api.cashfree.com' }
+  ])('rejects invalid environment or mismatched API base URL (%j)', (config) => {
+    expect(resolveCashfreeCheckoutMode(config)).toBeNull();
+  });
+});
 
 describe('Review 50 — Actual Cashfree Environment Routing & Handlers', () => {
   function makeMockRes() {
@@ -343,9 +384,11 @@ describe('Review 50 — Actual Cashfree Environment Routing & Handlers', () => {
     it('create-order handler dispatches exclusively to https://sandbox.cashfree.com in Preview/test', async () => {
       let interceptedUrl = null;
       let interceptedHeaders = {};
+      let interceptedPayload = null;
       const mockFetch = vi.fn(async (url, opts) => {
         interceptedUrl = url;
         interceptedHeaders = opts.headers;
+        interceptedPayload = JSON.parse(opts.body);
         return {
           ok: true,
           status: 200,
@@ -412,6 +455,14 @@ describe('Review 50 — Actual Cashfree Environment Routing & Handlers', () => {
         fetch: mockFetch,
         verifyAuth: async () => ({ uid: 'user_joseph_123', email: 'joseph@example.com' }),
         cashfree: {
+          env: {
+            VERCEL_ENV: 'preview',
+            VERCEL_GIT_COMMIT_REF: 'feature/wp44-preview-download-integration',
+            VERCEL_URL: 'smartwill-india-9nwdhqnqm-smartwillindia.vercel.app',
+            CASHFREE_BASE_URL: 'https://sandbox.cashfree.com',
+            CASHFREE_CLIENT_ID: 'TEST_APP_123456',
+            CASHFREE_SECRET_KEY: 'test_secret_key'
+          },
           baseUrl: 'https://sandbox.cashfree.com',
           appId: 'TEST_APP_123456',
           secretKey: 'test_secret_key'
@@ -423,6 +474,46 @@ describe('Review 50 — Actual Cashfree Environment Routing & Handlers', () => {
       expect(interceptedHeaders['x-client-id']).toBe('TEST_APP_123456');
       expect(res.statusCode).toBe(200);
       expect(res.body.payment_session_id).toBe('session_test_abc');
+      expect(res.body.cfMode).toBe('sandbox');
+      expect(interceptedPayload.order_meta.return_url).toBe(
+        'https://smartwill-india-9nwdhqnqm-smartwillindia.vercel.app/app.html?order_id={order_id}'
+      );
+    });
+
+    it('Preview without a valid VERCEL_URL fails before Firestore access or Cashfree dispatch', async () => {
+      const dbCollection = vi.fn();
+      const mockFetch = vi.fn();
+      const req = {
+        method: 'POST',
+        headers: { origin: 'https://preview.attacker.example' },
+        body: { willId: 'valid-will-id', name: 'Dr. Joseph Fernandes', phone: '9876543210' }
+      };
+      const res = makeMockRes();
+
+      await createOrderHandler(req, res, {
+        db: { collection: dbCollection },
+        fetch: mockFetch,
+        verifyAuth: async () => ({ uid: 'user_preview_invalid', email: 'joseph@example.com' }),
+        cashfree: {
+          env: {
+            VERCEL_ENV: 'preview',
+            VERCEL_GIT_COMMIT_REF: 'feature/wp44-preview-download-integration',
+            VERCEL_URL: 'https://attacker.example/path',
+            CASHFREE_BASE_URL: 'https://sandbox.cashfree.com',
+            CASHFREE_CLIENT_ID: 'TEST_APP_123456',
+            CASHFREE_SECRET_KEY: 'test_secret_key'
+          },
+          baseUrl: 'https://sandbox.cashfree.com',
+          appId: 'TEST_APP_123456',
+          secretKey: 'test_secret_key'
+        },
+        skipRateLimit: true
+      });
+
+      expect(res.statusCode).toBe(503);
+      expect(res.body.code).toBe('ERR_PREVIEW_RETURN_URL_INVALID');
+      expect(dbCollection).not.toHaveBeenCalled();
+      expect(mockFetch).not.toHaveBeenCalled();
     });
 
     it('create-order handler dispatches exclusively to https://api.cashfree.com in an explicitly Production-classified test environment', async () => {
@@ -514,6 +605,7 @@ describe('Review 50 — Actual Cashfree Environment Routing & Handlers', () => {
       expect(interceptedHeaders['x-client-id']).toBe('PROD_APP_99999');
       expect(res.statusCode).toBe(200);
       expect(res.body.payment_session_id).toBe('session_prod_live_abc');
+      expect(res.body.cfMode).toBe('production');
     });
 
     it('create-order handler rejects injected Production URL when environment is Sandbox/test', async () => {
@@ -710,6 +802,252 @@ describe('Review 50 — Actual Cashfree Environment Routing & Handlers', () => {
       expect(res.statusCode).toBe(200);
       expect(res.body.is_paid).toBe(true);
       expect(res.body.status).toBe('PAID');
+    });
+  });
+
+  describe('4. Pending-Order Reuse and cfMode Contract Verification', () => {
+    function makeReuseMockDb({ preDocs = [], runTxHandler = null }) {
+      const mockDocRef = {
+        set: vi.fn().mockResolvedValue({}),
+        update: vi.fn().mockResolvedValue({})
+      };
+      return {
+        collection: vi.fn((col) => {
+          if (col === 'orders') {
+            return {
+              doc: vi.fn(() => mockDocRef),
+              where: vi.fn(() => ({
+                where: vi.fn().mockReturnThis(),
+                limit: vi.fn().mockReturnThis(),
+                get: vi.fn().mockResolvedValue({
+                  empty: preDocs.length === 0,
+                  docs: preDocs
+                })
+              }))
+            };
+          }
+          if (col === 'wills') {
+            return {
+              doc: vi.fn(() => ({
+                get: vi.fn().mockResolvedValue({
+                  exists: true,
+                  data: () => ({ uid: 'user_reuse_test', fullName: 'Dr. Joseph Fernandes' })
+                })
+              }))
+            };
+          }
+          if (col === 'referralCredits') {
+            return {
+              doc: vi.fn(() => ({
+                get: vi.fn().mockResolvedValue({ exists: false, data: () => ({}) })
+              }))
+            };
+          }
+          if (col === 'orderReservations') {
+            return {
+              doc: vi.fn(() => ({
+                get: vi.fn().mockResolvedValue({ exists: false })
+              }))
+            };
+          }
+          return {
+            doc: vi.fn(() => ({
+              get: vi.fn().mockResolvedValue({ exists: false })
+            }))
+          };
+        }),
+        runTransaction: vi.fn(async (fn) => {
+          if (runTxHandler) {
+            return runTxHandler(fn);
+          }
+          const mockTx = {
+            get: vi.fn().mockResolvedValue({ exists: false, data: () => ({}) }),
+            update: vi.fn(),
+            set: vi.fn()
+          };
+          return fn(mockTx);
+        })
+      };
+    }
+
+    it('pre-transaction pending-order reuse returns cfMode: "sandbox" in Preview', async () => {
+      const mockFetch = vi.fn();
+      const mockPreDoc = {
+        id: 'SW_REUSED_PRE_SBX',
+        data: () => ({
+          cashfreeSessionId: 'sess_reused_pre_sbx',
+          status: 'PENDING',
+          willId: 'valid-will-id'
+        })
+      };
+      const mockDb = makeReuseMockDb({ preDocs: [mockPreDoc] });
+      const req = {
+        method: 'POST',
+        headers: { origin: 'https://smartwill-preview.vercel.app' },
+        body: { willId: 'valid-will-id', name: 'Dr. Joseph Fernandes', phone: '9876543210' }
+      };
+      const res = makeMockRes();
+
+      await createOrderHandler(req, res, {
+        db: mockDb,
+        fetch: mockFetch,
+        verifyAuth: async () => ({ uid: 'user_reuse_test', email: 'joseph@example.com' }),
+        cashfree: {
+          env: {
+            VERCEL_ENV: 'preview',
+            VERCEL_GIT_COMMIT_REF: 'feature/wp44-preview-download-integration',
+            VERCEL_URL: 'smartwill-india-9nwdhqnqm-smartwillindia.vercel.app',
+            CASHFREE_BASE_URL: 'https://sandbox.cashfree.com',
+            CASHFREE_CLIENT_ID: 'TEST_APP_123456',
+            CASHFREE_SECRET_KEY: 'test_secret_key'
+          },
+          baseUrl: 'https://sandbox.cashfree.com',
+          appId: 'TEST_APP_123456',
+          secretKey: 'test_secret_key'
+        },
+        skipRateLimit: true
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body.reused).toBe(true);
+      expect(res.body.order_id).toBe('SW_REUSED_PRE_SBX');
+      expect(res.body.payment_session_id).toBe('sess_reused_pre_sbx');
+      expect(res.body.cfMode).toBe('sandbox');
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(mockDb.runTransaction).not.toHaveBeenCalled();
+    });
+
+    it('pre-transaction pending-order reuse returns cfMode: "production" in Production', async () => {
+      const mockFetch = vi.fn();
+      const mockPreDoc = {
+        id: 'SW_REUSED_PRE_PROD',
+        data: () => ({
+          cashfreeSessionId: 'sess_reused_pre_prod',
+          status: 'PENDING',
+          willId: 'valid-will-id'
+        })
+      };
+      const mockDb = makeReuseMockDb({ preDocs: [mockPreDoc] });
+      const req = {
+        method: 'POST',
+        headers: { origin: 'https://www.smartwillindia.in' },
+        body: { willId: 'valid-will-id', name: 'Dr. Joseph Fernandes', phone: '9876543210' }
+      };
+      const res = makeMockRes();
+
+      await createOrderHandler(req, res, {
+        db: mockDb,
+        fetch: mockFetch,
+        verifyAuth: async () => ({ uid: 'user_reuse_test', email: 'joseph@example.com' }),
+        cashfree: {
+          env: {
+            VERCEL_ENV: 'production',
+            CASHFREE_BASE_URL: 'https://api.cashfree.com',
+            CASHFREE_CLIENT_ID: 'PROD_APP_99999',
+            CASHFREE_SECRET_KEY: 'prod_secret_key_999'
+          },
+          baseUrl: 'https://api.cashfree.com',
+          appId: 'PROD_APP_99999',
+          secretKey: 'prod_secret_key_999'
+        },
+        skipRateLimit: true
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body.reused).toBe(true);
+      expect(res.body.order_id).toBe('SW_REUSED_PRE_PROD');
+      expect(res.body.payment_session_id).toBe('sess_reused_pre_prod');
+      expect(res.body.cfMode).toBe('production');
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(mockDb.runTransaction).not.toHaveBeenCalled();
+    });
+
+    it('in-transaction pending-order reuse returns cfMode: "sandbox" in Preview', async () => {
+      const mockFetch = vi.fn();
+      const mockDb = makeReuseMockDb({
+        preDocs: [],
+        runTxHandler: async () => ({
+          kind: 'reused',
+          orderId: 'SW_REUSED_TX_SBX',
+          paymentSessionId: 'sess_reused_tx_sbx'
+        })
+      });
+      const req = {
+        method: 'POST',
+        headers: { origin: 'https://smartwill-preview.vercel.app' },
+        body: { willId: 'valid-will-id', name: 'Dr. Joseph Fernandes', phone: '9876543210' }
+      };
+      const res = makeMockRes();
+
+      await createOrderHandler(req, res, {
+        db: mockDb,
+        fetch: mockFetch,
+        verifyAuth: async () => ({ uid: 'user_reuse_test', email: 'joseph@example.com' }),
+        cashfree: {
+          env: {
+            VERCEL_ENV: 'preview',
+            VERCEL_GIT_COMMIT_REF: 'feature/wp44-preview-download-integration',
+            VERCEL_URL: 'smartwill-india-9nwdhqnqm-smartwillindia.vercel.app',
+            CASHFREE_BASE_URL: 'https://sandbox.cashfree.com',
+            CASHFREE_CLIENT_ID: 'TEST_APP_123456',
+            CASHFREE_SECRET_KEY: 'test_secret_key'
+          },
+          baseUrl: 'https://sandbox.cashfree.com',
+          appId: 'TEST_APP_123456',
+          secretKey: 'test_secret_key'
+        },
+        skipRateLimit: true
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body.reused).toBe(true);
+      expect(res.body.order_id).toBe('SW_REUSED_TX_SBX');
+      expect(res.body.payment_session_id).toBe('sess_reused_tx_sbx');
+      expect(res.body.cfMode).toBe('sandbox');
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it('in-transaction pending-order reuse returns cfMode: "production" in Production', async () => {
+      const mockFetch = vi.fn();
+      const mockDb = makeReuseMockDb({
+        preDocs: [],
+        runTxHandler: async () => ({
+          kind: 'reused',
+          orderId: 'SW_REUSED_TX_PROD',
+          paymentSessionId: 'sess_reused_tx_prod'
+        })
+      });
+      const req = {
+        method: 'POST',
+        headers: { origin: 'https://www.smartwillindia.in' },
+        body: { willId: 'valid-will-id', name: 'Dr. Joseph Fernandes', phone: '9876543210' }
+      };
+      const res = makeMockRes();
+
+      await createOrderHandler(req, res, {
+        db: mockDb,
+        fetch: mockFetch,
+        verifyAuth: async () => ({ uid: 'user_reuse_test', email: 'joseph@example.com' }),
+        cashfree: {
+          env: {
+            VERCEL_ENV: 'production',
+            CASHFREE_BASE_URL: 'https://api.cashfree.com',
+            CASHFREE_CLIENT_ID: 'PROD_APP_99999',
+            CASHFREE_SECRET_KEY: 'prod_secret_key_999'
+          },
+          baseUrl: 'https://api.cashfree.com',
+          appId: 'PROD_APP_99999',
+          secretKey: 'prod_secret_key_999'
+        },
+        skipRateLimit: true
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body.reused).toBe(true);
+      expect(res.body.order_id).toBe('SW_REUSED_TX_PROD');
+      expect(res.body.payment_session_id).toBe('sess_reused_tx_prod');
+      expect(res.body.cfMode).toBe('production');
+      expect(mockFetch).not.toHaveBeenCalled();
     });
   });
 });

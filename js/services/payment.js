@@ -98,13 +98,24 @@ export function initPaymentService() {
           }
 
           // ── Web Fallback Path: standard Cashfree JS SDK ──────────────────
+          // The backend selects the gateway and returns its validated mode.
+          // Do not silently fall back to Production (or Sandbox) if absent.
+          const checkoutMode = sessionData.cfMode;
+          if (checkoutMode !== 'sandbox' && checkoutMode !== 'production') {
+            resetPayNowBtn();
+            activeOrderSession = null;
+            showToast('error', 'Payment Configuration Error', 'Checkout environment could not be verified. Please refresh and try again.');
+            logger.error('Rejected checkout session with missing or invalid cfMode');
+            return;
+          }
+
           if (typeof window.Cashfree === 'undefined') {
             resetPayNowBtn();
             showToast('error', 'Payment Gateway Error', 'Could not initialize Cashfree checkout.');
             return;
           }
 
-          const cashfree = window.Cashfree({ mode: 'production' });
+          const cashfree = window.Cashfree({ mode: checkoutMode });
           cashfree.checkout({
             paymentSessionId: sessionData.payment_session_id,
             redirectTarget: '_self'
