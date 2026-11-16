@@ -22,13 +22,21 @@ describe('Pure Finite State Machine (FSM Engine)', () => {
       addressState: 'Maharashtra',
       addressPincode: '400001',
       phone: '9876543210',
-      email: 'ramesh@gmail.com'
+      email: 'ramesh@gmail.com',
+      govtIdType: 'PAN Card',
+      govtIdDigits: '719M'
+    },
+    authUser: {
+      email: 'ramesh@gmail.com',
+      emailVerified: true
     },
     beneficiaries: [{ id: 1, name: 'Priya' }],
     assets: [
       {
         id: 1,
-        type: 'Bank Account',
+        type: 'Bank Account / FD',
+        details: { bankName: 'HDFC Bank', last4: '1234' },
+        desc: 'HDFC Bank Savings Account',
         allocations: [{ beneficiaryId: 1, percentage: 100 }]
       }
     ],

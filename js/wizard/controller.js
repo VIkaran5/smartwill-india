@@ -189,6 +189,29 @@ export class WizardController {
       case GUARD_ERROR_CODES.ASSET_REQUIRED:
         message = t('toast.assetRequired') || 'Please add at least one asset before proceeding.';
         break;
+      case GUARD_ERROR_CODES.ASSET_EMPTY_ROW:
+        message = 'Please fill in details for the declared asset or remove the empty asset card.';
+        break;
+      case GUARD_ERROR_CODES.INVALID_ASSET_LAST4:
+        message = 'Bank account last 4 digits must be exactly 4 numbers (e.g. 4589).';
+        break;
+      case GUARD_ERROR_CODES.INVALID_ASSET_VALUE:
+        message = 'Asset estimated value must be a valid non-negative number.';
+        break;
+      case GUARD_ERROR_CODES.INCOMPLETE_PROPERTY_DETAILS:
+        message = 'Please provide property location details (locality, city or house/plot number).';
+        break;
+      case GUARD_ERROR_CODES.INCOMPLETE_ASSET_IDENTIFIER:
+        if (meta?.category === 'Bank Account / FD') {
+          message = 'Please enter the bank name (e.g. SBI, HDFC).';
+        } else if (meta?.category === 'Mutual Funds / Stocks') {
+          message = 'Please enter broker/platform name or Demat client ID/folio.';
+        } else if (meta?.category === 'Vehicle') {
+          message = 'Please enter vehicle make/model or registration number.';
+        } else {
+          message = 'Please fill in identifying details for the asset.';
+        }
+        break;
       case GUARD_ERROR_CODES.ALLOCATION_INCOMPLETE:
         message = `${t('toast.allocationError')} "${meta ? meta.assetType : 'Asset'}": ${meta ? meta.totalPercentage : 0}%. ${t('toast.allocationMustBe100')}`;
         break;
@@ -200,7 +223,21 @@ export class WizardController {
     showToast('warning', message, '');
 
     // Focus / highlight offending field if specified
-    if (field && typeof document !== 'undefined') {
+    if (meta && meta.assetId && typeof document !== 'undefined') {
+      const card = document.getElementById(`assetFields_${meta.assetId}`) || document.getElementById(`badgeName_${meta.assetId}`)?.closest('.dynamic-row');
+      if (card) {
+        card.classList.add('input-error-highlight');
+        setTimeout(() => card.classList.remove('input-error-highlight'), 3000);
+        let targetEl = null;
+        if (field) {
+          targetEl = card.querySelector(`[data-field="${field}"]`) || card.querySelector(`.${field}`);
+        }
+        if (!targetEl) {
+          targetEl = card.querySelector('input:not([type="hidden"]), select');
+        }
+        if (targetEl && typeof targetEl.focus === 'function') targetEl.focus();
+      }
+    } else if (field && typeof document !== 'undefined') {
       const el = document.getElementById(field);
       if (el) {
         el.focus();

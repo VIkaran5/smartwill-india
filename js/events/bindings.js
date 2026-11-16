@@ -1,6 +1,6 @@
 /* UI Event Listeners & Input Bindings Module */
 import { getState, updateState, resetState, recordConsent, isConsentGiven } from '../state/store.js';
-import { renderAssets } from '../render/assets.js';
+import { renderAssets, addNewAsset } from '../render/assets.js';
 import { renderBeneficiaries } from '../render/beneficiaries.js';
 import { renderAllocations } from '../render/allocations.js';
 import { renderSummary } from '../render/summary.js';
@@ -138,11 +138,7 @@ export function bindEvents() {
 
   if (addAssetBtn) {
     addAssetBtn.addEventListener('click', () => {
-      const state = getState();
-      const newId = (state.assets.length ? Math.max(...state.assets.map(a => a.id)) : 0) + 1;
-      const assets = [...state.assets, { id: newId, type: 'Bank Account / FD', desc: '', value: '' }];
-      updateState({ assets });
-      renderAssets();
+      addNewAsset();
     });
   }
 

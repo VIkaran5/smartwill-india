@@ -490,9 +490,97 @@ describe('Wizard Step Validation Guards (Pure Logic)', () => {
       expect(result.code).toBe(GUARD_ERROR_CODES.ASSET_REQUIRED);
     });
 
-    it('should pass when at least one asset is present', () => {
+    it('should reject default untouched asset card', () => {
       const result = STEP_GUARDS.ASSETS({
-        assets: [{ id: 1, type: 'Bank Account', desc: 'HDFC', value: '500000' }]
+        assets: [{ id: 1, type: 'Bank Account / FD', details: {}, desc: '', value: '' }]
+      });
+      expect(result.ok).toBe(false);
+      expect(result.code).toBe(GUARD_ERROR_CODES.ASSET_EMPTY_ROW);
+    });
+
+    it('should reject bank account with empty bank name', () => {
+      const result = STEP_GUARDS.ASSETS({
+        assets: [{ id: 1, type: 'Bank Account / FD', details: { bankName: '', last4: '1234' } }]
+      });
+      expect(result.ok).toBe(false);
+      expect(result.code).toBe(GUARD_ERROR_CODES.INCOMPLETE_ASSET_IDENTIFIER);
+    });
+
+    it('should reject bank account with invalid last-four digits', () => {
+      const result1 = STEP_GUARDS.ASSETS({
+        assets: [{ id: 1, type: 'Bank Account / FD', details: { bankName: 'SBI', last4: '12A' } }]
+      });
+      expect(result1.ok).toBe(false);
+      expect(result1.code).toBe(GUARD_ERROR_CODES.INVALID_ASSET_LAST4);
+
+      const result2 = STEP_GUARDS.ASSETS({
+        assets: [{ id: 1, type: 'Bank Account / FD', details: { bankName: 'SBI', last4: '12345' } }]
+      });
+      expect(result2.ok).toBe(false);
+      expect(result2.code).toBe(GUARD_ERROR_CODES.INVALID_ASSET_LAST4);
+    });
+
+    it('should reject property without location', () => {
+      const result = STEP_GUARDS.ASSETS({
+        assets: [{ id: 1, type: 'Property / Land', details: { propType: 'Residential Flat / Apartment', unitNo: '', locality: '', city: '' } }]
+      });
+      expect(result.ok).toBe(false);
+      expect(result.code).toBe(GUARD_ERROR_CODES.INCOMPLETE_PROPERTY_DETAILS);
+    });
+
+    it('should reject Demat with neither platform nor client ID', () => {
+      const result = STEP_GUARDS.ASSETS({
+        assets: [{ id: 1, type: 'Mutual Funds / Stocks', details: { platform: '', clientId: '' } }]
+      });
+      expect(result.ok).toBe(false);
+      expect(result.code).toBe(GUARD_ERROR_CODES.INCOMPLETE_ASSET_IDENTIFIER);
+    });
+
+    it('should reject vehicle with neither make/model nor registration', () => {
+      const result = STEP_GUARDS.ASSETS({
+        assets: [{ id: 1, type: 'Vehicle', details: { makeModel: '', regNo: '' } }]
+      });
+      expect(result.ok).toBe(false);
+      expect(result.code).toBe(GUARD_ERROR_CODES.INCOMPLETE_ASSET_IDENTIFIER);
+    });
+
+    it('should reject negative or malformed asset value', () => {
+      const resNeg = STEP_GUARDS.ASSETS({
+        assets: [{ id: 1, type: 'Bank Account / FD', details: { bankName: 'SBI' }, value: -500 }]
+      });
+      expect(resNeg.ok).toBe(false);
+      expect(resNeg.code).toBe(GUARD_ERROR_CODES.INVALID_ASSET_VALUE);
+
+      const resStr = STEP_GUARDS.ASSETS({
+        assets: [{ id: 1, type: 'Bank Account / FD', details: { bankName: 'SBI' }, value: 'invalid_val' }]
+      });
+      expect(resStr.ok).toBe(false);
+      expect(resStr.code).toBe(GUARD_ERROR_CODES.INVALID_ASSET_VALUE);
+    });
+
+    it('should reject multiple assets if one row is incomplete', () => {
+      const result = STEP_GUARDS.ASSETS({
+        assets: [
+          { id: 1, type: 'Bank Account / FD', details: { bankName: 'SBI', last4: '1234' } },
+          { id: 2, type: 'Property / Land', details: {} }
+        ]
+      });
+      expect(result.ok).toBe(false);
+    });
+
+    it('should pass when at least one asset is present and valid', () => {
+      const result = STEP_GUARDS.ASSETS({
+        assets: [{ id: 1, type: 'Bank Account', details: { bankName: 'HDFC Bank', last4: '1234' }, desc: 'HDFC', value: '500000' }]
+      });
+      expect(result.ok).toBe(true);
+    });
+
+    it('should pass when multiple assets are present and valid', () => {
+      const result = STEP_GUARDS.ASSETS({
+        assets: [
+          { id: 1, type: 'Bank Account / FD', details: { bankName: 'HDFC Bank', last4: '4589' }, value: '500000' },
+          { id: 2, type: 'Property / Land', details: { propType: 'Residential Flat / Apartment', locality: 'Banjara Hills', city: 'Hyderabad' } }
+        ]
       });
       expect(result.ok).toBe(true);
     });

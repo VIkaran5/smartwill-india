@@ -157,7 +157,7 @@ describe('State Adapter Layer (js/wizard/stateAdapter.js)', () => {
         govtIdDigits: '719M'
       },
       beneficiaries: [{ id: 1, name: 'Anil' }],
-      assets: [{ id: 1, type: 'Bank', allocations: [{ beneficiaryId: 1, percentage: 100 }] }]
+      assets: [{ id: 1, type: 'Bank Account / FD', details: { bankName: 'State Bank of India', last4: '1234' }, allocations: [{ beneficiaryId: 1, percentage: 100 }] }]
     });
 
     expect(getWizardState().uiState.currentStep).toBe(1);

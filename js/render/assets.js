@@ -7,7 +7,7 @@ import { formatIndianRupeeWords } from '../utils/formatters.js';
 
 export function getCurrentLang() {
   const state = getState();
-  const lang = (state && state.lang) || (typeof document !== 'undefined' ? document.documentElement.lang : 'en') || 'en';
+  const lang = (state && state.lang) || (typeof document !== 'undefined' && document.documentElement ? document.documentElement.lang : 'en') || 'en';
   if (lang === 'te' || lang === 'hi') return lang;
   return 'en';
 }
@@ -58,7 +58,11 @@ export const ASSET_I18N = {
       locality: 'Building / Layout / Locality',
       localityPh: 'e.g. Green View Apts, Gachibowli',
       city: 'City / District',
-      cityPh: 'e.g. Hyderabad'
+      cityPh: 'e.g. Hyderabad',
+      surveyNo: 'Survey / Khasra / CTS / Khata No. (Optional)',
+      surveyNoPh: 'e.g. Survey No. 42/A, Khata 108',
+      ownershipShare: 'Ownership Share % (Optional)',
+      ownershipSharePh: 'e.g. 100% or 50% co-owned'
     },
     mutualFunds: {
       platform: 'Broker / Platform Name',
@@ -150,7 +154,11 @@ export const ASSET_I18N = {
       locality: 'భవనం / లేఅవుట్ / ప్రాంతం',
       localityPh: 'ఉదా: గ్రీన్ వ్యూ అపార్ట్‌మెంట్స్',
       city: 'నగరం / జిల్లా',
-      cityPh: 'ఉదా: హైదరాబాద్'
+      cityPh: 'ఉదా: హైదరాబాద్',
+      surveyNo: 'సర్వే / ఖస్రా / ఖాతా నం. (ఐచ్ఛికం)',
+      surveyNoPh: 'ఉదా: సర్వే నం. 42/A',
+      ownershipShare: 'యాజమాన్య వాటా % (ఐచ్ఛికం)',
+      ownershipSharePh: 'ఉదా: 100% లేదా 50%'
     },
     mutualFunds: {
       platform: 'బ్రోకర్ / ప్లాట్‌ఫామ్ పేరు',
@@ -242,7 +250,11 @@ export const ASSET_I18N = {
       locality: 'इमारत / कॉलोनी / इलाका',
       localityPh: 'उदा: ग्रीन व्यू अपार्टमेंट्स',
       city: 'शहर / जिला',
-      cityPh: 'उदा: हैदराबाद'
+      cityPh: 'उदा: हैदराबाद',
+      surveyNo: 'सर्वे / खसरा / खाता संख्या (वैकल्पिक)',
+      surveyNoPh: 'उदा: सर्वे नं. 42/A',
+      ownershipShare: 'स्वामित्व हिस्सा % (वैकल्पिक)',
+      ownershipSharePh: 'उदा: 100% या 50%'
     },
     mutualFunds: {
       platform: 'ब्रोकर / प्लेटफॉर्म का नाम',
@@ -453,60 +465,90 @@ function bindCollationEvents(container) {
   });
 }
 
+function safeStr(val) {
+  if (typeof val === 'string') return val.trim();
+  if (typeof val === 'number' && Number.isFinite(val)) return String(val).trim();
+  return '';
+}
+
+function normalizeAssetType(type) {
+  const normalized = typeof type === 'string' ? type.trim() : type;
+  if (normalized === 'Bank Account' || normalized === 'Bank') return 'Bank Account / FD';
+  return normalized;
+}
+
 /**
  * Computes a formal, court-admissible legal description from structured fields
  */
 export function computeAssetDesc(type, details = {}) {
-  if (!details) return '';
-  switch (type) {
+  if (!details || typeof details !== 'object' || Array.isArray(details)) return '';
+  switch (normalizeAssetType(type)) {
     case 'Bank Account / FD': {
-      const { bankName = '', accType = 'Savings Account', last4 = '', branch = '' } = details;
-      if (!bankName && !last4) return details.legacyDesc || '';
-      const bPart = bankName ? `${bankName.trim()} ` : '';
+      const bankName = safeStr(details.bankName);
+      const accType = typeof details.accType === 'string' && details.accType.trim() ? details.accType.trim() : 'Savings Account';
+      const last4 = safeStr(details.last4);
+      const branch = safeStr(details.branch);
+      if (!bankName && !last4) return safeStr(details.legacyDesc);
+      const bPart = bankName ? `${bankName} ` : '';
       const aPart = accType ? `${accType} ` : 'Account ';
-      const lPart = last4 ? `ending in ${last4.trim()}` : '';
-      const brPart = branch ? `, ${branch.trim()}` : '';
+      const lPart = last4 ? `ending in ${last4}` : '';
+      const brPart = branch ? `, ${branch}` : '';
       return `${bPart}${aPart}${lPart}${brPart}`.trim();
     }
     case 'Property / Land': {
-      const { propType = 'Residential Flat / Apartment', unitNo = '', locality = '', city = '' } = details;
-      const parts = [unitNo, locality, city].map(s => (s || '').trim()).filter(Boolean).join(', ');
-      if (!parts) return details.legacyDesc || propType;
-      return `${propType} (${parts})`;
+      const propType = typeof details.propType === 'string' && details.propType.trim() ? details.propType.trim() : 'Residential Flat / Apartment';
+      const parts = [safeStr(details.unitNo), safeStr(details.locality), safeStr(details.city)].filter(Boolean).join(', ');
+      let base = parts ? `${propType} (${parts})` : (safeStr(details.legacyDesc) || propType);
+      const cleanSurvey = safeStr(details.surveyNo);
+      if (cleanSurvey) {
+        base += ` [Survey/Khasra/CTS: ${cleanSurvey}]`;
+      }
+      const cleanShare = safeStr(details.ownershipShare);
+      if (cleanShare) {
+        base += ` [Share: ${cleanShare.endsWith('%') ? cleanShare : cleanShare + '%'}]`;
+      }
+      return base;
     }
     case 'Mutual Funds / Stocks': {
-      const { platform = '', clientId = '' } = details;
-      if (!platform && !clientId) return details.legacyDesc || '';
-      const pPart = platform ? `${platform.trim()} ` : '';
-      const idPart = clientId ? `(Account/Client: ${clientId.trim()})` : '';
+      const platform = safeStr(details.platform);
+      const clientId = safeStr(details.clientId);
+      if (!platform && !clientId) return safeStr(details.legacyDesc);
+      const pPart = platform ? `${platform} ` : '';
+      const idPart = clientId ? `(Account/Client: ${clientId})` : '';
       return `${pPart}Investment Holding ${idPart}`.trim();
     }
     case 'Gold / Jewelry': {
-      const { weight = '', location = '' } = details;
-      if (!weight && !location) return details.legacyDesc || 'Gold & Jewelry';
-      const wPart = weight ? `${weight.trim()} Gold & Jewelry` : 'Gold & Jewelry';
-      const locPart = location ? ` kept at ${location.trim()}` : '';
+      const weight = safeStr(details.weight);
+      const location = safeStr(details.location);
+      if (!weight && !location) return safeStr(details.legacyDesc) || 'Gold & Jewelry';
+      const wPart = weight ? `${weight} Gold & Jewelry` : 'Gold & Jewelry';
+      const locPart = location ? ` kept at ${location}` : '';
       return `${wPart}${locPart}`.trim();
     }
     case 'Insurance Policy': {
-      const { provider = '', policyType = 'Term Life Insurance', policyNo = '' } = details;
-      if (!provider && !policyNo) return details.legacyDesc || '';
-      const pPart = provider ? `${provider.trim()} ` : '';
-      const noPart = policyNo ? ` (Policy No: ${policyNo.trim()})` : '';
+      const provider = safeStr(details.provider);
+      const policyType = typeof details.policyType === 'string' && details.policyType.trim() ? details.policyType.trim() : 'Term Life Insurance';
+      const policyNo = safeStr(details.policyNo);
+      if (!provider && !policyNo) return safeStr(details.legacyDesc);
+      const pPart = provider ? `${provider} ` : '';
+      const noPart = policyNo ? ` (Policy No: ${policyNo})` : '';
       return `${pPart}${policyType}${noPart}`.trim();
     }
     case 'Vehicle': {
-      const { vehicleType = 'Car / 4-Wheeler', makeModel = '', regNo = '' } = details;
-      if (!makeModel && !regNo) return details.legacyDesc || '';
-      const mPart = makeModel ? `${makeModel.trim()}` : vehicleType;
-      const regPart = regNo ? ` (Reg: ${regNo.trim()})` : '';
+      const vehicleType = typeof details.vehicleType === 'string' && details.vehicleType.trim() ? details.vehicleType.trim() : 'Car / 4-Wheeler';
+      const makeModel = safeStr(details.makeModel);
+      const regNo = safeStr(details.regNo);
+      if (!makeModel && !regNo) return safeStr(details.legacyDesc);
+      const mPart = makeModel || vehicleType;
+      const regPart = regNo ? ` (Reg: ${regNo})` : '';
       return `${mPart}${regPart}`.trim();
     }
     case 'Other Asset':
     default: {
-      const { assetName = '', details: moreDetails = '' } = details;
-      if (assetName && moreDetails) return `${assetName.trim()} (${moreDetails.trim()})`;
-      return (assetName || moreDetails || details.legacyDesc || '').trim();
+      const assetName = safeStr(details.assetName) || safeStr(details.title);
+      const moreDetails = safeStr(details.details);
+      if (assetName && moreDetails) return `${assetName} (${moreDetails})`;
+      return (assetName || moreDetails || safeStr(details.legacyDesc)).trim();
     }
   }
 }
@@ -515,7 +557,10 @@ export function computeAssetDesc(type, details = {}) {
  * Initializes structured details if not already present, and clears any stale dummy mock values
  */
 function ensureAssetDetails(asset) {
-  if (!asset.details || typeof asset.details !== 'object') {
+  // Normalize legacy category aliases before rendering so the correct fields,
+  // selected category, and legal preview all use the canonical category.
+  asset.type = normalizeAssetType(asset.type);
+  if (!asset.details || typeof asset.details !== 'object' || Array.isArray(asset.details)) {
     asset.details = {};
   }
   // Sanitize any legacy mock dummy data left from prior sessions
@@ -542,11 +587,11 @@ function ensureAssetDetails(asset) {
 /**
  * Generates category-specific inputs HTML in the active language
  */
-function renderFieldsHTML(asset, lang = 'en') {
+export function renderFieldsHTML(asset, lang = 'en') {
   const d = asset.details || {};
   const t = ASSET_I18N[lang] || ASSET_I18N.en;
 
-  switch (asset.type) {
+  switch (normalizeAssetType(asset.type)) {
     case 'Bank Account / FD':
       return `
         <div class="asset-field-item">
@@ -601,6 +646,16 @@ function renderFieldsHTML(asset, lang = 'en') {
           <label class="asset-field-label">${escapeHTML(t.property.city)}</label>
           <input type="text" class="form-control asset-subfield" data-field="city" data-id="${asset.id}"
             value="${escapeHTML(d.city || '')}" placeholder="${escapeHTML(t.property.cityPh)}">
+        </div>
+        <div class="asset-field-item">
+          <label class="asset-field-label">${escapeHTML(t.property.surveyNo || 'Survey / Khasra / CTS No.')}</label>
+          <input type="text" class="form-control asset-subfield" data-field="surveyNo" data-id="${asset.id}"
+            value="${escapeHTML(d.surveyNo || '')}" placeholder="${escapeHTML(t.property.surveyNoPh || 'e.g. Survey No. 42/A')}">
+        </div>
+        <div class="asset-field-item">
+          <label class="asset-field-label">${escapeHTML(t.property.ownershipShare || 'Ownership Share %')}</label>
+          <input type="text" class="form-control asset-subfield" data-field="ownershipShare" data-id="${asset.id}"
+            value="${escapeHTML(d.ownershipShare || '')}" placeholder="${escapeHTML(t.property.ownershipSharePh || 'e.g. 100% or 50%')}">
         </div>
       `;
 
@@ -891,6 +946,8 @@ export function addNewAsset(type = 'Bank Account / FD') {
     const newField = document.querySelector(`#assetFields_${newId} input`);
     if (newField) newField.focus();
   }, 50);
+
+  return newAsset;
 }
 
 export function removeAsset(id) {
