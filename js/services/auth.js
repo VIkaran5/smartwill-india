@@ -36,6 +36,40 @@ let authListenerAttached = false;
 let isSubmitting = false;
 let firebaseLoadPromise = null;
 
+export function getAuthVerificationSnapshot() {
+  if (typeof globalThis !== 'undefined' && globalThis.__authVerificationSnapshotSpy) {
+    return globalThis.__authVerificationSnapshotSpy();
+  }
+  const user = (firebaseAuth && firebaseAuth.currentUser) || currentUser;
+
+  return {
+    email: user?.email || '',
+    emailVerified: Boolean(user?.emailVerified)
+  };
+}
+
+export async function reloadAuthUser() {
+  if (typeof globalThis !== 'undefined' && globalThis.__reloadAuthUserSpy) {
+    return globalThis.__reloadAuthUserSpy();
+  }
+  const user = (firebaseAuth && firebaseAuth.currentUser) || currentUser;
+  if (user && typeof user.reload === 'function') {
+    try {
+      await user.reload();
+      currentUser = (firebaseAuth && firebaseAuth.currentUser) || user;
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('smartwill_auth_state_changed')
+        );
+      }
+      return getAuthVerificationSnapshot();
+    } catch (e) {
+      logger.warn('[Auth] Failed to reload user verification state:', e && (e.message || e));
+    }
+  }
+  return getAuthVerificationSnapshot();
+}
+
 function hasExistingAuthSession() {
   try {
     for (let i = 0; i < localStorage.length; i++) {
@@ -152,6 +186,11 @@ export async function initAuthService() {
           currentUser = user;
           window.currentUser = user;
           updateAuthUI(user);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent('smartwill_auth_state_changed')
+            );
+          }
           if (user) {
             getCloudSync().then(m => m.initUserSync(user)).catch(() => {});
             closeAuthModal();

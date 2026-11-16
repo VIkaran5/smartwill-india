@@ -161,6 +161,12 @@ export class WizardController {
       case GUARD_ERROR_CODES.INVALID_EMAIL:
         message = t('toast.invalidEmail');
         break;
+      case GUARD_ERROR_CODES.EMAIL_NOT_VERIFIED:
+        message = 'Please verify your email address before proceeding.';
+        break;
+      case GUARD_ERROR_CODES.EMAIL_ACCOUNT_MISMATCH:
+        message = 'The entered email must match your verified account email.';
+        break;
       case GUARD_ERROR_CODES.EMAIL_TYPO_WARNING:
         message = `${t('toast.emailTypo')} ${meta ? meta.suggestion : ''}`;
         break;

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
   getWizardState,
   updateWizardUiState,
@@ -8,10 +8,12 @@ import {
 } from '../../js/wizard/stateAdapter.js';
 import { WizardController } from '../../js/wizard/controller.js';
 import { validateStepGuard } from '../../js/wizard/guards.js';
+import * as authService from '../../js/services/auth.js';
 
 describe('State Adapter Layer (js/wizard/stateAdapter.js)', () => {
   beforeEach(() => {
     resetWizardState();
+    vi.restoreAllMocks();
   });
 
   it('should adapt raw store state into clean domainState and uiState', () => {
@@ -20,6 +22,56 @@ describe('State Adapter Layer (js/wizard/stateAdapter.js)', () => {
     expect(wizardState.uiState).toBeDefined();
     expect(wizardState.uiState.currentStep).toBe(1);
     expect(wizardState.uiState.currentStepName).toBe('PERSONAL');
+    expect(wizardState.domainState.authUser).toBeDefined();
+  });
+
+  it('should include current authentication snapshot without persisting it into personal', () => {
+    vi.spyOn(authService, 'getAuthVerificationSnapshot').mockReturnValue({
+      email: 'test@smartwill.in',
+      emailVerified: true
+    });
+
+    const state = getWizardState();
+    expect(state.domainState.authUser.email).toBe('test@smartwill.in');
+    expect(state.domainState.authUser.emailVerified).toBe(true);
+    expect(state.domainState.personal.authUser).toBeUndefined();
+    expect(state.domainState.personal.emailVerified).toBeUndefined();
+  });
+
+  it('should reflect dynamically updated auth verification snapshot in fresh calls', () => {
+    const spy = vi.spyOn(authService, 'getAuthVerificationSnapshot');
+    spy.mockReturnValue({ email: 'user1@gmail.com', emailVerified: false });
+
+    expect(getWizardState().domainState.authUser.emailVerified).toBe(false);
+
+    spy.mockReturnValue({ email: 'user1@gmail.com', emailVerified: true });
+    expect(getWizardState().domainState.authUser.emailVerified).toBe(true);
+  });
+
+  it('should refresh authentication state via reloadAuthUser() and update authUser snapshot', async () => {
+    let verified = false;
+    const fakeUser = {
+      email: 'test@smartwill.in',
+      get emailVerified() { return verified; },
+      reload: vi.fn().mockImplementation(async () => {
+        verified = true;
+      })
+    };
+
+    vi.spyOn(authService, 'reloadAuthUser').mockImplementation(async () => {
+      await fakeUser.reload();
+      return { email: fakeUser.email, emailVerified: fakeUser.emailVerified };
+    });
+    vi.spyOn(authService, 'getAuthVerificationSnapshot').mockImplementation(() => ({
+      email: fakeUser.email,
+      emailVerified: fakeUser.emailVerified
+    }));
+
+    expect(getWizardState().domainState.authUser.emailVerified).toBe(false);
+
+    await authService.reloadAuthUser();
+    expect(fakeUser.reload).toHaveBeenCalled();
+    expect(getWizardState().domainState.authUser.emailVerified).toBe(true);
   });
 
   it('should update uiState without altering domain objects', () => {
@@ -91,12 +143,18 @@ describe('State Adapter Layer (js/wizard/stateAdapter.js)', () => {
    * SCENARIO B: Rapid Navigation Stress Test
    * ------------------------------------------------------------- */
   it('Scenario B: Rapid navigation sequence (NEXT -> NEXT -> PREV -> NEXT)', () => {
-    // Seed valid domain data so forward guards pass
+    vi.spyOn(authService, 'getAuthVerificationSnapshot').mockReturnValue({
+      email: 'kiran@gmail.com',
+      emailVerified: true
+    });
+
+    // Seed valid domain data including mandatory govtIdDigits and matching authUser
     updateWizardDomainState({
       personal: {
         fullName: 'Kiran Patel', dob: '1990-01-01', addressLine1: 'Station Road',
         addressCity: 'Ahmedabad', addressState: 'Gujarat', addressPincode: '380001',
-        phone: '9876543210', email: 'kiran@gmail.com'
+        phone: '9876543210', email: 'kiran@gmail.com', govtIdType: 'PAN Card',
+        govtIdDigits: '719M'
       },
       beneficiaries: [{ id: 1, name: 'Anil' }],
       assets: [{ id: 1, type: 'Bank', allocations: [{ beneficiaryId: 1, percentage: 100 }] }]

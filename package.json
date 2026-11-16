@@ -13,6 +13,7 @@
     "android:debug": "npm run build && npx cap copy android && cd android && .\\gradlew.bat assembleDebug",
     "android:bundle": "npm run build && npx cap copy android && cd android && .\\gradlew.bat bundleRelease",
     "test": "vitest run",
+    "test:standalone": "node tests/standalone_runner.mjs",
     "test:coverage": "vitest run --coverage",
     "test:e2e": "playwright test",
     "audit:fix": "npm audit fix"

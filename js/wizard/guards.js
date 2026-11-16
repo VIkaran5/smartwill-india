@@ -1,11 +1,14 @@
 /* Pure Side-Effect-Free Validation Guards for SmartWill Wizard
  * Returns structured validation result objects: { ok: boolean, code?: string, field?: string, meta?: object } */
 import { isValidEmailFormat, getEmailTypoWarning, isValidIndianPhone, isValidIndianPincode } from '../utils/validators.js';
+import { findCountry, validatePhone, cleanLocalPhone } from '../utils/countries.js';
 
 export const GUARD_ERROR_CODES = {
   MANDATORY_FIELDS_MISSING: 'MANDATORY_FIELDS_MISSING',
   INVALID_PHONE: 'INVALID_PHONE',
   INVALID_EMAIL: 'INVALID_EMAIL',
+  EMAIL_NOT_VERIFIED: 'EMAIL_NOT_VERIFIED',
+  EMAIL_ACCOUNT_MISMATCH: 'EMAIL_ACCOUNT_MISMATCH',
   EMAIL_TYPO_WARNING: 'EMAIL_TYPO_WARNING',
   INVALID_PINCODE: 'INVALID_PINCODE',
   PINCODE_NOT_FOUND: 'PINCODE_NOT_FOUND',
@@ -30,29 +33,29 @@ export const STEP_GUARDS = {
     const email = (p.email || '').trim();
     const idType = p.govtIdType || 'PAN Card';
 
-    if (!fullName || !dob || !line1 || !city || !stateVal || !pincode || !phone || !email) {
+    if (!fullName || !dob || !line1 || !city || !stateVal || !pincode || !phone || !email || !digits) {
       const missingField = !fullName ? 'fullName' :
                          !dob ? 'dob' :
                          !line1 ? 'addressLine1' :
                          !city ? 'addressCity' :
                          !stateVal ? 'addressState' :
                          !pincode ? 'addressPincode' :
-                         !phone ? 'phone' : 'email';
+                         !phone ? 'phone' :
+                         !email ? 'email' : 'govtIdDigits';
       return { ok: false, code: GUARD_ERROR_CODES.MANDATORY_FIELDS_MISSING, field: missingField };
     }
 
-    const isNri = Boolean(p.isNri || domainState?.isNri || (p.countryCode && p.countryCode !== '+91') || (typeof window !== 'undefined' && (sessionStorage.getItem('sw_nri_plan') === 'true' || new URLSearchParams(window.location.search).get('plan') === 'nri')));
+    const country = findCountry(p.countryCode || '+91');
+    const rawTarget = p.localPhone || p.phone || phone;
+    const localPhone = cleanLocalPhone(rawTarget, country) || rawTarget;
+    const phoneResult = validatePhone(localPhone, country);
 
-    if (isNri) {
-      const hasPlus = phone.trim().startsWith('+');
-      const cleanPhone = phone.replace(/\D/g, '');
-      if ((!hasPlus && (!p.countryCode || p.countryCode === '+91')) || cleanPhone.length < 7 || cleanPhone.length > 15) {
-        return { ok: false, code: GUARD_ERROR_CODES.INVALID_PHONE, field: 'phone' };
-      }
-    } else {
-      if (!isValidIndianPhone(phone)) {
-        return { ok: false, code: GUARD_ERROR_CODES.INVALID_PHONE, field: 'phone' };
-      }
+    if (!phoneResult.isValid) {
+      return {
+        ok: false,
+        code: GUARD_ERROR_CODES.INVALID_PHONE,
+        field: 'phone'
+      };
     }
 
     const typoWarn = getEmailTypoWarning(email);
@@ -63,6 +66,29 @@ export const STEP_GUARDS = {
     if (!isValidEmailFormat(email)) {
       return { ok: false, code: GUARD_ERROR_CODES.INVALID_EMAIL, field: 'email' };
     }
+
+    const authUser = domainState.authUser;
+
+    if (!authUser?.emailVerified) {
+      return {
+        ok: false,
+        code: GUARD_ERROR_CODES.EMAIL_NOT_VERIFIED,
+        field: 'email'
+      };
+    }
+
+    if (
+      String(authUser.email || '').trim().toLowerCase() !==
+      email.toLowerCase()
+    ) {
+      return {
+        ok: false,
+        code: GUARD_ERROR_CODES.EMAIL_ACCOUNT_MISMATCH,
+        field: 'email'
+      };
+    }
+
+    const isNri = Boolean(p.isNri || domainState?.isNri || (p.countryCode && p.countryCode !== '+91') || (typeof window !== 'undefined' && (sessionStorage.getItem('sw_nri_plan') === 'true' || new URLSearchParams(window.location.search).get('plan') === 'nri')));
 
     if (isNri) {
       if (!pincode || !/^(?=.*\d)[a-zA-Z0-9\s-]{3,10}$/.test(pincode.trim())) {

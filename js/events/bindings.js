@@ -13,7 +13,7 @@ import { escapeHTML } from '../utils/sanitizer.js';
 import { initPaymentService } from '../services/payment.js';
 import { initI18n } from '../i18n/index.js';
 import { renderLanguageSelector } from '../ui/langSelector.js';
-import { initAuthService } from '../services/auth.js';
+import { initAuthService, getAuthVerificationSnapshot, reloadAuthUser } from '../services/auth.js';
 import { showToast } from '../ui/toast.js';
 import { initDraftPreview, updateDraftContainer } from '../render/draftPreview.js';
 import { initCountryPicker, setSelectedCountry, getSelectedCountry } from '../ui/countryPicker.js';
@@ -258,6 +258,9 @@ export function bindEvents() {
     nextBtn.addEventListener('click', async () => {
       const current = getState().currentStep;
       if (current === 1) {
+        // Explicitly reload auth user to ensure latest verification state from Firebase is read
+        await reloadAuthUser().catch(() => {});
+
         const box = document.getElementById('dpdpConsentCheckbox');
         if (box && !box.checked) {
           showToast('error', 'Consent Required 🛡️', 'Please tick the DPDP Act 2023 Consent checkbox at the top to proceed.');
@@ -526,7 +529,7 @@ export function populatePersonalFields(state) {
   const btnVerify = document.getElementById('btnVerifyPincode');
   const badge = document.getElementById('pincodeStatusBadge');
   if (pinInput && p.addressPincode && /^[1-9]\d{5}$/.test(p.addressPincode)) {
-    pinInput.dataset.status = p.pincodeStatus || 'verified';
+    pinInput.dataset.status = p.pincodeStatus || 'unverified_offline';
     if (pinInput.dataset.status === 'verified') {
       if (btnVerify) {
         btnVerify.classList.add('is-verified');
@@ -536,6 +539,16 @@ export function populatePersonalFields(state) {
         badge.classList.remove('hidden');
         badge.style.color = '#10b981';
         badge.innerHTML = `✓ PIN ${escapeHTML(p.addressPincode)} Verified: <strong>${escapeHTML(p.addressCity)}, ${escapeHTML(p.addressState)}</strong>`;
+      }
+    } else if (pinInput.dataset.status === 'unverified_offline' || pinInput.dataset.status === 'unverified_fallback') {
+      if (btnVerify) {
+        btnVerify.classList.remove('is-verified');
+        btnVerify.textContent = t('form.verifyBtn') || 'Verify';
+      }
+      if (badge) {
+        badge.classList.remove('hidden');
+        badge.style.color = '#f59e0b';
+        badge.textContent = '⚠️ Unable to verify online — please check manually';
       }
     }
   }
@@ -582,6 +595,8 @@ function updateEmailTargetDisplay() {
   }
 }
 
+let pincodeRequestGeneration = 0;
+
 export async function verifyPincode(isExplicit = false) {
   const isNri = (typeof window !== 'undefined' && (sessionStorage.getItem('sw_nri_plan') === 'true' || document.getElementById('nriPlanCheckbox')?.checked));
   if (isNri) return true;
@@ -596,6 +611,9 @@ export async function verifyPincode(isExplicit = false) {
   const rawPin = pinInput.value.trim();
   const pin = rawPin.replace(/\D/g, '').slice(0, 6);
   if (pinInput.value !== pin) pinInput.value = pin;
+
+  const requestId = ++pincodeRequestGeneration;
+  const requestedPin = pin;
 
   if (!pin) {
     if (badge) badge.classList.add('hidden');
@@ -653,6 +671,7 @@ export async function verifyPincode(isExplicit = false) {
   let detectedDistrict = '';
   let detectedState = '';
   let primaryApiInvalid = false;
+  let usedFallbackApi = false;
 
   // ── Primary API: api.postalpincode.in ──
   try {
@@ -667,6 +686,7 @@ export async function verifyPincode(isExplicit = false) {
         const po = data[0].PostOffice[0];
         detectedDistrict = po.District || po.Region || po.Division || '';
         detectedState = po.State || '';
+        usedFallbackApi = false;
       } else if (data[0].Status === 'Error' || data[0].Status === 'No records') {
         primaryApiInvalid = true;
       }
@@ -676,7 +696,7 @@ export async function verifyPincode(isExplicit = false) {
   }
 
   // ── Fallback API: zippopotam.us ──
-  if (!detectedState) {
+  if (!detectedState && !primaryApiInvalid) {
     try {
       const res2 = await fetch(`https://api.zippopotam.us/IN/${pin}`);
       if (res2.ok) {
@@ -684,7 +704,7 @@ export async function verifyPincode(isExplicit = false) {
         if (data2 && data2.places && data2.places.length > 0) {
           detectedDistrict = data2.places[0]['place name'] || '';
           detectedState = data2.places[0]['state'] || '';
-          primaryApiInvalid = false;
+          usedFallbackApi = true;
         }
       } else if (res2.status === 404) {
         primaryApiInvalid = true;
@@ -694,10 +714,42 @@ export async function verifyPincode(isExplicit = false) {
     }
   }
 
+  // Stale-response race condition check
+  if (requestId !== pincodeRequestGeneration || pinInput.value.trim() !== requestedPin) {
+    return false;
+  }
+
   if (btnVerify) btnVerify.disabled = false;
 
   // ── Display Result ──
   if (detectedState) {
+    if (usedFallbackApi) {
+      pinInput.dataset.status = 'unverified_fallback';
+
+      if (badge) {
+        badge.classList.remove('hidden');
+        badge.style.color = '#f59e0b';
+        badge.textContent = '⚠️ Unable to verify online — please check manually';
+      }
+
+      if (cityInput && detectedDistrict) {
+        cityInput.value = detectedDistrict;
+      }
+
+      if (stateInput) {
+        stateInput.value = detectedState;
+      }
+
+      if (btnVerify) {
+        btnVerify.classList.remove('is-verified');
+        btnVerify.textContent = t('form.verifyBtn') || 'Verify';
+      }
+
+      saveCurrentStepInputs();
+      return true;
+    }
+
+    // Primary India Post API Success
     if (stateInput) stateInput.value = detectedState;
     if (cityInput && detectedDistrict) cityInput.value = detectedDistrict;
     pinInput.dataset.status = 'verified';
@@ -738,7 +790,7 @@ export async function verifyPincode(isExplicit = false) {
     if (badge) {
       badge.classList.remove('hidden');
       badge.style.color = '#f59e0b';
-      badge.textContent = `⚠️ PIN ${pin} could not be verified (network issue). Please double-check manually.`;
+      badge.textContent = '⚠️ Unable to verify online — please check manually';
     }
     if (btnVerify) {
       btnVerify.classList.remove('is-verified');
@@ -757,6 +809,7 @@ function setupPincodeAutoLookup() {
   if (!pinInput) return;
 
   pinInput.addEventListener('input', () => {
+    pincodeRequestGeneration++;
     const isNri = (typeof window !== 'undefined' && (sessionStorage.getItem('sw_nri_plan') === 'true' || document.getElementById('nriPlanCheckbox')?.checked));
     if (isNri) {
       const raw = pinInput.value.replace(/[^a-zA-Z0-9\s-]/g, '').slice(0, 12);
@@ -894,7 +947,9 @@ function setupGovtIdValidation() {
     if (badge) {
       badge.classList.remove('hidden');
       badge.style.color = result.isValid ? '#10b981' : '#f43f5e';
-      badge.textContent = result.message;
+      badge.textContent = result.isValid
+        ? '✓ Format Valid (Last 4)'
+        : result.message;
     }
   }
 
@@ -1022,7 +1077,7 @@ function setupMobileAndEmailValidation() {
 
       if (result.isValid) {
         phoneBadge.style.color = '#10b981';
-        phoneBadge.textContent = result.message;
+        phoneBadge.textContent = '✓ Format Valid';
       } else {
         phoneBadge.style.color = '#f43f5e';
         phoneBadge.textContent = result.message;
@@ -1030,15 +1085,15 @@ function setupMobileAndEmailValidation() {
     });
   }
 
-  if (emailInput && emailBadge) {
-    emailInput.addEventListener('input', () => {
-      const val = emailInput.value.trim();
+  function renderEmailStatus() {
+    const val = emailInput?.value.trim() || '';
 
-      if (!val) {
-        emailBadge.classList.add('hidden');
-        return;
-      }
+    if (!val) {
+      emailBadge?.classList.add('hidden');
+      return;
+    }
 
+    if (emailBadge) {
       emailBadge.classList.remove('hidden');
 
       const typoWarning = getEmailTypoWarning(val);
@@ -1048,14 +1103,57 @@ function setupMobileAndEmailValidation() {
         return;
       }
 
-      if (isValidEmailFormat(val)) {
-        emailBadge.style.color = '#10b981';
-        emailBadge.textContent = `✓ Valid Email Address (${val})`;
-      } else {
+      if (!isValidEmailFormat(val)) {
         emailBadge.style.color = '#f43f5e';
-        emailBadge.textContent = `⚠️ Please enter a valid email (e.g. ramesh@gmail.com).`;
+        emailBadge.textContent = 'Invalid email format';
+        return;
       }
-    });
+
+      const user = getAuthVerificationSnapshot();
+      if (
+        user &&
+        user.emailVerified &&
+        String(user.email || '').trim().toLowerCase() === val.toLowerCase()
+      ) {
+        emailBadge.style.cursor = 'default';
+        emailBadge.onclick = null;
+        emailBadge.style.color = '#10b981';
+        emailBadge.textContent = '✓ Email Ownership Verified';
+        return;
+      }
+
+      if (
+        user &&
+        !user.emailVerified &&
+        String(user.email || '').trim().toLowerCase() === val.toLowerCase()
+      ) {
+        emailBadge.style.color = '#f59e0b';
+        emailBadge.textContent = '✓ Format Valid — Email ownership not verified (Click to refresh)';
+        emailBadge.style.cursor = 'pointer';
+        emailBadge.onclick = async () => {
+          emailBadge.textContent = '⏳ Checking verification with Firebase...';
+          await reloadAuthUser().catch(() => {});
+          renderEmailStatus();
+        };
+        return;
+      }
+
+      emailBadge.style.cursor = 'default';
+      emailBadge.onclick = null;
+      emailBadge.style.color = '#f59e0b';
+      emailBadge.textContent = '✓ Format Valid — Email ownership not verified';
+    }
+  }
+
+  if (emailInput && emailBadge) {
+    emailInput.addEventListener('input', renderEmailStatus);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('smartwill_auth_state_changed', renderEmailStatus);
+      window.addEventListener('focus', () => {
+        reloadAuthUser().then(() => renderEmailStatus()).catch(() => {});
+      });
+    }
+    renderEmailStatus();
   }
 }
 

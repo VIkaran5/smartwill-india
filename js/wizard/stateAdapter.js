@@ -2,6 +2,7 @@
  * Adapts existing store schema to present clean domainState and uiState interfaces
  * without modifying the underlying store structure or breaking Cloud Sync / Storage. */
 import { getState, updateState, resetState as resetStore } from '../state/store.js';
+import { getAuthVerificationSnapshot } from '../services/auth.js';
 
 export function getWizardState() {
   const rawState = getState();
@@ -9,6 +10,7 @@ export function getWizardState() {
     domainState: {
       testator: rawState.personal || {},
       personal: rawState.personal || {},
+      authUser: getAuthVerificationSnapshot(),
       beneficiaries: rawState.beneficiaries || [],
       assets: rawState.assets || [],
       familyStructure: rawState.familyStructure || { children: [] },
