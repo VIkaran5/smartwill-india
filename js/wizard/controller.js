@@ -186,6 +186,48 @@ export class WizardController {
       case GUARD_ERROR_CODES.BENEFICIARY_REQUIRED:
         message = t('toast.beneficiaryRequired') || 'Please add at least one beneficiary before proceeding.';
         break;
+      case GUARD_ERROR_CODES.BENEFICIARY_EMPTY_ROW:
+        message = 'Please complete the empty beneficiary card or remove it before proceeding.';
+        break;
+      case GUARD_ERROR_CODES.BENEFICIARY_NAME_INVALID:
+        message = 'Enter the beneficiary’s full legal name using letters, spaces, apostrophes, periods or hyphens.';
+        break;
+      case GUARD_ERROR_CODES.BENEFICIARY_RELATION_INVALID:
+        if (meta?.reason === 'RELATIONSHIP_CODE_MISMATCH') {
+          message = 'The selected beneficiary relationship does not match its relationship code.';
+        } else {
+          message = 'Select a valid beneficiary relationship from the available options.';
+        }
+        break;
+      case GUARD_ERROR_CODES.BENEFICIARY_GUARDIAN_REQUIRED:
+        message = 'Enter the full name of the appointed guardian or trustee for this minor beneficiary.';
+        break;
+      case GUARD_ERROR_CODES.BENEFICIARY_PHONE_INVALID:
+        message = 'Enter a valid 10-digit Indian mobile number starting with 6, 7, 8 or 9, or leave it blank.';
+        break;
+      case GUARD_ERROR_CODES.BENEFICIARY_ID_INVALID:
+        if (meta?.idType === 'PAN Card') message = 'Enter the last 4 PAN characters as 3 digits followed by 1 letter (e.g. 567A).';
+        else if (meta?.idType) message = `Enter the last 4 ${meta.idType} characters as 4 digits.`;
+        else message = 'Select a government ID type and enter its valid last 4 characters, or leave both fields blank.';
+        break;
+      case GUARD_ERROR_CODES.BENEFICIARY_REPRESENTATION_INVALID:
+        if (meta?.reason === 'REFERENCED_CHILD_NOT_FOUND') {
+          message = 'The referenced child could not be found in your family details. Please verify the family structure.';
+        } else if (meta?.reason === 'REFERENCED_CHILD_NOT_DECEASED') {
+          message = 'Only grandchildren representing a deceased child can be selected. The referenced child is not marked deceased.';
+        } else if (meta?.reason === 'DUPLICATE_FAMILY_CHILD_ID') {
+          message = 'Your family details contain duplicate child records. Correct the family structure before continuing.';
+        } else if (meta?.reason === 'REPRESENTATION_ID_MUST_BE_STRING') {
+          message = 'Select the deceased child from the family details list. The child reference is invalid.';
+        } else if (meta?.reason === 'REPRESENTATION_CODE_NOT_PERMITTED_FOR_RELATION' || meta?.reason === 'REPRESENTATION_ID_NOT_PERMITTED_FOR_RELATION') {
+          message = 'Representation of a deceased child is only permitted for grandchildren.';
+        } else {
+          message = 'Invalid grandchild representation. A valid deceased child link and representation code are required.';
+        }
+        break;
+      case GUARD_ERROR_CODES.BENEFICIARY_DUPLICATE:
+        message = 'This beneficiary appears to duplicate an existing entry. Check the name, relationship and identifying details.';
+        break;
       case GUARD_ERROR_CODES.ASSET_REQUIRED:
         message = t('toast.assetRequired') || 'Please add at least one asset before proceeding.';
         break;
@@ -236,6 +278,28 @@ export class WizardController {
           targetEl = card.querySelector('input:not([type="hidden"]), select');
         }
         if (targetEl && typeof targetEl.focus === 'function') targetEl.focus();
+      }
+    } else if (meta?.beneficiaryId !== undefined && typeof document !== 'undefined') {
+      const card = document.getElementById(`benCard_${meta.beneficiaryId}`);
+      if (card) {
+        card.classList.add('input-error-highlight');
+        setTimeout(() => card.classList.remove('input-error-highlight'), 3000);
+        const fieldClasses = {
+          name: '.ben-name',
+          relation: '.ben-rel',
+          guardian: '.ben-guardian',
+          phone: '.ben-phone',
+          idDigits: '.ben-id-digits',
+          representsChildId: '.ben-representation-child',
+          relationshipCode: '.ben-representation-child'
+        };
+        const selector = fieldClasses[meta.fieldName];
+        if (selector) {
+          const target = Array.from(card.querySelectorAll(selector)).find(el =>
+            String(el.dataset?.id) === String(meta.beneficiaryId)
+          );
+          if (target && typeof target.focus === 'function') target.focus();
+        }
       }
     } else if (field && typeof document !== 'undefined') {
       const el = document.getElementById(field);

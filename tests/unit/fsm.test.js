@@ -30,7 +30,7 @@ describe('Pure Finite State Machine (FSM Engine)', () => {
       email: 'ramesh@gmail.com',
       emailVerified: true
     },
-    beneficiaries: [{ id: 1, name: 'Priya' }],
+    beneficiaries: [{ id: 1, name: 'Priya', relation: 'Daughter' }],
     assets: [
       {
         id: 1,
@@ -63,6 +63,24 @@ describe('Pure Finite State Machine (FSM Engine)', () => {
       expect(result.allowed).toBe(true);
       expect(result.nextStepName).toBe('BENEFICIARIES');
       expect(result.nextStepNumber).toBe(3);
+    });
+
+    it('should block NEXT from Step 3 if beneficiary relationship is missing', () => {
+      const stateWithMissingRelation = {
+        ...validDomainState,
+        beneficiaries: [{ id: 1, name: 'Priya' }]
+      };
+      const result = evaluateTransition(TRANSITION_EVENTS.NEXT, 'BENEFICIARIES', stateWithMissingRelation);
+      expect(result.allowed).toBe(false);
+      expect(result.nextStepName).toBe('BENEFICIARIES');
+      expect(result.error?.code).toBe('BENEFICIARY_RELATION_INVALID');
+    });
+
+    it('should allow NEXT from Step 3 to Step 4 when beneficiaries are valid', () => {
+      const result = evaluateTransition(TRANSITION_EVENTS.NEXT, 'BENEFICIARIES', validDomainState);
+      expect(result.allowed).toBe(true);
+      expect(result.nextStepName).toBe('ALLOCATION');
+      expect(result.nextStepNumber).toBe(4);
     });
   });
 
