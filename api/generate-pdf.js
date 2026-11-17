@@ -29,6 +29,7 @@ const {
 } = require('../functions/evidenceVerificationEngine.cjs');
 const { canonicalizeWillSnapshot } = require('../functions/willSnapshotSerializer.cjs');
 const crypto = require('crypto');
+const { validateAssetAllocations } = require('./_lib/validation/assetAllocationValidator.cjs');
 
 /**
  * Strict validator for Firestore payment timestamps.
@@ -305,7 +306,6 @@ function createGeneratePdfHandler(factoryDeps = {}) {
       const order = orderDoc.data() || {};
       const will = willDoc.data() || {};
       const evaluation = evalDoc.data() || {};
-
       // Verify Order via shared strict validation function (ChatGPT Finding 2)
       const paymentCheck = validateOrderPaymentRecord(order, {
         expectedUid: auth.uid,
@@ -380,6 +380,15 @@ function createGeneratePdfHandler(factoryDeps = {}) {
           success: false,
           code: 'ERR_EVALUATION_PROVISIONAL',
           error: 'Provisional evaluations cannot authorize final PDF generation.'
+        });
+      }
+
+      const allocationValidation = validateAssetAllocations(will);
+      if (!allocationValidation.ok) {
+        return res.status(403).json({
+          success: false,
+          code: 'ERR_INVALID_ASSET_ALLOCATIONS',
+          error: 'Asset allocations must be valid and complete before PDF issuance.'
         });
       }
 
@@ -473,7 +482,6 @@ function createGeneratePdfHandler(factoryDeps = {}) {
         const txOrder = txOrderDoc.data() || {};
         const txWill = txWillDoc.data() || {};
         const txEval = txEvalDoc.data() || {};
-
         // Re-validate EVERY payment invariant inside the transaction (Finding 2)
         const txPaymentCheck = validateOrderPaymentRecord(txOrder, {
           expectedUid: auth.uid,
@@ -500,6 +508,9 @@ function createGeneratePdfHandler(factoryDeps = {}) {
             txEval.isProvisional !== false) {
           throw new Error('ERR_EVALUATION_OWNER_MISMATCH');
         }
+
+        const txAllocationValidation = validateAssetAllocations(txWill);
+        if (!txAllocationValidation.ok) throw new Error('ERR_INVALID_ASSET_ALLOCATIONS');
 
         if (txIssuanceDoc.exists) {
           throw new Error('ERR_TOKEN_ALREADY_CONSUMED');
@@ -567,7 +578,7 @@ function createGeneratePdfHandler(factoryDeps = {}) {
         'ERR_STALE_EVALUATION_SNAPSHOT', 'ERR_UNBOUND_LEGACY_ORDER',
         'ERR_EVALUATION_NOT_FOUND', 'ERR_EVALUATION_OWNER_MISMATCH', 'ERR_EVALUATION_SNAPSHOT_MISMATCH',
         'ERR_EVALUATION_CANNOT_GENERATE', 'ERR_EVALUATION_PROVISIONAL', 'ERR_EVALUATION_ORDER_MISMATCH',
-        'ERR_TOKEN_ALREADY_CONSUMED'
+        'ERR_TOKEN_ALREADY_CONSUMED', 'ERR_INVALID_ASSET_ALLOCATIONS'
       ]);
 
       const code = knownErrors.has(err.message) ? err.message : 'ERR_PDF_ISSUANCE_FAILED';

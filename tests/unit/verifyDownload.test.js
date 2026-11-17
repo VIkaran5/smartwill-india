@@ -54,8 +54,8 @@ const defaultWill = {
   willId: defaultWillId,
   personal: { fullName: 'Rajesh Sharma', city: 'Mumbai', state: 'Maharashtra' },
   familyStructure: { maritalStatus: 'MARRIED' },
-  beneficiaries: [{ name: 'Aarav Sharma', share: 100 }],
-  assets: [{ type: 'BANK', accountNo: '12345' }]
+  beneficiaries: [{ id: 'ben-101', name: 'Aarav Sharma', relation: 'Son', share: 100 }],
+  assets: [{ id: 'asset-101', type: 'BANK', accountNo: '12345', allocations: [{ beneficiaryId: 'ben-101', percentage: 100 }] }]
 };
 
 const defaultSnapshot = canonicalizeWillSnapshot(defaultWill);
@@ -235,8 +235,8 @@ describe('api/verify-download — Real Handler-Level Integration Tests', () => {
     willId,
     personal: { fullName: 'Rajesh Sharma', city: 'Mumbai', state: 'Maharashtra' },
     familyStructure: { maritalStatus: 'MARRIED' },
-    beneficiaries: [{ name: 'Aarav Sharma', share: 100 }],
-    assets: [{ type: 'BANK', accountNo: '12345' }]
+    beneficiaries: [{ id: 'ben-101', name: 'Aarav Sharma', relation: 'Son', share: 100 }],
+    assets: [{ id: 'asset-101', type: 'BANK', accountNo: '12345', allocations: [{ beneficiaryId: 'ben-101', percentage: 100 }] }]
   };
 
   const canonicalSnapshot = canonicalizeWillSnapshot(sampleWill);
@@ -250,6 +250,21 @@ describe('api/verify-download — Real Handler-Level Integration Tests', () => {
     isProvisional: false,
     canGenerateWill: true,
     orderId
+  };
+
+  const sampleOrder = {
+    orderId,
+    uid: userId,
+    willId,
+    status: 'PAID',
+    currency: 'INR',
+    expectedAmount: 299,
+    amount: 299,
+    amount_paid: 299,
+    cashfreeOrderId: orderId,
+    cashfreeCustomerId: userId,
+    paidAt: Date.now(),
+    verifiedAt: Date.now()
   };
 
   beforeEach(() => {
@@ -595,6 +610,38 @@ describe('api/verify-download — Real Handler-Level Integration Tests', () => {
     expect(requestA.res.body.authorized).toBe(true);
     expect(requestB.res.statusCode).toBe(403);
     expect(requestB.res.body.code).toBe('ERR_ORDER_WILL_MISMATCH');
+  });
+
+  it('rejects incomplete allocations at the final client-render authorization endpoint', async () => {
+    const invalidWill = {
+      ...sampleWill,
+      assets: sampleWill.assets.map(asset => ({
+        ...asset,
+        allocations: [{ beneficiaryId: 'ben-101', percentage: 50 }]
+      }))
+    };
+    const invalidHash = crypto.createHash('sha256')
+      .update(canonicalizeWillSnapshot(invalidWill), 'utf8')
+      .digest('hex');
+    const invalidEvaluation = { ...sampleEvaluation, snapshotHash: invalidHash };
+    const mockDb = createMockFirestore({
+      orders: { [orderId]: sampleOrder },
+      wills: { [willId]: invalidWill },
+      evaluations: { [evaluationId]: invalidEvaluation }
+    });
+    const token = await issuePdfIssuanceToken({
+      auth: { uid: userId }, willId, orderId, db: mockDb,
+      snapshotHash: invalidHash, canGenerateWill: true, evaluationId
+    });
+    const { req, res } = createMockReqRes('POST', {}, {
+      orderId, willId, snapshotHash: invalidHash, pdfIssuanceToken: token
+    }, { uid: userId });
+
+    await verifyDownloadHandler(req, res, { db: mockDb, skipRateLimit: true });
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body.code).toBe('ERR_INVALID_ASSET_ALLOCATIONS');
+    expect(res.body.authorized).toBe(false);
   });
 
   it('10. Snapshot mutation after evaluation -> rejected with HTTP 409 ERR_STALE_EVALUATION_SNAPSHOT', async () => {

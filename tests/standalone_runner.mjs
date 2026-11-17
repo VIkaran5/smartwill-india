@@ -220,7 +220,8 @@ const suites = [
   'tests/unit/guards.test.js',
   'tests/unit/stateAdapter.test.js',
   'tests/unit/pincodeLookup.test.js',
-  'tests/unit/assetsValidation.test.js'
+  'tests/unit/assetsValidation.test.js',
+  'tests/unit/step4Allocation.test.js'
 ];
 
 const tempFiles = [];

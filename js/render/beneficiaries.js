@@ -5,6 +5,7 @@ import { getState, updateState } from '../state/store.js';
 import { renderGoaInheritanceDeclarations } from '../stage4/goaInheritanceDeclarations.js';
 import { escapeHTML } from '../utils/sanitizer.js';
 import { applyTranslations, currentLang } from '../i18n/index.js';
+import { normalizeBeneficiaryId } from '../wizard/guards.js';
 
 export function getCurrentLang() {
   const state = getState();
@@ -685,19 +686,73 @@ function bindBeneficiaryRowEvents() {
   document.querySelectorAll('.btn-remove-ben').forEach(el => {
     el.addEventListener('click', (e) => {
       const btn = e.target.closest('.btn-remove-ben') || e.currentTarget;
-      const id = Number(btn?.dataset?.id);
-      if (!isNaN(id)) {
+      const id = btn?.dataset?.id;
+      if (normalizeBeneficiaryId(id)) {
         removeBeneficiary(id);
       }
     });
   });
 }
 
-export function removeBeneficiary(id) {
+export function removeBeneficiary(id, userConfirmed = undefined) {
+  const targetId = normalizeBeneficiaryId(id);
+  if (!targetId) return false;
+
   const state = getState();
-  const beneficiaries = state.beneficiaries.filter(b => b.id !== id);
-  updateState({ beneficiaries });
+  const currentBeneficiaries = Array.isArray(state.beneficiaries) ? state.beneficiaries : [];
+  const target = currentBeneficiaries.find(beneficiary =>
+    normalizeBeneficiaryId(beneficiary?.id) === targetId
+  );
+  if (!target) return false;
+
+  const assets = Array.isArray(state.assets) ? state.assets : [];
+  const affectedAssets = assets.filter(asset =>
+    Array.isArray(asset?.allocations) && asset.allocations.some(allocation =>
+      normalizeBeneficiaryId(allocation?.beneficiaryId) === targetId
+    )
+  );
+
+  if (affectedAssets.length > 0 && userConfirmed !== true) {
+    if (userConfirmed === false || typeof window === 'undefined' || typeof window.confirm !== 'function') {
+      return false;
+    }
+    const impactLines = affectedAssets.map(asset => {
+      const assigned = asset.allocations
+        .filter(allocation => normalizeBeneficiaryId(allocation?.beneficiaryId) === targetId)
+        .reduce((sum, allocation) => sum + (typeof allocation.percentage === 'number' ? allocation.percentage : 0), 0);
+      const label = [asset.type, asset.desc].filter(Boolean).join(' — ') || `Asset ${asset.id}`;
+      return `• ${label}: ${assigned}%`;
+    });
+    const message = [
+      `Remove beneficiary ${target.name || targetId}?`,
+      '',
+      'This beneficiary has allocations in the following assets:',
+      ...impactLines,
+      '',
+      'Their allocations will be removed. The remaining shares will NOT be redistributed. You must complete the affected allocations in Step 4 before proceeding.',
+      '',
+      'Continue with deletion?'
+    ].join('\n');
+    if (!window.confirm(message)) return false;
+  }
+
+  const beneficiaries = currentBeneficiaries.filter(beneficiary =>
+    normalizeBeneficiaryId(beneficiary?.id) !== targetId
+  );
+  const nextAssets = assets.map(asset => {
+    if (!Array.isArray(asset?.allocations)) return asset;
+    const nextAllocations = asset.allocations.filter(allocation =>
+      normalizeBeneficiaryId(allocation?.beneficiaryId) !== targetId
+    );
+    return nextAllocations.length === asset.allocations.length
+      ? asset
+      : { ...asset, allocations: nextAllocations };
+  });
+
+  // One store dispatch updates beneficiary and allocation collections together.
+  updateState({ beneficiaries, assets: nextAssets });
   renderBeneficiaries();
+  return true;
 }
 
 // Automatically re-render if language changes while on page

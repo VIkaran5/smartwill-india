@@ -381,18 +381,17 @@ describe('Stage 4 WP4.2-B: Authoritative Backend Legal Evaluation & Issuance Tok
         motherName: 'Maria Fernandes',
         fatherName: 'Manuel Fernandes',
         occupation: 'Architect',
-        maritalStatus: 'MARRIED',
+        maritalStatus: 'SINGLE',
         pre1961Evidence: evidence
       },
       matrimonial: {
-        regimeType: 'COMMUNHAO_DOS_BENS',
+        regimeType: 'UNKNOWN',
+        isMarried: false,
         isCustomAntenuptial: false
       },
       familyStructure: {
-        maritalStatus: 'MARRIED',
-        children: [
-          { id: 'child-1', name: 'Maria Fernandes', relationship: 'DAUGHTER' }
-        ]
+        maritalStatus: 'SINGLE',
+        children: []
       },
       assetInventoryDeclaration: {
         hasAncestralProperty: false,
@@ -409,7 +408,7 @@ describe('Stage 4 WP4.2-B: Authoritative Backend Legal Evaluation & Issuance Tok
           propertyNature: 'MOIETY',
           value: 1000000,
           allocations: [
-            { beneficiaryId: 'ben-1', percentage: 50 }
+            { beneficiaryId: 'ben-1', percentage: 100 }
           ]
         }
       ],
@@ -420,7 +419,7 @@ describe('Stage 4 WP4.2-B: Authoritative Backend Legal Evaluation & Issuance Tok
       collations: [],
       hasNoCollationsDeclared: true,
       beneficiaries: [
-        { id: 'ben-1', name: 'Maria Fernandes', relationship: 'DAUGHTER', share: 50 }
+        { id: 'ben-1', name: 'Maria Fernandes', relationship: 'OTHER', share: 100 }
       ],
       residuary: {
         beneficiaries: [{ id: 'ben-1', name: 'Maria Fernandes', share: 100 }],
@@ -528,6 +527,14 @@ describe('Stage 4 WP4.2-B: Authoritative Backend Legal Evaluation & Issuance Tok
     // (breaches legal reserved quota / legitime)
     const inofficiousWillData = {
       ...validCompliantWillData,
+      // Keep this negative case explicitly within Section 83's descendants
+      // regime; the compliant baseline fixture intentionally has no forced heir.
+      familyStructure: {
+        maritalStatus: 'SINGLE',
+        children: [
+          { id: 'child-1', name: 'Maria Fernandes', relationship: 'DAUGHTER' }
+        ]
+      },
       assets: [
         {
           id: 'ast-1',
@@ -597,6 +604,32 @@ describe('Stage 4 WP4.2-B: Authoritative Backend Legal Evaluation & Issuance Tok
     expect(() => {
       verifyCryptographicContextToken(tamperedToken, 'PDF_ISSUANCE');
     }).toThrow(/ERR_INVALID_SERVER_CONTEXT_SIGNATURE/);
+  });
+
+  it('blocks PDF issuance token creation when any asset allocation is incomplete', async () => {
+    const incompleteWill = {
+      ...validCompliantWillData,
+      assets: validCompliantWillData.assets.map(asset => ({
+        ...asset,
+        allocations: [{ beneficiaryId: 'ben-1', percentage: 99 }]
+      }))
+    };
+    const { req, res } = createMockReqRes('POST', {}, {
+      willId,
+      orderId,
+      saveBeforeEvaluate: true,
+      willData: incompleteWill,
+      legalEvaluationContext
+    }, { uid: userId });
+
+    await evaluateLegalHandler(req, res);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.canGenerateWill).toBe(false);
+    expect(res.body.pdfIssuanceToken).toBeNull();
+    expect(res.body.audit.blockers).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: 'ERR_ASSET_ALLOCATION_INCOMPLETE', preventsGeneration: true })
+    ]));
   });
 
   it('5. End-to-end integration: api/verify-download verifies token & evaluation doc, records issuance, and returns it', async () => {

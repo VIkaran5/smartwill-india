@@ -228,6 +228,12 @@ export class WizardController {
       case GUARD_ERROR_CODES.BENEFICIARY_DUPLICATE:
         message = 'This beneficiary appears to duplicate an existing entry. Check the name, relationship and identifying details.';
         break;
+      case GUARD_ERROR_CODES.DUPLICATE_BENEFICIARY_ID:
+        message = 'Two beneficiary records have the same ID. Please correct the duplicate beneficiary records.';
+        break;
+      case GUARD_ERROR_CODES.EXCEEDS_MAX_BENEFICIARIES:
+        message = 'SmartWill supports a maximum of 100 beneficiary records. Please consolidate records before continuing.';
+        break;
       case GUARD_ERROR_CODES.ASSET_REQUIRED:
         message = t('toast.assetRequired') || 'Please add at least one asset before proceeding.';
         break;
@@ -256,6 +262,18 @@ export class WizardController {
         break;
       case GUARD_ERROR_CODES.ALLOCATION_INCOMPLETE:
         message = `${t('toast.allocationError')} "${meta ? meta.assetType : 'Asset'}": ${meta ? meta.totalPercentage : 0}%. ${t('toast.allocationMustBe100')}`;
+        break;
+      case GUARD_ERROR_CODES.INVALID_ALLOCATION_PERCENTAGE:
+        message = 'Each asset share must be a whole-number percentage between 1 and 100.';
+        break;
+      case GUARD_ERROR_CODES.INVALID_ALLOCATION_RECORD:
+        message = 'An asset allocation entry is malformed. Review the allocations and try again.';
+        break;
+      case GUARD_ERROR_CODES.ALLOCATION_BENEFICIARY_NOT_FOUND:
+        message = 'An asset allocation refers to a beneficiary who is no longer in the beneficiary list.';
+        break;
+      case GUARD_ERROR_CODES.DUPLICATE_ASSET_ALLOCATION:
+        message = 'A beneficiary can appear only once in each asset allocation.';
         break;
       case GUARD_ERROR_CODES.DECLARATION_REQUIRED:
         message = t('toast.confirmDeclaration');

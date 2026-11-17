@@ -9,7 +9,9 @@ import { initWizardRenderer } from './wizard/renderer.js';
 import { initWizardHistory } from './wizard/history.js';
 import { bindEvents, populatePersonalFields } from './events/bindings.js';
 import { logger } from './services/logger.js';
-import { generateWillPDF } from './services/pdf.js';
+import { generateWillPDF as rawGenerateWillPDF } from './services/pdf.js';
+import { validateDraftForPdfIssuance } from './wizard/preflightValidator.js';
+import { createSecurePdfGenerator } from './wizard/securePdfGenerator.js';
 import { showToast } from './ui/toast.js';
 import { initReviewWidget } from './ui/reviewWidget.js';
 import { trackWizardStart } from './services/analytics.js';
@@ -82,7 +84,7 @@ async function initApp() {
         try {
           downloadPdfBtn.disabled = true;
           downloadPdfBtn.textContent = '⏳ Generating PDF...';
-          await generateWillPDF(getState());
+          await secureGenerateWillPDF(getState());
           const reviewWidget = document.getElementById('willReviewWidget');
           if (reviewWidget && !localStorage.getItem('sw_user_rating')) {
             setTimeout(() => {
@@ -135,7 +137,15 @@ async function initApp() {
 // Global functions attached to window for HTML inline attribute compatibility
 window.goToStep = goToStep;
 window.validateCurrentStep = validateCurrentStep;
-window.generateWillPDF = generateWillPDF;
+export const secureGenerateWillPDF = createSecurePdfGenerator(
+  rawGenerateWillPDF,
+  validateDraftForPdfIssuance,
+  showToast
+);
+
+// Override the raw global installed by the PDF module. Auth/payment callbacks
+// and legacy inline handlers resolve this guarded function at invocation time.
+window.generateWillPDF = secureGenerateWillPDF;
 
 function initNriMode() {
   const urlParams = new URLSearchParams(window.location.search);

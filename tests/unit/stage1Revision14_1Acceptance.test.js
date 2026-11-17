@@ -2661,7 +2661,7 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
             value: 5000000,
             ownershipType: 'SELF_ACQUIRED',
             isPartitioned: true,
-            allocations: [{ beneficiaryId: 'ben-1', percentage: 50 }]
+            allocations: [{ beneficiaryId: 'ben-1', percentage: 100 }]
           }
         ],
         debts: [],
@@ -2984,7 +2984,7 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
           },
           executor: { name: 'Vikram Sharma', relation: 'Brother', address: 'New Delhi' },
           beneficiaries: [{ id: 'b-delhi-1', name: 'Pooja Sharma', relation: 'Spouse', share: 100 }],
-          assets: [{ id: 'a-delhi-1', type: 'Bank Account', description: 'Savings Account', value: 1000000, ownershipType: 'SELF_ACQUIRED', isPartitioned: true, allocations: [{ beneficiaryId: 'b-delhi-1', share: 100 }] }],
+          assets: [{ id: 'a-delhi-1', type: 'Bank Account', description: 'Savings Account', value: 1000000, ownershipType: 'SELF_ACQUIRED', isPartitioned: true, allocations: [{ beneficiaryId: 'b-delhi-1', percentage: 100 }] }],
           debts: [],
           hasNoEnforceableDebtsDeclared: true,
           lifetimeGifts: [],

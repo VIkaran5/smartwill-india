@@ -16,8 +16,8 @@ describe('Stage 4 Draft Contract, Persistence & Cloud Synchronization', () => {
     recordConsent();
   });
 
-  it('bumps CURRENT_SCHEMA_VERSION to 6', () => {
-    expect(CURRENT_SCHEMA_VERSION).toBe(6);
+  it('bumps CURRENT_SCHEMA_VERSION to 7', () => {
+    expect(CURRENT_SCHEMA_VERSION).toBe(7);
   });
 
   it('serializes Stage 4 personal metadata and inheritance declarations', () => {
@@ -56,7 +56,7 @@ describe('Stage 4 Draft Contract, Persistence & Cloud Synchronization', () => {
     };
 
     const serialized = serializeDraft(sampleState);
-    expect(serialized.schemaVersion).toBe(6);
+    expect(serialized.schemaVersion).toBe(7);
     expect(serialized.personal.pob).toBe('Margao, Goa');
     expect(serialized.personal.motherName).toBe('Maria Fernandes');
     expect(serialized.personal.occupation).toBe('Architect');

@@ -34,6 +34,7 @@ const {
 } = require('../functions/evidenceVerificationEngine.cjs');
 const { canonicalizeWillSnapshot } = require('../functions/willSnapshotSerializer.cjs');
 const { validateWillDataPayload } = require('./_lib/validation/willDataSchema');
+const { validateAssetAllocations } = require('./_lib/validation/assetAllocationValidator.cjs');
 
 /**
  * Strict allowlist of client-editable fields (Rule 1 & Final 8 Finding 4)
@@ -390,6 +391,7 @@ function createEvaluateLegalHandler({ db = defaultDb, verifyAuth = defaultVerify
         ...(isProvisional ? (clientData.personal || {}) : {}),
         authenticatedServerContext: activeContext
       };
+      const assetAllocationValidation = validateAssetAllocations(effectiveWillData);
 
       // 11. Execute Authoritative Backend Legal Evaluations
       const jurisdiction = classifyGoaJurisdiction(effectivePersonalData, activeContext);
@@ -435,6 +437,14 @@ function createEvaluateLegalHandler({ db = defaultDb, verifyAuth = defaultVerify
         effectiveWillData.hasNoCollationsDeclared !== true;
       const effectiveAuditBlockers = Array.isArray(audit.blockers) ? [...audit.blockers] : [];
       const effectiveAuditWarnings = Array.isArray(audit.warnings) ? [...audit.warnings] : [];
+      if (!assetAllocationValidation.ok) {
+        effectiveAuditBlockers.push({
+          code: assetAllocationValidation.code,
+          message: assetAllocationValidation.message,
+          preventsGeneration: true,
+          ...(assetAllocationValidation.meta ? { meta: assetAllocationValidation.meta } : {})
+        });
+      }
       if (inheritanceCalculation && Array.isArray(inheritanceCalculation.warnings)) {
         effectiveAuditWarnings.push(...inheritanceCalculation.warnings);
       }
@@ -472,6 +482,7 @@ function createEvaluateLegalHandler({ db = defaultDb, verifyAuth = defaultVerify
 
       const canGenerateWill = Boolean(
         isProvisional !== true &&
+        assetAllocationValidation.ok === true &&
         collationDeclarationIncomplete !== true &&
         inheritanceRequiresCounsel !== true &&
         (!inheritanceCalculation || inheritanceCalculation.status !== CALCULATION_STATUS.INCOMPLETE) &&

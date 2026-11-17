@@ -3,30 +3,80 @@ import { getState, updateState } from '../state/store.js';
 import { escapeHTML } from '../utils/sanitizer.js';
 import { t } from '../i18n/index.js';
 import { showToast } from '../ui/toast.js';
+import { normalizeBeneficiaryId } from '../wizard/guards.js';
 
-export function getAllocStatus(totalPct) {
-  const is100 = Math.abs(totalPct - 100) < 0.01;
-  if (is100) {
+export function getAllocStatus(totalPct, rowsValid = true) {
+  if (!rowsValid) {
+    return { text: 'Invalid allocation entries', badgeClass: 'badge-invalid', color: '#f43f5e' };
+  }
+  const displayTotal = Number.isFinite(totalPct) ? Number(totalPct.toFixed(2)) : 0;
+  if (displayTotal === 100) {
     return {
       text: t('form.allocatedValid') || '✓ 100% Allocated',
       badgeClass: 'badge-valid',
       color: '#10b981'
     };
   }
-  if (totalPct < 100) {
-    const remaining = Math.round(100 - totalPct);
+  if (displayTotal < 100) {
+    const remaining = Number((100 - displayTotal).toFixed(2));
     return {
-      text: `${totalPct}% (${remaining}% ${t('form.remaining') || 'remaining'})`,
+      text: `${displayTotal}% (${remaining}% ${t('form.remaining') || 'remaining'})`,
       badgeClass: 'badge-warning',
       color: '#f59e0b'
     };
   }
-  const over = Math.round(totalPct - 100);
+  const over = Number((displayTotal - 100).toFixed(2));
   return {
-    text: `${totalPct}% (${over}% ${t('form.overallocated') || 'over limit'})`,
+    text: `${displayTotal}% (${over}% ${t('form.overallocated') || 'over limit'})`,
     badgeClass: 'badge-invalid',
     color: '#f43f5e'
   };
+}
+
+export function areAllocationRowsStructurallyValid(allocations, beneficiaries) {
+  if (!Array.isArray(allocations) || allocations.length === 0 || !Array.isArray(beneficiaries)) return false;
+  const activeIds = new Set(beneficiaries.map(item => normalizeBeneficiaryId(item?.id)).filter(Boolean));
+  if (activeIds.size !== beneficiaries.length) return false;
+  const seen = new Set();
+  const allowed = new Set(['beneficiaryId', 'percentage', 'isExemptFromReduction', 'reductionPriorityOrder']);
+  for (const allocation of allocations) {
+    if (!allocation || typeof allocation !== 'object' || Array.isArray(allocation) ||
+        Object.keys(allocation).some(key => !allowed.has(key))) return false;
+    const id = normalizeBeneficiaryId(allocation.beneficiaryId);
+    if (!id || !activeIds.has(id) || seen.has(id)) return false;
+    if (typeof allocation.percentage !== 'number' || !Number.isInteger(allocation.percentage) ||
+        allocation.percentage < 1 || allocation.percentage > 100) return false;
+    if (Object.prototype.hasOwnProperty.call(allocation, 'isExemptFromReduction') &&
+        typeof allocation.isExemptFromReduction !== 'boolean') return false;
+    if (Object.prototype.hasOwnProperty.call(allocation, 'reductionPriorityOrder') &&
+        (!Number.isInteger(allocation.reductionPriorityOrder) || allocation.reductionPriorityOrder <= 0)) return false;
+    seen.add(id);
+  }
+  return true;
+}
+
+/** Pure whole-number split. Remainder points are distributed one-by-one. */
+export function calculateSplitEqually(beneficiaries) {
+  if (!Array.isArray(beneficiaries) || beneficiaries.length === 0) return [];
+  if (beneficiaries.length > 100) {
+    throw new RangeError('EXCEEDS_MAX_BENEFICIARIES_FOR_SPLIT');
+  }
+
+  const ids = new Set();
+  const normalized = beneficiaries.map((beneficiary, index) => {
+    const id = normalizeBeneficiaryId(beneficiary?.id);
+    if (!id) throw new TypeError(`INVALID_BENEFICIARY_ID:${index}`);
+    if (ids.has(id)) throw new TypeError(`DUPLICATE_BENEFICIARY_ID:${id}`);
+    ids.add(id);
+    return beneficiary.id;
+  });
+
+  const base = Math.floor(100 / normalized.length);
+  const remainder = 100 % normalized.length;
+  return normalized.map((beneficiaryId, index) => ({
+    beneficiaryId,
+    percentage: base + (index < remainder ? 1 : 0)
+  }));
 }
 
 export function renderAllocations() {
@@ -34,60 +84,53 @@ export function renderAllocations() {
   if (!container) return;
 
   const state = getState();
+  const assets = Array.isArray(state.assets) ? state.assets : [];
+  const beneficiaries = Array.isArray(state.beneficiaries) ? state.beneficiaries : [];
   container.innerHTML = '';
 
-  const benCount = state.beneficiaries.length || 1;
-  const basePct = Math.floor(100 / benCount);
-  const remainder = 100 - (basePct * benCount);
-
-  const assets = state.assets.map(asset => {
-    if (!asset.allocations || asset.allocations.length === 0) {
-      return {
-        ...asset,
-        allocations: state.beneficiaries.map((b, idx) => ({
-          beneficiaryId: b.id,
-          percentage: idx === 0 ? basePct + remainder : basePct
-        }))
-      };
-    }
-    return asset;
-  });
-
-  updateState({ assets });
-
+  // Rendering is deliberately pure: an unallocated asset remains unallocated
+  // until the testator explicitly enters percentages or selects Split Equally.
   assets.forEach(asset => {
+    const allocations = Array.isArray(asset.allocations) ? asset.allocations : [];
     const card = document.createElement('div');
     card.className = 'allocation-card';
     card.id = `alloc-card-${asset.id}`;
 
-    const totalPct = (asset.allocations || []).reduce((sum, a) => sum + (Number(a.percentage) || 0), 0);
-    const status = getAllocStatus(totalPct);
+    const totalPct = allocations.reduce((sum, allocation) => {
+      return sum + (typeof allocation?.percentage === 'number' && Number.isFinite(allocation.percentage)
+        ? allocation.percentage : 0);
+    }, 0);
+    const status = getAllocStatus(totalPct, areAllocationRowsStructurallyValid(allocations, beneficiaries));
 
     let html = `
       <div class="alloc-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
         <h4 class="alloc-asset-title" style="margin:0;">📦 ${escapeHTML(asset.type)}: ${escapeHTML(asset.desc || 'Unspecified Asset')}</h4>
         <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-          <button type="button" class="btn btn-outline btn-xs btn-split-equal" data-asset="${asset.id}" style="font-size:0.78rem; padding:4px 10px; border-color:var(--accent-gold, #f59e0b); color:var(--accent-gold, #b45309); border-radius:6px; cursor:pointer; font-weight:600;">${t('form.splitEqually') || '⚡ Split Equally'}</button>
-          <span class="alloc-status-badge ${status.badgeClass}" id="alloc-badge-${asset.id}">${status.text}</span>
+          <button type="button" class="btn btn-outline btn-xs btn-split-equal" data-asset="${escapeHTML(asset.id)}" style="font-size:0.78rem; padding:4px 10px; border-color:var(--accent-gold, #f59e0b); color:var(--accent-gold, #b45309); border-radius:6px; cursor:pointer; font-weight:600;">${t('form.splitEqually') || '⚡ Split Equally'}</button>
+          <span class="alloc-status-badge ${status.badgeClass}" id="alloc-badge-${escapeHTML(asset.id)}">${status.text}</span>
         </div>
       </div>
       <div class="alloc-progress-bar-bg" style="margin-top:10px; margin-bottom:14px;">
-        <div class="alloc-progress-bar-fill" id="alloc-bar-${asset.id}" style="width: ${Math.min(totalPct, 100)}%; background-color: ${status.color};"></div>
+        <div class="alloc-progress-bar-fill" id="alloc-bar-${escapeHTML(asset.id)}" style="width: ${Math.min(Math.max(totalPct, 0), 100)}%; background-color: ${status.color};"></div>
       </div>
     `;
 
-    state.beneficiaries.forEach(ben => {
-      const currentAlloc = (asset.allocations || []).find(a => a.beneficiaryId === ben.id);
-      const pct = currentAlloc !== undefined ? currentAlloc.percentage : 0;
-      const benIdStr = (ben.idType && ben.idDigits) ? ` [${ben.idType}: XXXX-${ben.idDigits}]` : '';
+    beneficiaries.forEach(beneficiary => {
+      const beneficiaryKey = normalizeBeneficiaryId(beneficiary.id);
+      const currentAllocation = allocations.find(allocation =>
+        normalizeBeneficiaryId(allocation?.beneficiaryId) === beneficiaryKey
+      );
+      const percentage = currentAllocation !== undefined ? currentAllocation.percentage : 0;
+      const benIdStr = (beneficiary.idType && beneficiary.idDigits)
+        ? ` [${beneficiary.idType}: XXXX-${beneficiary.idDigits}]` : '';
 
       html += `
         <div class="alloc-ben-row">
-          <span class="alloc-ben-name">👤 ${escapeHTML(ben.name || 'Beneficiary')} <span style="color:var(--text-muted); font-size:0.88rem;">(${escapeHTML(ben.relation || '')})${escapeHTML(benIdStr)}</span></span>
+          <span class="alloc-ben-name">👤 ${escapeHTML(beneficiary.name || 'Beneficiary')} <span style="color:var(--text-muted); font-size:0.88rem;">(${escapeHTML(beneficiary.relation || '')})${escapeHTML(benIdStr)}</span></span>
           <div class="alloc-input-wrap">
-            <input type="number" class="form-control alloc-pct-input" 
-                   data-asset="${asset.id}" data-ben="${ben.id}" 
-                   min="0" max="100" step="1" value="${pct}">
+            <input type="number" class="form-control alloc-pct-input"
+                   data-asset="${escapeHTML(asset.id)}" data-ben="${escapeHTML(beneficiary.id)}"
+                   min="1" max="100" step="1" value="${escapeHTML(percentage)}">
             <span style="font-weight:700; color:var(--text-muted);">%</span>
           </div>
         </div>
@@ -102,59 +145,53 @@ export function renderAllocations() {
 }
 
 function bindAllocationEvents() {
-  document.querySelectorAll('.alloc-pct-input').forEach(el => {
-    el.addEventListener('input', (e) => {
-      const assetId = Number(e.target.dataset.asset);
-      const benId = Number(e.target.dataset.ben);
-      let rawVal = e.target.value;
-      let val = Number(rawVal);
-
-      if (isNaN(val) || val < 0) val = 0;
-      if (val > 100) {
-        val = 100;
-        e.target.value = 100;
-      }
-
+  document.querySelectorAll('.alloc-pct-input').forEach(element => {
+    element.addEventListener('input', event => {
+      const assetId = event.target.dataset.asset;
+      const beneficiaryId = event.target.dataset.ben;
+      const rawValue = event.target.value;
+      const value = rawValue === '' ? '' : Number(rawValue);
+      const storedValue = rawValue === '' ? '' : (Number.isFinite(value) ? value : rawValue);
       const state = getState();
-      const assets = state.assets.map(asset => {
-        if (asset.id === assetId) {
-          const allocations = asset.allocations || [];
-          const existing = allocations.find(a => a.beneficiaryId === benId);
-          let newAllocations;
-          if (existing) {
-            newAllocations = allocations.map(a => a.beneficiaryId === benId ? { ...a, percentage: val } : a);
-          } else {
-            newAllocations = [...allocations, { beneficiaryId: benId, percentage: val }];
-          }
-          return { ...asset, allocations: newAllocations };
-        }
-        return asset;
-      });
+      const beneficiary = state.beneficiaries.find(item =>
+        normalizeBeneficiaryId(item.id) === normalizeBeneficiaryId(beneficiaryId)
+      );
+      if (!beneficiary) return;
 
+      const assets = state.assets.map(asset => {
+        if (String(asset.id) !== String(assetId)) return asset;
+        const allocations = Array.isArray(asset.allocations) ? asset.allocations : [];
+        const key = normalizeBeneficiaryId(beneficiary.id);
+        const exists = allocations.some(item => normalizeBeneficiaryId(item?.beneficiaryId) === key);
+        const nextAllocations = exists
+          ? allocations.map(item => normalizeBeneficiaryId(item?.beneficiaryId) === key
+            ? { ...item, percentage: storedValue } : item)
+          : [...allocations, { beneficiaryId: beneficiary.id, percentage: storedValue }];
+        return { ...asset, allocations: nextAllocations };
+      });
       updateState({ assets });
 
-      const updatedAsset = assets.find(a => a.id === assetId);
-      const totalPct = (updatedAsset.allocations || []).reduce((sum, a) => sum + (Number(a.percentage) || 0), 0);
-      const status = getAllocStatus(totalPct);
-      
+      const updatedAsset = assets.find(asset => String(asset.id) === String(assetId));
+      const totalPct = (updatedAsset?.allocations || []).reduce((sum, allocation) =>
+        sum + (typeof allocation?.percentage === 'number' && Number.isFinite(allocation.percentage)
+          ? allocation.percentage : 0), 0);
+      const status = getAllocStatus(totalPct, areAllocationRowsStructurallyValid(updatedAsset?.allocations || [], state.beneficiaries));
       const badge = document.getElementById(`alloc-badge-${assetId}`);
       const bar = document.getElementById(`alloc-bar-${assetId}`);
-
       if (badge) {
         badge.className = `alloc-status-badge ${status.badgeClass}`;
         badge.textContent = status.text;
       }
-
       if (bar) {
-        bar.style.width = `${Math.min(totalPct, 100)}%`;
+        bar.style.width = `${Math.min(Math.max(totalPct, 0), 100)}%`;
         bar.style.backgroundColor = status.color;
       }
     });
   });
 
-  document.querySelectorAll('.btn-split-equal').forEach(el => {
-    el.addEventListener('click', (e) => {
-      const assetId = Number(e.target.dataset.asset);
+  document.querySelectorAll('.btn-split-equal').forEach(element => {
+    element.addEventListener('click', event => {
+      const assetId = event.currentTarget?.dataset?.asset ?? event.target?.dataset?.asset;
       splitEqually(assetId);
     });
   });
@@ -162,21 +199,25 @@ function bindAllocationEvents() {
 
 export function splitEqually(assetId) {
   const state = getState();
-  const asset = state.assets.find(a => a.id === assetId);
-  if (!asset || !state.beneficiaries.length) return;
+  const asset = state.assets.find(item => String(item.id) === String(assetId));
+  if (!asset || !Array.isArray(state.beneficiaries) || state.beneficiaries.length === 0) return false;
+  if (state.beneficiaries.length > 100) {
+    showToast('warning', 'Maximum Beneficiaries Reached', 'Split Equally supports at most 100 beneficiaries.');
+    return false;
+  }
 
-  const count = state.beneficiaries.length;
-  const basePct = Math.floor(100 / count);
-  const remainder = 100 - (basePct * count);
+  let allocations;
+  try {
+    allocations = calculateSplitEqually(state.beneficiaries);
+  } catch (error) {
+    showToast('error', 'Unable to Split Equally', error.message);
+    return false;
+  }
 
-  const allocations = state.beneficiaries.map((b, idx) => ({
-    beneficiaryId: b.id,
-    percentage: idx === 0 ? basePct + remainder : basePct
-  }));
-
-  const assets = state.assets.map(a => a.id === assetId ? { ...a, allocations } : a);
+  const assets = state.assets.map(item => String(item.id) === String(assetId)
+    ? { ...item, allocations } : item);
   updateState({ assets });
-
   renderAllocations();
-  showToast('success', t('toast.splitSuccessTitle') || '100% Split Equally! ⚡', t('toast.splitSuccessDesc') || `Divided asset evenly among family members.`);
+  showToast('success', t('toast.splitSuccessTitle') || '100% Split Equally! ⚡', t('toast.splitSuccessDesc') || 'Divided asset evenly among family members.');
+  return true;
 }

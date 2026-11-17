@@ -145,8 +145,18 @@ export function bindEvents() {
   if (addBeneficiaryBtn) {
     addBeneficiaryBtn.addEventListener('click', () => {
       const state = getState();
-      const newId = (state.beneficiaries.length ? Math.max(...state.beneficiaries.map(b => b.id)) : 0) + 1;
-      const beneficiaries = [...state.beneficiaries, { id: newId, name: '', relation: 'Spouse', phone: '', idType: '', idDigits: '' }];
+      const currentBeneficiaries = Array.isArray(state.beneficiaries) ? state.beneficiaries : [];
+      if (currentBeneficiaries.length >= 100) {
+        showToast('warning', 'Maximum Beneficiaries Reached', 'SmartWill supports a maximum of 100 beneficiary records.');
+        return;
+      }
+      const numericIds = currentBeneficiaries
+        .map(beneficiary => beneficiary.id)
+        .filter(id => typeof id === 'number' && Number.isSafeInteger(id));
+      const usedIds = new Set(currentBeneficiaries.map(beneficiary => String(beneficiary?.id ?? '').trim()));
+      let newId = (numericIds.length ? Math.max(...numericIds) : 0) + 1;
+      while (usedIds.has(String(newId))) newId += 1;
+      const beneficiaries = [...currentBeneficiaries, { id: newId, name: '', relation: 'Spouse', phone: '', idType: '', idDigits: '' }];
       updateState({ beneficiaries });
       renderBeneficiaries();
     });

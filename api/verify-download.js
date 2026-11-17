@@ -3,6 +3,7 @@ const { handleCORS, enforcePost, verifyAuth, generateRequestId, checkRateLimit }
 const { verifyCryptographicContextToken } = require('../functions/evidenceVerificationEngine.cjs');
 const { canonicalizeWillSnapshot } = require('../functions/willSnapshotSerializer.cjs');
 const crypto = require('crypto');
+const { validateAssetAllocations } = require('./_lib/validation/assetAllocationValidator.cjs');
 
 module.exports = async function handler(req, res, testDeps = {}) {
   const effectiveDb = testDeps.db !== undefined ? testDeps.db : db;
@@ -144,6 +145,9 @@ module.exports = async function handler(req, res, testDeps = {}) {
         throw new Error('ERR_EVALUATION_ORDER_MISMATCH');
       }
 
+      const allocationValidation = validateAssetAllocations(will);
+      if (!allocationValidation.ok) throw new Error('ERR_INVALID_ASSET_ALLOCATIONS');
+
       const serverTimestamp = (admin.firestore && admin.firestore.FieldValue && admin.firestore.FieldValue.serverTimestamp)
         ? admin.firestore.FieldValue.serverTimestamp()
         : Date.now();
@@ -204,10 +208,10 @@ module.exports = async function handler(req, res, testDeps = {}) {
       'ERR_STALE_EVALUATION_SNAPSHOT', 'ERR_TOKEN_REPLAY_ATTACK', 'ERR_UNBOUND_LEGACY_ORDER',
       'ERR_EVALUATION_NOT_FOUND', 'ERR_EVALUATION_OWNER_MISMATCH', 'ERR_EVALUATION_SNAPSHOT_MISMATCH',
       'ERR_EVALUATION_CANNOT_GENERATE', 'ERR_EVALUATION_PROVISIONAL', 'ERR_EVALUATION_ORDER_MISMATCH',
-      'ERR_TOKEN_ALREADY_CONSUMED'
+      'ERR_TOKEN_ALREADY_CONSUMED', 'ERR_INVALID_ASSET_ALLOCATIONS'
     ]);
     const code = known.has(error.message) ? error.message : 'ERR_ISSUANCE_AUTHORIZATION_FAILED';
-    
+
     // Status mapping:
     // ERR_ORDER_NOT_FOUND -> 403 (per Prompt rule 3: "If the document does not exist, reject with HTTP 403")
     // ERR_WILL_NOT_FOUND -> 404

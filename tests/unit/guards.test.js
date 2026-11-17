@@ -1365,6 +1365,7 @@ describe('Wizard Step Validation Guards (Pure Logic)', () => {
   describe('ALLOCATION Guard', () => {
     it('should reject allocation percentages that do not total 100%', () => {
       const result = STEP_GUARDS.ALLOCATION({
+        beneficiaries: [{ id: 1 }, { id: 2 }],
         assets: [
           {
             id: 1,
@@ -1383,6 +1384,7 @@ describe('Wizard Step Validation Guards (Pure Logic)', () => {
 
     it('should pass when allocations total 100%', () => {
       const result = STEP_GUARDS.ALLOCATION({
+        beneficiaries: [{ id: 1 }, { id: 2 }],
         assets: [
           {
             id: 1,

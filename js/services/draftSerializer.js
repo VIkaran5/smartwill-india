@@ -1,6 +1,6 @@
 /* Draft Serializer, Versioning & Migration Service for SmartWill India */
 
-export const CURRENT_SCHEMA_VERSION = 6;
+export const CURRENT_SCHEMA_VERSION = 7;
 
 export function getDeviceId() {
   let devId = localStorage.getItem('smartwill_device_id');
@@ -9,6 +9,44 @@ export function getDeviceId() {
     localStorage.setItem('smartwill_device_id', devId);
   }
   return devId;
+}
+
+
+const ASSET_DETAIL_FIELDS = Object.freeze({
+  'Bank Account / FD': ['bankName', 'accType', 'last4', 'branch', 'legacyDesc'],
+  'Bank Account': ['bankName', 'accType', 'last4', 'branch', 'legacyDesc'],
+  Bank: ['bankName', 'accType', 'last4', 'branch', 'legacyDesc'],
+  'Property / Land': ['propType', 'unitNo', 'flatNo', 'locality', 'city', 'surveyNo', 'ownershipShare', 'legacyDesc'],
+  'Mutual Funds / Stocks': ['platform', 'clientId', 'legacyDesc'],
+  'Gold / Jewelry': ['weight', 'location', 'legacyDesc'],
+  'Insurance Policy': ['provider', 'policyType', 'policyNo', 'legacyDesc'],
+  Vehicle: ['vehicleType', 'makeModel', 'regNo', 'legacyDesc'],
+  'Other Asset': ['assetName', 'title', 'details', 'legacyDesc']
+});
+
+function cleanAssetDetails(type, details) {
+  if (!details || typeof details !== 'object' || Array.isArray(details)) return undefined;
+  const allowed = ASSET_DETAIL_FIELDS[type];
+  if (!allowed) return undefined;
+  const clean = {};
+  for (const field of allowed) {
+    if (Object.prototype.hasOwnProperty.call(details, field)) clean[field] = details[field];
+  }
+  return clean;
+}
+
+function cleanAssetAllocations(allocations) {
+  if (allocations === undefined || allocations === null) return [];
+  if (!Array.isArray(allocations)) return allocations;
+  const allowed = ['beneficiaryId', 'percentage', 'isExemptFromReduction', 'reductionPriorityOrder'];
+  return allocations.map(item => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+    const clean = {};
+    for (const field of allowed) {
+      if (Object.prototype.hasOwnProperty.call(item, field)) clean[field] = item[field];
+    }
+    return clean;
+  });
 }
 
 export function serializeDraft(state) {
@@ -36,12 +74,18 @@ export function serializeDraft(state) {
     age: state.personal?.age !== undefined && state.personal?.age !== '' ? state.personal.age : ''
   };
 
-  const cleanAssets = Array.isArray(state.assets) ? state.assets.map(a => ({
-    id: a.id,
-    type: a.type || 'Bank Account / FD',
-    desc: a.desc || '',
-    value: a.value || ''
-  })) : [];
+  const cleanAssets = Array.isArray(state.assets) ? state.assets.map(a => {
+    const type = a.type || 'Bank Account / FD';
+    const details = cleanAssetDetails(type, a.details);
+    return {
+      id: a.id,
+      type,
+      desc: a.desc || '',
+      value: a.value || '',
+      ...(details !== undefined ? { details } : {}),
+      allocations: cleanAssetAllocations(a.allocations)
+    };
+  }) : [];
 
   const cleanBeneficiaries = Array.isArray(state.beneficiaries) ? state.beneficiaries.map(b => ({
     id: b.id,
@@ -190,6 +234,21 @@ export function migrateDraft(rawDraft) {
     draft.schemaVersion = CURRENT_SCHEMA_VERSION;
   }
 
+  if (version < 7) {
+    // Preserve existing allocation records; never manufacture beneficiary shares.
+    if (Array.isArray(draft.assets)) {
+      draft.assets = draft.assets.map(asset => {
+        if (!asset || typeof asset !== 'object' || Array.isArray(asset)) return asset;
+        return {
+          ...asset,
+          allocations: asset.allocations === undefined || asset.allocations === null
+            ? [] : asset.allocations
+        };
+      });
+    }
+    draft.schemaVersion = CURRENT_SCHEMA_VERSION;
+  }
+
   // Defensive sanitization across all payloads:
   if (!draft.personal || typeof draft.personal !== 'object') {
     draft.personal = {
@@ -217,6 +276,13 @@ export function migrateDraft(rawDraft) {
   }
 
   if (!Array.isArray(draft.assets)) draft.assets = [];
+  else draft.assets = draft.assets.map(asset => {
+    if (!asset || typeof asset !== 'object' || Array.isArray(asset)) return asset;
+    return {
+      ...asset,
+      allocations: asset.allocations === undefined || asset.allocations === null ? [] : asset.allocations
+    };
+  });
   if (!Array.isArray(draft.beneficiaries)) draft.beneficiaries = [];
   if (!draft.executor || typeof draft.executor !== 'object') draft.executor = {};
   if (!Array.isArray(draft.collations)) draft.collations = [];

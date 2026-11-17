@@ -102,7 +102,7 @@ const defaultWill = {
       titleDocType: "REGISTERED_SALE_DEED",
       isDocumentVerified: true,
       details: { titleDocType: "REGISTERED_SALE_DEED" },
-      allocations: [{ beneficiaryId: "b1", percentage: 50 }]
+      allocations: [{ beneficiaryId: "b1", percentage: 100 }]
     }
   ],
   beneficiaries: [
@@ -383,6 +383,54 @@ describe('Stage 4 WP4.2-C: Backend PDF Generation Endpoint (Unit Tests)', () => 
     expect(db._store.auditLogs[0].event).toBe('Backend PDF Authorized and Issued');
     expect(db._store.auditLogs[0].action).toBe('PDF_AUTHORIZED_AND_ISSUED');
     expect(db._store.auditLogs[0].deliveryStatus).toBe('PENDING_STREAM');
+  });
+
+  it('blocks an incomplete allocation before invoking the raw PDF renderer', async () => {
+    const invalidWill = {
+      ...defaultWill,
+      assets: defaultWill.assets.map(asset => ({
+        ...asset,
+        allocations: [{ beneficiaryId: 'b1', percentage: 50 }]
+      }))
+    };
+    const invalidHash = crypto.createHash('sha256')
+      .update(canonicalizeWillSnapshot(invalidWill), 'utf8')
+      .digest('hex');
+    const db = createMockFirestore({
+      wills: { [defaultWillId]: invalidWill },
+      evaluations: {
+        [defaultEvalId]: {
+          evaluationId: defaultEvalId,
+          userId: defaultUserId,
+          willId: defaultWillId,
+          snapshotHash: invalidHash,
+          isProvisional: false,
+          canGenerateWill: true,
+          orderId: defaultOrderId,
+          inheritanceCalculation: {}
+        }
+      }
+    });
+    const token = await issueTestToken(db, { snapshotHash: invalidHash });
+    let rendererCalls = 0;
+    const handler = generatePdfHandler.createGeneratePdfHandler({
+      db,
+      skipRateLimit: true,
+      verifyAuth: async () => ({ uid: defaultUserId }),
+      generatePdf: async () => { rendererCalls += 1; return createMockValidPdfDoc(); }
+    });
+    const { req, res } = createMockReqRes('POST', {}, {
+      orderId: defaultOrderId,
+      willId: defaultWillId,
+      snapshotHash: invalidHash,
+      pdfIssuanceToken: token
+    }, { uid: defaultUserId });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body.code).toBe('ERR_INVALID_ASSET_ALLOCATIONS');
+    expect(rendererCalls).toBe(0);
   });
 
   // ── TEST 2: MISSING / MALFORMED REQUEST BODY ─────────────────────────────────

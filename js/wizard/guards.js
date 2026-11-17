@@ -29,6 +29,12 @@ export const GUARD_ERROR_CODES = {
   INCOMPLETE_PROPERTY_DETAILS: 'INCOMPLETE_PROPERTY_DETAILS',
   INCOMPLETE_ASSET_IDENTIFIER: 'INCOMPLETE_ASSET_IDENTIFIER',
   ALLOCATION_INCOMPLETE: 'ALLOCATION_INCOMPLETE',
+  INVALID_ALLOCATION_PERCENTAGE: 'INVALID_ALLOCATION_PERCENTAGE',
+  INVALID_ALLOCATION_RECORD: 'INVALID_ALLOCATION_RECORD',
+  ALLOCATION_BENEFICIARY_NOT_FOUND: 'ALLOCATION_BENEFICIARY_NOT_FOUND',
+  DUPLICATE_ASSET_ALLOCATION: 'DUPLICATE_ASSET_ALLOCATION',
+  DUPLICATE_BENEFICIARY_ID: 'DUPLICATE_BENEFICIARY_ID',
+  EXCEEDS_MAX_BENEFICIARIES: 'EXCEEDS_MAX_BENEFICIARIES',
   DECLARATION_REQUIRED: 'DECLARATION_REQUIRED'
 };
 
@@ -63,6 +69,130 @@ const DEFAULT_CATEGORY_DESCS = new Set([
   'insurance policy',
   'other asset'
 ]);
+
+
+/** Canonical identity key for existing numeric and string beneficiary IDs. */
+export function normalizeBeneficiaryId(value) {
+  if (typeof value === 'string') {
+    const normalized = value.trim();
+    return normalized.length > 0 ? normalized : null;
+  }
+  if (typeof value === 'number' && Number.isSafeInteger(value)) {
+    return String(value);
+  }
+  return null;
+}
+
+function validateAllocationRows(asset, assetIndex, beneficiariesById) {
+  const allocations = asset.allocations;
+  if (!Array.isArray(allocations) || allocations.length === 0) {
+    return {
+      ok: false,
+      code: GUARD_ERROR_CODES.ALLOCATION_INCOMPLETE,
+      field: 'allocations',
+      meta: { assetId: asset.id, assetType: asset.type || 'Asset', totalPercentage: 0 }
+    };
+  }
+
+  const seenBeneficiaries = new Set();
+  let totalPercentage = 0;
+  const allowedKeys = new Set([
+    'beneficiaryId', 'percentage', 'isExemptFromReduction', 'reductionPriorityOrder'
+  ]);
+
+  for (let rowIndex = 0; rowIndex < allocations.length; rowIndex += 1) {
+    const allocation = allocations[rowIndex];
+    if (!allocation || typeof allocation !== 'object' || Array.isArray(allocation)) {
+      return {
+        ok: false,
+        code: GUARD_ERROR_CODES.INVALID_ALLOCATION_RECORD,
+        field: 'allocations',
+        meta: { assetId: asset.id, assetIndex, rowIndex }
+      };
+    }
+
+    if (Object.keys(allocation).some(key => !allowedKeys.has(key))) {
+      return {
+        ok: false,
+        code: GUARD_ERROR_CODES.INVALID_ALLOCATION_RECORD,
+        field: 'allocations',
+        meta: { assetId: asset.id, assetIndex, rowIndex, reason: 'UNKNOWN_ALLOCATION_FIELD' }
+      };
+    }
+
+    const beneficiaryId = normalizeBeneficiaryId(allocation.beneficiaryId);
+    if (!beneficiaryId) {
+      return {
+        ok: false,
+        code: GUARD_ERROR_CODES.INVALID_ALLOCATION_RECORD,
+        field: 'beneficiaryId',
+        meta: { assetId: asset.id, assetIndex, rowIndex, reason: 'INVALID_BENEFICIARY_ID' }
+      };
+    }
+    if (!beneficiariesById.has(beneficiaryId)) {
+      return {
+        ok: false,
+        code: GUARD_ERROR_CODES.ALLOCATION_BENEFICIARY_NOT_FOUND,
+        field: 'beneficiaryId',
+        meta: { assetId: asset.id, assetIndex, rowIndex, beneficiaryId }
+      };
+    }
+    if (seenBeneficiaries.has(beneficiaryId)) {
+      return {
+        ok: false,
+        code: GUARD_ERROR_CODES.DUPLICATE_ASSET_ALLOCATION,
+        field: 'beneficiaryId',
+        meta: { assetId: asset.id, assetIndex, rowIndex, beneficiaryId }
+      };
+    }
+    seenBeneficiaries.add(beneficiaryId);
+
+    if (typeof allocation.percentage !== 'number' ||
+        !Number.isInteger(allocation.percentage) ||
+        allocation.percentage < 1 || allocation.percentage > 100) {
+      return {
+        ok: false,
+        code: GUARD_ERROR_CODES.INVALID_ALLOCATION_PERCENTAGE,
+        field: 'percentage',
+        meta: { assetId: asset.id, assetIndex, rowIndex, value: allocation.percentage }
+      };
+    }
+    if (Object.prototype.hasOwnProperty.call(allocation, 'isExemptFromReduction') &&
+        typeof allocation.isExemptFromReduction !== 'boolean') {
+      return {
+        ok: false,
+        code: GUARD_ERROR_CODES.INVALID_ALLOCATION_RECORD,
+        field: 'isExemptFromReduction',
+        meta: { assetId: asset.id, assetIndex, rowIndex, reason: 'INVALID_SECTION_112_FLAG' }
+      };
+    }
+    if (Object.prototype.hasOwnProperty.call(allocation, 'reductionPriorityOrder') &&
+        (!Number.isInteger(allocation.reductionPriorityOrder) || allocation.reductionPriorityOrder <= 0)) {
+      return {
+        ok: false,
+        code: GUARD_ERROR_CODES.INVALID_ALLOCATION_RECORD,
+        field: 'reductionPriorityOrder',
+        meta: { assetId: asset.id, assetIndex, rowIndex, reason: 'INVALID_REDUCTION_PRIORITY' }
+      };
+    }
+    totalPercentage += allocation.percentage;
+  }
+
+  if (totalPercentage !== 100) {
+    return {
+      ok: false,
+      code: GUARD_ERROR_CODES.ALLOCATION_INCOMPLETE,
+      field: 'allocations',
+      meta: {
+        assetId: asset.id,
+        assetType: asset.type || 'Asset',
+        assetDesc: asset.desc || 'Unspecified',
+        totalPercentage
+      }
+    };
+  }
+  return { ok: true };
+}
 
 function hasUserEnteredDescription(desc, type) {
   if (typeof desc !== 'string') return false;
@@ -785,6 +915,39 @@ export const STEP_GUARDS = {
     if (!Array.isArray(list) || list.length === 0) {
       return { ok: false, code: GUARD_ERROR_CODES.BENEFICIARY_REQUIRED, field: 'beneficiaries' };
     }
+    if (list.length > 100) {
+      return {
+        ok: false,
+        code: GUARD_ERROR_CODES.EXCEEDS_MAX_BENEFICIARIES,
+        field: 'beneficiaries',
+        meta: { count: list.length, max: 100 }
+      };
+    }
+
+    const seenIds = new Set();
+    for (let index = 0; index < list.length; index += 1) {
+      const beneficiary = list[index];
+      if (beneficiary && beneficiary.id !== undefined && beneficiary.id !== null) {
+        const normalizedId = normalizeBeneficiaryId(beneficiary.id);
+        if (!normalizedId) {
+          return {
+            ok: false,
+            code: GUARD_ERROR_CODES.BENEFICIARY_ID_INVALID,
+            field: 'id',
+            meta: { beneficiaryId: beneficiary.id, index }
+          };
+        }
+        if (seenIds.has(normalizedId)) {
+          return {
+            ok: false,
+            code: GUARD_ERROR_CODES.DUPLICATE_BENEFICIARY_ID,
+            field: 'id',
+            meta: { beneficiaryId: normalizedId, index }
+          };
+        }
+        seenIds.add(normalizedId);
+      }
+    }
 
     const validated = [];
     for (let index = 0; index < list.length; index += 1) {
@@ -812,24 +975,59 @@ export const STEP_GUARDS = {
     return { ok: true };
   },
 
-  ALLOCATION: (domainState) => {
-    const assets = domainState.assets || [];
-    for (const asset of assets) {
-      const allocations = asset.allocations || [];
-      const totalPct = allocations.reduce((sum, a) => sum + (Number(a.percentage) || 0), 0);
-      if (Math.abs(totalPct - 100) > 0.01) {
+  ALLOCATION: (domainState = {}) => {
+    const assets = domainState.assets;
+    const beneficiaries = domainState.beneficiaries;
+    if (!Array.isArray(assets) || assets.length === 0) {
+      return { ok: false, code: GUARD_ERROR_CODES.ASSET_REQUIRED, field: 'assets' };
+    }
+    if (!Array.isArray(beneficiaries) || beneficiaries.length === 0) {
+      return { ok: false, code: GUARD_ERROR_CODES.BENEFICIARY_REQUIRED, field: 'beneficiaries' };
+    }
+    if (beneficiaries.length > 100) {
+      return {
+        ok: false,
+        code: GUARD_ERROR_CODES.EXCEEDS_MAX_BENEFICIARIES,
+        field: 'beneficiaries',
+        meta: { count: beneficiaries.length, max: 100 }
+      };
+    }
+
+    const beneficiariesById = new Map();
+    for (let index = 0; index < beneficiaries.length; index += 1) {
+      const beneficiary = beneficiaries[index];
+      const id = normalizeBeneficiaryId(beneficiary?.id);
+      if (!id) {
         return {
           ok: false,
-          code: GUARD_ERROR_CODES.ALLOCATION_INCOMPLETE,
-          field: 'allocations',
-          meta: {
-            assetId: asset.id,
-            assetType: asset.type || 'Asset',
-            assetDesc: asset.desc || 'Unspecified',
-            totalPercentage: totalPct
-          }
+          code: GUARD_ERROR_CODES.BENEFICIARY_ID_INVALID,
+          field: 'id',
+          meta: { index, beneficiaryId: beneficiary?.id }
         };
       }
+      if (beneficiariesById.has(id)) {
+        return {
+          ok: false,
+          code: GUARD_ERROR_CODES.DUPLICATE_BENEFICIARY_ID,
+          field: 'id',
+          meta: { index, beneficiaryId: id }
+        };
+      }
+      beneficiariesById.set(id, beneficiary);
+    }
+
+    for (let index = 0; index < assets.length; index += 1) {
+      const asset = assets[index];
+      if (!asset || typeof asset !== 'object' || Array.isArray(asset)) {
+        return {
+          ok: false,
+          code: GUARD_ERROR_CODES.INVALID_ALLOCATION_RECORD,
+          field: 'assets',
+          meta: { assetIndex: index }
+        };
+      }
+      const result = validateAllocationRows(asset, index, beneficiariesById);
+      if (!result.ok) return result;
     }
     return { ok: true };
   },
