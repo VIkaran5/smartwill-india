@@ -60,17 +60,10 @@ export async function setLanguage(lang, isManualClick = false) {
   // Update html lang attribute for accessibility & SEO
   document.documentElement.lang = lang;
 
-  // Sync PDF document language choice radio button if present
-  if (lang === 'te') {
-    const radioTe = document.getElementById('pdfLangTe');
-    if (radioTe) radioTe.checked = true;
-  } else if (lang === 'hi') {
-    const radioHi = document.getElementById('pdfLangHi');
-    if (radioHi) radioHi.checked = true;
-  } else {
-    const radioEn = document.getElementById('pdfLangEn');
-    if (radioEn) radioEn.checked = true;
-  }
+  // Certified PDF generation currently supports Legal English only (te/hi downloads deferred).
+  // Switching UI display language never auto-selects a deferred PDF download option.
+  const radioEn = document.getElementById('pdfLangEn');
+  if (radioEn) radioEn.checked = true;
 
   // Update active state on language switcher buttons
   document.querySelectorAll('.lang-btn').forEach(btn => {

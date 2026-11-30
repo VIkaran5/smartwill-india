@@ -16,7 +16,7 @@ const ASSET_DETAIL_FIELDS = Object.freeze({
   'Bank Account / FD': ['bankName', 'accType', 'last4', 'branch', 'legacyDesc'],
   'Bank Account': ['bankName', 'accType', 'last4', 'branch', 'legacyDesc'],
   Bank: ['bankName', 'accType', 'last4', 'branch', 'legacyDesc'],
-  'Property / Land': ['propType', 'unitNo', 'flatNo', 'locality', 'city', 'surveyNo', 'ownershipShare', 'legacyDesc'],
+  'Property / Land': ['propType', 'unitNo', 'flatNo', 'locality', 'city', 'surveyNo', 'ownershipShare', 'titleDocType', 'registrationNumber', 'subRegistrarOffice', 'registrationDate', 'legacyDesc'],
   'Mutual Funds / Stocks': ['platform', 'clientId', 'legacyDesc'],
   'Gold / Jewelry': ['weight', 'location', 'legacyDesc'],
   'Insurance Policy': ['provider', 'policyType', 'policyNo', 'legacyDesc'],
@@ -82,6 +82,7 @@ export function serializeDraft(state) {
       type,
       desc: a.desc || '',
       value: a.value || '',
+      ...(a.ownershipPercentage !== undefined ? { ownershipPercentage: a.ownershipPercentage } : {}),
       ...(details !== undefined ? { details } : {}),
       allocations: cleanAssetAllocations(a.allocations)
     };

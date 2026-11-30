@@ -98,7 +98,29 @@ function ensureTestAuth(data) {
 }
 
 async function generateGoaSection333PDF(willData) {
-  return rawGenerateGoaSection333PDF(ensureTestAuth(willData));
+  const data = ensureTestAuth(willData);
+  if (data && typeof data === 'object') {
+    if (!data.snapshotHash) {
+      data.snapshotHash = 'a'.repeat(64);
+    }
+    if (data.authenticatedServerContext && data.authenticatedServerContext.claims) {
+      data.authenticatedServerContext.claims.snapshotHash = data.snapshotHash;
+    }
+    if (!data.audit) {
+      data.audit = { isExecutionReady: true, blockers: [] };
+    }
+    if (!data.authoritativeCalculation) {
+      data.authoritativeCalculation = {
+        status: 'COMPLIANT',
+        mathematicalStatus: 'COMPLIANT',
+        statutoryLegitimeValue: 3000000,
+        statutoryDisposableQuota: 3000000,
+        section89ComputationBase: 6000000,
+        legitimeDescription: 'one half of the estate to descendants pursuant to substituted Section 83(1) of Goa Act 23 of 2016'
+      };
+    }
+  }
+  return rawGenerateGoaSection333PDF(data);
 }
 
 function calculateDraftReadinessIndex(willData) {
@@ -728,7 +750,24 @@ describe('SmartWill India — Legal Engine 2.1 Statutory Regression Suite', () =
       witnesses: [
         { name: "Witness 1", address: "Margao, Goa", idProof: "Aadhaar" },
         { name: "Witness 2", address: "Margao, Goa", idProof: "Passport" }
-      ]
+      ],
+      authoritativeCalculation: {
+        status: 'COMPLIANT',
+        mathematicalStatus: 'COMPLIANT',
+        legitimeDescription: "one half to descendants",
+        statutoryLegitimeValue: 3000000,
+        statutoryDisposableQuota: 3000000,
+        section89ComputationBase: 6000000,
+        matrimonialDetermination: {
+          authority: 'SERVER_AUTHORITATIVE',
+          status: 'VERIFIED',
+          determinationId: 'DET-LEGAL21-TEST27',
+          regime: 'SEPARATION_OF_ASSETS',
+          antenuptialDeedRef: 'PACT-SAL-2010/89',
+          verifiedAt: '2026-11-19T10:00:00.000Z',
+          evidenceRefs: [{ evidenceId: 'EV-L21', verificationId: 'VER-L21' }]
+        }
+      }
     };
 
     const doc = await generateGoaSection333PDF(willData);

@@ -204,6 +204,25 @@ function createGeneratePdfHandler(factoryDeps = {}) {
       const willId = String(body.willId || '').trim();
       const snapshotHash = String(body.snapshotHash || '').trim();
       const token = body.pdfIssuanceToken;
+      const requestedLang = (body.language !== undefined && body.language !== null)
+        ? String(body.language).trim().toLowerCase()
+        : 'en';
+
+      // Fail-closed BEFORE Firestore transaction / JTI consumption for deferred or unsupported languages
+      if (requestedLang === 'te' || requestedLang === 'hi') {
+        return res.status(403).json({
+          success: false,
+          code: 'ERR_REGIONAL_PDF_DEFERRED',
+          error: 'Paid Telugu and Hindi PDF generation is deferred pending server-side Unicode rendering.'
+        });
+      }
+      if (requestedLang !== 'en') {
+        return res.status(400).json({
+          success: false,
+          code: 'ERR_UNSUPPORTED_PDF_LANGUAGE',
+          error: `Unsupported PDF generation language '${requestedLang}'. Only Legal English ('en') is supported.`
+        });
+      }
 
       // Validate request parameters strictly with regex
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(orderId) ||
@@ -383,6 +402,74 @@ function createGeneratePdfHandler(factoryDeps = {}) {
         });
       }
 
+      // Verify Authoritative Jurisdiction Status (Canonical Enums & Parity Zero Synthetic Fallbacks)
+      const topLevelJur = (typeof evaluation.jurisdictionStatus === 'string' && evaluation.jurisdictionStatus.trim())
+        ? evaluation.jurisdictionStatus.trim()
+        : null;
+      const nestedJur = (evaluation.jurisdiction && typeof evaluation.jurisdiction.status === 'string' && evaluation.jurisdiction.status.trim())
+        ? evaluation.jurisdiction.status.trim()
+        : null;
+      if (topLevelJur && nestedJur && topLevelJur !== nestedJur) {
+        return res.status(403).json({
+          success: false,
+          code: 'ERR_JURISDICTION_CONTEXT_MISMATCH',
+          error: `Evaluation jurisdictionStatus ('${topLevelJur}') disagrees with evaluation.jurisdiction.status ('${nestedJur}').`
+        });
+      }
+      const rawJurisdiction = topLevelJur || nestedJur;
+      if (!rawJurisdiction || typeof rawJurisdiction !== 'string' || !rawJurisdiction.trim()) {
+        return res.status(403).json({
+          success: false,
+          code: 'ERR_MISSING_JURISDICTION_STATUS',
+          error: 'Authoritative evaluation record lacks verified jurisdictionStatus. Affirmative legal classification is mandatory.'
+        });
+      }
+
+      const jurisdictionStatus = String(rawJurisdiction).trim();
+      if (jurisdictionStatus === 'GOA_STATUS_UNDETERMINED' || jurisdictionStatus === 'LEGAL_REVIEW_REQUIRED') {
+        return res.status(403).json({
+          success: false,
+          code: 'ERR_JURISDICTION_UNDETERMINED',
+          error: 'Testator jurisdiction status is undetermined or requires legal review. Certified Will cannot be generated.'
+        });
+      }
+
+      const isGoaRegime = jurisdictionStatus === 'GOA_APPLICABLE';
+      const isNonGoaEnglishRegime = jurisdictionStatus === 'GOA_NOT_APPLICABLE';
+      if (!isGoaRegime && !isNonGoaEnglishRegime) {
+        return res.status(403).json({
+          success: false,
+          code: 'ERR_INVALID_JURISDICTION_STATUS',
+          error: `Unrecognized or invalid jurisdiction status: '${jurisdictionStatus}'. Canonical 'GOA_APPLICABLE' or 'GOA_NOT_APPLICABLE' is required.`
+        });
+      }
+
+      // Legal & Product Release Governance Gate (Gate B):
+      // Env flags alone never unlock issuance; verify releaseRevocations tombstone, live Firestore releaseApprovals record,
+      // signed status === 'ACTIVE', pinned Ed25519 signature, and live pdfEnglish.js SHA-256.
+      const { verifyNonGoaReleaseGovernance } = require('./_lib/validation/releaseApprovalValidator.js');
+      const effectiveReleaseConfig = testDeps.releaseGovernanceConfig || factoryDeps.releaseGovernanceConfig;
+      let releaseGateResult = { approved: true, approvalId: null, releaseApprovalHash: null };
+      if (isNonGoaEnglishRegime) {
+        const evalGate = evaluation.releaseGate && typeof evaluation.releaseGate === 'object' ? evaluation.releaseGate : null;
+        releaseGateResult = await verifyNonGoaReleaseGovernance({
+          db: effectiveDb,
+          env: process.env,
+          runtimeConfig: effectiveReleaseConfig,
+          requiredRegime: evaluation.personalLaw && evaluation.personalLaw.regime ? evaluation.personalLaw.regime : null,
+          expectedApprovalId: evalGate && evalGate.approvalId ? evalGate.approvalId : null,
+          expectedReleaseApprovalHash: evalGate && evalGate.releaseApprovalHash ? evalGate.releaseApprovalHash : null
+        });
+        if (!releaseGateResult.approved) {
+          return res.status(403).json({
+            success: false,
+            code: 'ERR_NON_GOA_LEGAL_APPROVAL_REQUIRED',
+            reasonCode: releaseGateResult.reasonCode || 'ERR_RELEASE_GOVERNANCE_UNVERIFIED',
+            error: releaseGateResult.reason || 'Rest-of-India English server PDF issuance requires verified Legal Counsel and Product Owner release approval.'
+          });
+        }
+      }
+
       const allocationValidation = validateAssetAllocations(will);
       if (!allocationValidation.ok) {
         return res.status(403).json({
@@ -390,6 +477,117 @@ function createGeneratePdfHandler(factoryDeps = {}) {
           code: 'ERR_INVALID_ASSET_ALLOCATIONS',
           error: 'Asset allocations must be valid and complete before PDF issuance.'
         });
+      }
+
+      // Verify Authoritative Statutory Audit Record (WP4.2-C Zero Synthetic Fallbacks)
+      const audit = evaluation.audit;
+      if (!audit || typeof audit !== 'object' || !Array.isArray(audit.blockers)) {
+        return res.status(403).json({
+          success: false,
+          code: 'ERR_MISSING_SERVER_AUDIT',
+          error: 'Authoritative evaluation record lacks verified statutory blocker audit.'
+        });
+      }
+
+      if (audit.isExecutionReady !== true || audit.blockers.length > 0) {
+        return res.status(403).json({
+          success: false,
+          code: 'ERR_EVALUATION_CANNOT_GENERATE',
+          error: 'Evaluation indicates Will cannot be generated due to statutory blockers.'
+        });
+      }
+
+      const { validateExecutionReadiness, validateNonGoaExecutionReadiness } = require('./_lib/validation/executionReadinessValidator.js');
+      if (isGoaRegime) {
+        // Verify Authoritative Inheritance Calculation (WP4.2-C Goa Section 333 path)
+        const calculation = evaluation.inheritanceCalculation;
+        if (!calculation || typeof calculation !== 'object') {
+          return res.status(403).json({
+            success: false,
+            code: 'ERR_MISSING_AUTHORITATIVE_CALCULATION',
+            error: 'Authoritative evaluation record lacks verified inheritance calculation.'
+          });
+        }
+
+        if (!calculation.status || typeof calculation.status !== 'string' || !calculation.status.trim()) {
+          return res.status(403).json({
+            success: false,
+            code: 'ERR_CALCULATION_STATUS_MISSING',
+            error: 'Authoritative calculation must contain an explicit status.'
+          });
+        }
+
+        if (!calculation.mathematicalStatus || typeof calculation.mathematicalStatus !== 'string' || !calculation.mathematicalStatus.trim()) {
+          return res.status(403).json({
+            success: false,
+            code: 'ERR_CALCULATION_MATHEMATICAL_STATUS_MISSING',
+            error: 'Authoritative calculation must contain an explicit mathematicalStatus.'
+          });
+        }
+
+        if (calculation.status === 'PROVISIONAL_ADVISORY_PENDING_COUNSEL' || calculation.requiresCounselVerification === true) {
+          return res.status(403).json({
+            success: false,
+            code: 'ERR_CALCULATION_REQUIRES_COUNSEL',
+            error: 'Inheritance calculation is provisional and requires counsel verification. Cannot generate execution-ready Section 333 Will deed.'
+          });
+        }
+
+        if (calculation.status === 'INOFFICIOUS_BREACH' || calculation.mathematicalStatus === 'INOFFICIOUS_BREACH') {
+          return res.status(403).json({
+            success: false,
+            code: 'ERR_CALCULATION_INOFFICIOUS_BREACH',
+            error: 'Inheritance calculation identifies an inofficious disposition breach.'
+          });
+        }
+
+        if (calculation.status === 'ESTATE_INSOLVENT' || calculation.mathematicalStatus === 'ESTATE_INSOLVENT') {
+          return res.status(403).json({
+            success: false,
+            code: 'ERR_CALCULATION_ESTATE_INSOLVENT',
+            error: 'Estate is insolvent; enforceable debts exceed computation base.'
+          });
+        }
+
+        if (calculation.status !== 'COMPLIANT' || calculation.mathematicalStatus !== 'COMPLIANT') {
+          return res.status(403).json({
+            success: false,
+            code: 'ERR_CALCULATION_NOT_COMPLIANT',
+            error: `Inheritance calculation status is not compliant: status='${calculation.status}', mathematicalStatus='${calculation.mathematicalStatus}'.`
+          });
+        }
+
+        // Verify Authoritative Execution-Readiness Invariants (WP4.3) against persisted `will`
+        const readiness = validateExecutionReadiness(will, calculation, {
+          purpose: evaluation.purpose,
+          isProvisional: evaluation.isProvisional
+        });
+        if (!readiness.isValid) {
+          return res.status(403).json({
+            success: false,
+            code: 'ERR_EXECUTION_READINESS_FAILED',
+            subCode: readiness.subCode,
+            error: readiness.error,
+            details: readiness.details
+          });
+        }
+      } else {
+        // Verify Rest-of-India English Execution Readiness against persisted `will` & `evaluation.personalLaw`
+        const nonGoaReadiness = validateNonGoaExecutionReadiness(will, {
+          purpose: evaluation.purpose,
+          isProvisional: evaluation.isProvisional,
+          jurisdictionStatus,
+          personalLaw: evaluation.personalLaw
+        });
+        if (!nonGoaReadiness.isValid) {
+          return res.status(403).json({
+            success: false,
+            code: 'ERR_EXECUTION_READINESS_FAILED',
+            subCode: nonGoaReadiness.subCode,
+            error: nonGoaReadiness.error,
+            details: nonGoaReadiness.details
+          });
+        }
       }
 
       // ── PHASE C: GENERATE PDF IN MEMORY (DO NOT CONSUME JTI YET) ───────────
@@ -403,7 +601,9 @@ function createGeneratePdfHandler(factoryDeps = {}) {
         willId,
         db: effectiveDb,
         snapshotHash: persistedHash,
-        purpose: 'LEGAL_EVALUATION'
+        purpose: 'LEGAL_EVALUATION',
+        jurisdictionStatus,
+        version: 3
       });
 
       const evaluatedWillData = {
@@ -411,21 +611,36 @@ function createGeneratePdfHandler(factoryDeps = {}) {
         willId,
         userId: auth.uid,
         snapshotHash: persistedHash,
-        authoritativeCalculation: evaluation.inheritanceCalculation || null,
+        authoritativeCalculation: evaluation.inheritanceCalculation,
+        audit: evaluation.audit,
         authenticatedServerContext: serverContext,
         personal: {
-          ...(will.personal || {}),
-          authenticatedServerContext: serverContext
+          ...(will.personal || {})
         }
       };
 
       let doc;
       try {
-        const pdfGeneratorFn = testDeps.generatePdf || (await import('../js/services/pdfGoaSection333.js')).generateGoaSection333PDF;
-        doc = await pdfGeneratorFn(evaluatedWillData);
+        if (isGoaRegime) {
+          const pdfGeneratorFn = testDeps.generatePdf || (await import('../js/services/pdfGoaSection333.js')).generateGoaSection333PDF;
+          doc = await pdfGeneratorFn(evaluatedWillData);
+        } else {
+          const englishPdfGeneratorFn = testDeps.generateEnglishPdf || testDeps.generatePdf || (await import('../js/services/pdfEnglish.js')).generateEnglishWillPDFDynamic;
+          doc = await englishPdfGeneratorFn(evaluatedWillData, serverContext);
+        }
       } catch (pdfGenErr) {
         console.error(`[PDF Engine Error] requestId=${requestId}, error=${pdfGenErr.message}`);
         // Safe Token Sequence: PDF generation failed in memory. JTI was NOT consumed!
+        if (pdfGenErr && typeof pdfGenErr.message === 'string' && (
+          pdfGenErr.message.includes('ERR_CANNOT_GENERATE_ENGLISH_WILL') ||
+          pdfGenErr.message.includes('ERR_GOA_STATUS_UNDETERMINED')
+        )) {
+          return res.status(403).json({
+            success: false,
+            code: pdfGenErr.message.split(':')[0].trim(),
+            error: pdfGenErr.message
+          });
+        }
         return res.status(500).json({
           success: false,
           code: 'ERR_PDF_GENERATION_FAILED',
@@ -467,13 +682,25 @@ function createGeneratePdfHandler(factoryDeps = {}) {
       const auditCollectionRef = willRef.collection('audit');
       const auditRef = testDeps.auditRef || (testDeps.auditDocId ? auditCollectionRef.doc(testDeps.auditDocId) : auditCollectionRef.doc());
 
+      const approvalRef = isNonGoaEnglishRegime
+        ? effectiveDb.collection('releaseApprovals').doc(releaseGateResult.approvalId)
+        : null;
+      const revocationRef = isNonGoaEnglishRegime
+        ? effectiveDb.collection('releaseRevocations').doc(releaseGateResult.approvalId)
+        : null;
+
       await effectiveDb.runTransaction(async (transaction) => {
-        const [txOrderDoc, txWillDoc, txEvalDoc, txIssuanceDoc] = await Promise.all([
+        const txGets = [
           transaction.get(orderRef),
           transaction.get(willRef),
           transaction.get(evalRef),
           transaction.get(issuanceRef)
-        ]);
+        ];
+        if (approvalRef && revocationRef) {
+          txGets.push(transaction.get(approvalRef));
+          txGets.push(transaction.get(revocationRef));
+        }
+        const [txOrderDoc, txWillDoc, txEvalDoc, txIssuanceDoc, txApprovalDoc, txRevocationDoc] = await Promise.all(txGets);
 
         if (!txOrderDoc.exists) throw new Error('ERR_ORDER_NOT_FOUND');
         if (!txWillDoc.exists) throw new Error('ERR_WILL_NOT_FOUND');
@@ -499,18 +726,61 @@ function createGeneratePdfHandler(factoryDeps = {}) {
           throw new Error('ERR_STALE_EVALUATION_SNAPSHOT');
         }
 
+        const txTopJur = (typeof txEval.jurisdictionStatus === 'string' && txEval.jurisdictionStatus.trim())
+          ? txEval.jurisdictionStatus.trim()
+          : null;
+        const txNestedJur = (txEval.jurisdiction && typeof txEval.jurisdiction.status === 'string' && txEval.jurisdiction.status.trim())
+          ? txEval.jurisdiction.status.trim()
+          : null;
+        if (txTopJur && txNestedJur && txTopJur !== txNestedJur) {
+          throw new Error('ERR_JURISDICTION_CONTEXT_MISMATCH');
+        }
+        const txJur = txTopJur || txNestedJur;
         if (txEval.evaluationId !== cleanEvaluationId ||
             txEval.userId !== auth.uid ||
             txEval.willId !== willId ||
             txEval.orderId !== orderId ||
             txEval.snapshotHash !== claims.snapshotHash ||
             txEval.canGenerateWill !== true ||
-            txEval.isProvisional !== false) {
+            txEval.isProvisional !== false ||
+            txJur !== jurisdictionStatus) {
           throw new Error('ERR_EVALUATION_OWNER_MISMATCH');
+        }
+        if (isNonGoaEnglishRegime) {
+          const txEvalGate = txEval.releaseGate && typeof txEval.releaseGate === 'object' ? txEval.releaseGate : null;
+          const txGateCheck = await verifyNonGoaReleaseGovernance({
+            approvalDoc: txApprovalDoc,
+            revocationDoc: txRevocationDoc,
+            env: process.env,
+            runtimeConfig: effectiveReleaseConfig,
+            requiredRegime: txEval.personalLaw && txEval.personalLaw.regime ? txEval.personalLaw.regime : null,
+            expectedApprovalId: (txEvalGate && txEvalGate.approvalId) || releaseGateResult.approvalId,
+            expectedReleaseApprovalHash: (txEvalGate && txEvalGate.releaseApprovalHash) || releaseGateResult.releaseApprovalHash
+          });
+          if (!txGateCheck.approved) {
+            throw new Error('ERR_NON_GOA_LEGAL_APPROVAL_REQUIRED');
+          }
+        }
+        if (!txEval.audit || typeof txEval.audit !== 'object' || !Array.isArray(txEval.audit.blockers) ||
+            txEval.audit.isExecutionReady !== true || txEval.audit.blockers.length > 0) {
+          throw new Error('ERR_EVALUATION_CANNOT_GENERATE');
         }
 
         const txAllocationValidation = validateAssetAllocations(txWill);
         if (!txAllocationValidation.ok) throw new Error('ERR_INVALID_ASSET_ALLOCATIONS');
+
+        const txReadiness = isGoaRegime
+          ? validateExecutionReadiness(txWill, txEval.inheritanceCalculation, {
+              purpose: txEval.purpose,
+              isProvisional: txEval.isProvisional
+            })
+          : validateNonGoaExecutionReadiness(txWill, {
+              purpose: txEval.purpose,
+              isProvisional: txEval.isProvisional,
+              jurisdictionStatus: txJur,
+              personalLaw: txEval.personalLaw
+            });
+        if (!txReadiness.isValid) throw new Error('ERR_EXECUTION_READINESS_FAILED');
 
         if (txIssuanceDoc.exists) {
           throw new Error('ERR_TOKEN_ALREADY_CONSUMED');
@@ -528,6 +798,11 @@ function createGeneratePdfHandler(factoryDeps = {}) {
           orderId,
           evaluationId: cleanEvaluationId,
           snapshotHash: claims.snapshotHash,
+          jurisdictionStatus,
+          ...(isNonGoaEnglishRegime ? {
+            releaseApprovalId: releaseGateResult.approvalId,
+            releaseApprovalHash: releaseGateResult.releaseApprovalHash
+          } : {}),
           status: 'PDF_AUTHORIZED_AND_ISSUED',
           authorizedAt: serverTimestamp,
           consumedAt: serverTimestamp
@@ -556,7 +831,9 @@ function createGeneratePdfHandler(factoryDeps = {}) {
       const safeTestatorName = (will.personal?.fullName || 'Draft')
         .trim()
         .replace(/[^a-zA-Z0-9_-]/g, '_');
-      const filename = `SmartWill_${safeTestatorName}_Goa_Section333_Open_Will.pdf`;
+      const filename = isGoaRegime
+        ? `SmartWill_${safeTestatorName}_Goa_Section333_Open_Will.pdf`
+        : `SmartWill_${safeTestatorName}_EN.pdf`;
 
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
@@ -578,7 +855,8 @@ function createGeneratePdfHandler(factoryDeps = {}) {
         'ERR_STALE_EVALUATION_SNAPSHOT', 'ERR_UNBOUND_LEGACY_ORDER',
         'ERR_EVALUATION_NOT_FOUND', 'ERR_EVALUATION_OWNER_MISMATCH', 'ERR_EVALUATION_SNAPSHOT_MISMATCH',
         'ERR_EVALUATION_CANNOT_GENERATE', 'ERR_EVALUATION_PROVISIONAL', 'ERR_EVALUATION_ORDER_MISMATCH',
-        'ERR_TOKEN_ALREADY_CONSUMED', 'ERR_INVALID_ASSET_ALLOCATIONS'
+        'ERR_TOKEN_ALREADY_CONSUMED', 'ERR_INVALID_ASSET_ALLOCATIONS', 'ERR_JURISDICTION_CONTEXT_MISMATCH',
+        'ERR_NON_GOA_LEGAL_APPROVAL_REQUIRED', 'ERR_EXECUTION_READINESS_FAILED'
       ]);
 
       const code = knownErrors.has(err.message) ? err.message : 'ERR_PDF_ISSUANCE_FAILED';

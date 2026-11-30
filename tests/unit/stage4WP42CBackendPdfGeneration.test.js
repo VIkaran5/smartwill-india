@@ -7,12 +7,19 @@
  * and ChatGPT WP4.2-C Implementation Review Approval Directives.
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { jsPDF } from 'jspdf';
 import crypto from 'node:crypto';
 import generatePdfHandler from '../../api/generate-pdf.js';
+import evaluateLegalModule from '../../api/evaluate-legal.js';
+const createEvaluateLegalHandler = evaluateLegalModule.createEvaluateLegalHandler || evaluateLegalModule.default?.createEvaluateLegalHandler;
 import middleware from '../../api/_lib/middleware.js';
 import { issuePdfIssuanceToken } from '../../functions/evidenceVerificationEngine.cjs';
 import { canonicalizeWillSnapshot } from '../../functions/willSnapshotSerializer.cjs';
+import { generateGoaSection333PDF } from '../../js/services/pdfGoaSection333.js';
+import * as inheritanceCalculatorModule from '../../js/legal/inheritanceCalculator.js';
+import * as goaJurisdictionModule from '../../js/legal/goaJurisdiction.js';
+import { createTrustedServerEvidenceFixture, createTestAuthContext } from '../fixtures/testEvidenceFixtures.js';
 
 const resetRateLimits = middleware._resetRateLimitStore || middleware.default?._resetRateLimitStore;
 
@@ -75,6 +82,12 @@ const defaultEvalId = 'eval_dr_joseph_001';
 const defaultWill = {
   userId: defaultUserId,
   willId: defaultWillId,
+  hasNoCollationsDeclared: true,
+  collations: [],
+  hasNoLifetimeGiftsDeclared: true,
+  lifetimeGifts: [],
+  hasNoEnforceableDebtsDeclared: true,
+  debts: [],
   personal: {
     fullName: "Dr. Joseph Patrick D'Souza-Fernandes",
     fatherName: "Antonio Fernandes",
@@ -95,13 +108,24 @@ const defaultWill = {
   },
   assets: [
     {
-      id: 1,
-      type: "Residential Flat",
+      id: "asset_flat_01",
+      type: "Property / Land",
+      ownershipPercentage: 100,
       desc: "Flat 402, Borda Heights",
       value: 6000000,
       titleDocType: "REGISTERED_SALE_DEED",
       isDocumentVerified: true,
-      details: { titleDocType: "REGISTERED_SALE_DEED" },
+      registrationNumber: "SAL-1234/2015",
+      subRegistrarOffice: "Sub-Registrar of Salcete at Margao",
+      registrationDate: "2015-08-20",
+      surveyNo: "45/2-A",
+      details: {
+        titleDocType: "REGISTERED_SALE_DEED",
+        registrationNumber: "SAL-1234/2015",
+        subRegistrarOffice: "Sub-Registrar of Salcete at Margao",
+        registrationDate: "2015-08-20",
+        surveyNo: "45/2-A"
+      },
       allocations: [{ beneficiaryId: "b1", percentage: 100 }]
     }
   ],
@@ -109,7 +133,7 @@ const defaultWill = {
     { id: "b1", name: "Kevin Fernandes", relation: "Son" }
   ],
   familyStructure: {
-    children: [{ name: "Kevin Fernandes", age: 30 }]
+    children: [{ id: "child_1", name: "Kevin Fernandes", age: 30, gender: "MALE" }]
   },
   executor: { name: "Advocate Francis Xavier Pereira", relation: "Family Advocate" },
   witnesses: [
@@ -131,6 +155,90 @@ function createMockValidPdfDoc() {
       return fakePdfContent;
     },
     getNumberOfPages: () => 4
+  };
+}
+
+// ============================================================================
+// TEST DOUBLE: Isolated synthetic fixture for backend contract tests.
+// Explicitly classified as a test double — NOT genuine evidence or real notarial determination.
+// Used solely to verify that downstream validators correctly consume compliant schema objects.
+// ============================================================================
+const TEST_DOUBLE_MATRIMONIAL_DETERMINATION = {
+  authority: 'SERVER_AUTHORITATIVE',
+  status: 'VERIFIED',
+  determinationId: 'TEST-DOUBLE-DET-AUTH-2026-GOA-01',
+  regime: 'SEPARATION_OF_ASSETS',
+  antenuptialDeedRef: 'TEST-DOUBLE-PACT-SAL-2010/89',
+  verifiedAt: '2026-11-19T10:00:00.000Z',
+  evidenceRefs: [
+    {
+      evidenceId: 'TEST-DOUBLE-EV-01',
+      verificationId: 'TEST-DOUBLE-VER-01'
+    }
+  ]
+};
+
+function createVerifiedGoaWillFixture(overrides = {}) {
+  const authContext = createTestAuthContext({
+    userId: defaultUserId,
+    willId: defaultWillId,
+    purpose: 'LEGAL_EVALUATION'
+  });
+  if (authContext && authContext.claims) {
+    authContext.claims.snapshotHash = defaultSnapshotHash;
+  }
+
+  const clauseBEvidence = createTrustedServerEvidenceFixture({
+    userId: defaultUserId,
+    willId: defaultWillId,
+    documentType: 'PARENTS_PORTUGUESE_CIVIL_REGISTRATION',
+    documentRef: 'ASSENTO-SAL-1964/12',
+    issuingAuthority: 'Civil Registrar Office of Salcete',
+    issueDate: '1964-05-15',
+    verifiedParties: "Parents Antonio Fernandes & Maria D'Souza",
+    claimedStatutoryFact: 'PORTUGUESE_CIVIL_CODE_APPLICABLE',
+    statutoryFactEstablished: true,
+    statutoryAttestation: {
+      attestationId: 'ATT-GOA-001',
+      evidenceId: 'ev-goa-001',
+      statutoryFact: 'PORTUGUESE_CIVIL_CODE_APPLICABLE'
+    }
+  });
+
+  return {
+    ...defaultWill,
+    snapshotHash: defaultSnapshotHash,
+    authenticatedServerContext: authContext,
+    personal: {
+      ...defaultWill.personal,
+      clauseBEvidence,
+      authenticatedServerContext: authContext
+    },
+    authoritativeCalculation: {
+      status: 'COMPLIANT',
+      mathematicalStatus: 'COMPLIANT',
+      legitimeDescription: "one half of the estate to descendants pursuant to substituted Section 83(1) of Goa Act 23 of 2016",
+      statutoryLegitimeValue: 3000000,
+      statutoryDisposableQuota: 3000000,
+      section89ComputationBase: 6000000,
+      matrimonialDetermination: TEST_DOUBLE_MATRIMONIAL_DETERMINATION,
+      itemizedAssets: [
+        {
+          id: "asset_flat_01",
+          desc: "Flat 402, Borda Heights",
+          grossValue: 6000000,
+          testatorPercentage: 100,
+          testatorValue: 6000000,
+          legalClass: "INDIVIDUAL_SOLE_OWNERSHIP",
+          restrictions: []
+        }
+      ]
+    },
+    audit: {
+      isExecutionReady: true,
+      blockers: []
+    },
+    ...overrides
   };
 }
 
@@ -163,12 +271,39 @@ function createMockFirestore(initialData = {}, options = {}) {
       snapshotHash: defaultSnapshotHash,
       isProvisional: false,
       canGenerateWill: true,
+      jurisdictionStatus: 'GOA_APPLICABLE',
       orderId: defaultOrderId,
+      audit: {
+        isExecutionReady: true,
+        blockers: []
+      },
       inheritanceCalculation: {
+        status: 'COMPLIANT',
+        mathematicalStatus: 'COMPLIANT',
+        matrimonialDetermination: {
+          authority: 'SERVER_AUTHORITATIVE',
+          status: 'VERIFIED',
+          determinationId: 'DET-AUTH-WP42C-DEFAULT-01',
+          regime: 'SEPARATION_OF_ASSETS',
+          antenuptialDeedRef: 'PACT-SAL-2010/89',
+          verifiedAt: '2026-11-19T10:00:00.000Z',
+          evidenceRefs: [{ evidenceId: 'EV-WP42C-01', verificationId: 'VER-WP42C-01' }]
+        },
         legitimeDescription: "one half to descendants",
         statutoryLegitimeValue: 3000000,
         statutoryDisposableQuota: 3000000,
-        section89ComputationBase: 6000000
+        section89ComputationBase: 6000000,
+        itemizedAssets: [
+          {
+            id: "asset_flat_01",
+            desc: "Flat 402, Borda Heights",
+            grossValue: 6000000,
+            testatorPercentage: 100,
+            testatorValue: 6000000,
+            legalClass: "INDIVIDUAL_SOLE_OWNERSHIP",
+            restrictions: []
+          }
+        ]
       }
     }
   };
@@ -207,6 +342,22 @@ function createMockFirestore(initialData = {}, options = {}) {
           id,
           colName,
           get: async () => getDoc(colName, id),
+          create: async (val) => {
+            const existing = colName === 'auditLogs' ? store._auditLogsMap.get(id) : store[colName]?.get(id);
+            if (existing) {
+              const err = new Error(`6 ALREADY_EXISTS: entity already exists: EntityRef[path=/${colName}/${id}]`);
+              err.code = 6;
+              throw err;
+            }
+            const copy = JSON.parse(JSON.stringify(val));
+            if (colName === 'auditLogs') {
+              store.auditLogs.push(copy);
+              store._auditLogsMap.set(id, copy);
+            } else {
+              if (!store[colName]) store[colName] = new Map();
+              store[colName].set(id, copy);
+            }
+          },
           set: async (val) => {
             const copy = JSON.parse(JSON.stringify(val));
             if (colName === 'auditLogs') {
@@ -228,6 +379,22 @@ function createMockFirestore(initialData = {}, options = {}) {
                   const comp = getDoc(subCol, `${id}_${sid}`);
                   if (comp && comp.exists) return comp;
                   return getDoc(subCol, sid);
+                },
+                create: async (val) => {
+                  const key = `${id}_${sid}`;
+                  const existing = store[subCol]?.get(key) || store[subCol]?.get(sid);
+                  if (existing) {
+                    const err = new Error(`6 ALREADY_EXISTS: Document already exists: ${subCol}/${key}`);
+                    err.code = 6;
+                    throw err;
+                  }
+                  const record = JSON.parse(JSON.stringify(val));
+                  if (!store[subCol]) store[subCol] = new Map();
+                  store[subCol].set(key, record);
+                  store[subCol].set(sid, record);
+                  if (subCol === 'audit') {
+                    store.auditLogs.push(JSON.parse(JSON.stringify(val)));
+                  }
                 },
                 set: async (val) => {
                   if (!store[subCol]) store[subCol] = new Map();
@@ -348,6 +515,9 @@ describe('Stage 4 WP4.2-C: Backend PDF Generation Endpoint (Unit Tests)', () => 
     if (typeof resetRateLimits === 'function') {
       resetRateLimits();
     }
+    if (typeof window !== 'undefined') {
+      window.jspdf = { jsPDF };
+    }
   });
 
   // ── TEST 1: POSITIVE VALID GENERATION ──────────────────────────────────────────
@@ -406,6 +576,7 @@ describe('Stage 4 WP4.2-C: Backend PDF Generation Endpoint (Unit Tests)', () => 
           snapshotHash: invalidHash,
           isProvisional: false,
           canGenerateWill: true,
+          jurisdictionStatus: 'GOA_APPLICABLE',
           orderId: defaultOrderId,
           inheritanceCalculation: {}
         }
@@ -1241,5 +1412,2096 @@ describe('Stage 4 WP4.2-C: Backend PDF Generation Endpoint (Unit Tests)', () => 
     expect(res.pdfBuffer).toBeInstanceOf(Buffer);
     expect(res.pdfBuffer.subarray(0, 5).toString()).toBe('%PDF-');
     expect(db._store.auditLogs[0].deliveryStatus).toBe('PENDING_STREAM');
+  });
+
+  // ── TEST 24: REJECTS MISSING INHERITANCE CALCULATION IN EVALUATION ──────────
+  it('24. Rejects evaluation record missing inheritanceCalculation with HTTP 403 ERR_MISSING_AUTHORITATIVE_CALCULATION without consuming token', async () => {
+    const db = createMockFirestore({
+      evaluations: {
+        [defaultEvalId]: {
+          evaluationId: defaultEvalId,
+          userId: defaultUserId,
+          willId: defaultWillId,
+          snapshotHash: defaultSnapshotHash,
+          isProvisional: false,
+          canGenerateWill: true,
+          jurisdictionStatus: 'GOA_APPLICABLE',
+          orderId: defaultOrderId,
+          audit: {
+            isExecutionReady: true,
+            blockers: []
+          },
+          inheritanceCalculation: null // Missing calculation
+        }
+      }
+    });
+
+    const token = await issueTestToken(db);
+    const jti = token.claims.jti;
+    const { req, res } = createMockReqRes('POST', {}, {
+      orderId: defaultOrderId,
+      willId: defaultWillId,
+      snapshotHash: defaultSnapshotHash,
+      pdfIssuanceToken: token
+    }, { uid: defaultUserId });
+
+    const handler = generatePdfHandler.createGeneratePdfHandler({
+      db,
+      skipRateLimit: true,
+      verifyAuth: async () => ({ uid: defaultUserId }),
+      generatePdf: async () => createMockValidPdfDoc()
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body.code).toBe('ERR_MISSING_AUTHORITATIVE_CALCULATION');
+
+    // Token remains unconsumed
+    expect(db._store.issuances.has(jti)).toBe(false);
+  });
+
+  // ── TEST 25: REJECTS PROVISIONAL CALCULATION REQUIRING COUNSEL ──────────────
+  it('25. Rejects evaluation where calculation requires counsel review with HTTP 403 ERR_CALCULATION_REQUIRES_COUNSEL without consuming token', async () => {
+    const db = createMockFirestore({
+      evaluations: {
+        [defaultEvalId]: {
+          evaluationId: defaultEvalId,
+          userId: defaultUserId,
+          willId: defaultWillId,
+          snapshotHash: defaultSnapshotHash,
+          isProvisional: false,
+          canGenerateWill: true,
+          jurisdictionStatus: 'GOA_APPLICABLE',
+          orderId: defaultOrderId,
+          audit: {
+            isExecutionReady: true,
+            blockers: []
+          },
+          inheritanceCalculation: {
+            status: 'PROVISIONAL_ADVISORY_PENDING_COUNSEL',
+            mathematicalStatus: 'COMPLIANT',
+            requiresCounselVerification: true,
+            legitimeDescription: "one half to descendants",
+            statutoryLegitimeValue: 3000000,
+            statutoryDisposableQuota: 3000000,
+            section89ComputationBase: 6000000
+          }
+        }
+      }
+    });
+
+    const token = await issueTestToken(db);
+    const jti = token.claims.jti;
+    const { req, res } = createMockReqRes('POST', {}, {
+      orderId: defaultOrderId,
+      willId: defaultWillId,
+      snapshotHash: defaultSnapshotHash,
+      pdfIssuanceToken: token
+    }, { uid: defaultUserId });
+
+    const handler = generatePdfHandler.createGeneratePdfHandler({
+      db,
+      skipRateLimit: true,
+      verifyAuth: async () => ({ uid: defaultUserId }),
+      generatePdf: async () => createMockValidPdfDoc()
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body.code).toBe('ERR_CALCULATION_REQUIRES_COUNSEL');
+    expect(db._store.issuances.has(jti)).toBe(false);
+  });
+
+  // ── TEST 26: REJECTS INOFFICIOUS BREACH CALCULATION ─────────────────────────
+  it('26. Rejects evaluation identifying inofficious breach with HTTP 403 ERR_CALCULATION_INOFFICIOUS_BREACH without consuming token', async () => {
+    const db = createMockFirestore({
+      evaluations: {
+        [defaultEvalId]: {
+          evaluationId: defaultEvalId,
+          userId: defaultUserId,
+          willId: defaultWillId,
+          snapshotHash: defaultSnapshotHash,
+          isProvisional: false,
+          canGenerateWill: true,
+          jurisdictionStatus: 'GOA_APPLICABLE',
+          orderId: defaultOrderId,
+          audit: {
+            isExecutionReady: true,
+            blockers: []
+          },
+          inheritanceCalculation: {
+            status: 'INOFFICIOUS_BREACH',
+            mathematicalStatus: 'INOFFICIOUS_BREACH',
+            legitimeDescription: "one half to descendants",
+            statutoryLegitimeValue: 3000000,
+            statutoryDisposableQuota: 3000000,
+            section89ComputationBase: 6000000
+          }
+        }
+      }
+    });
+
+    const token = await issueTestToken(db);
+    const jti = token.claims.jti;
+    const { req, res } = createMockReqRes('POST', {}, {
+      orderId: defaultOrderId,
+      willId: defaultWillId,
+      snapshotHash: defaultSnapshotHash,
+      pdfIssuanceToken: token
+    }, { uid: defaultUserId });
+
+    const handler = generatePdfHandler.createGeneratePdfHandler({
+      db,
+      skipRateLimit: true,
+      verifyAuth: async () => ({ uid: defaultUserId }),
+      generatePdf: async () => createMockValidPdfDoc()
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body.code).toBe('ERR_CALCULATION_INOFFICIOUS_BREACH');
+    expect(db._store.issuances.has(jti)).toBe(false);
+  });
+
+  // ── TEST 27: REJECTS INSOLVENT ESTATE CALCULATION ──────────────────────────
+  it('27. Rejects evaluation with insolvent estate with HTTP 403 ERR_CALCULATION_ESTATE_INSOLVENT without consuming token', async () => {
+    const db = createMockFirestore({
+      evaluations: {
+        [defaultEvalId]: {
+          evaluationId: defaultEvalId,
+          userId: defaultUserId,
+          willId: defaultWillId,
+          snapshotHash: defaultSnapshotHash,
+          isProvisional: false,
+          canGenerateWill: true,
+          jurisdictionStatus: 'GOA_APPLICABLE',
+          orderId: defaultOrderId,
+          audit: {
+            isExecutionReady: true,
+            blockers: []
+          },
+          inheritanceCalculation: {
+            status: 'ESTATE_INSOLVENT',
+            mathematicalStatus: 'ESTATE_INSOLVENT',
+            legitimeDescription: "estate insolvent",
+            statutoryLegitimeValue: 0,
+            statutoryDisposableQuota: 0,
+            section89ComputationBase: 0
+          }
+        }
+      }
+    });
+
+    const token = await issueTestToken(db);
+    const jti = token.claims.jti;
+    const { req, res } = createMockReqRes('POST', {}, {
+      orderId: defaultOrderId,
+      willId: defaultWillId,
+      snapshotHash: defaultSnapshotHash,
+      pdfIssuanceToken: token
+    }, { uid: defaultUserId });
+
+    const handler = generatePdfHandler.createGeneratePdfHandler({
+      db,
+      skipRateLimit: true,
+      verifyAuth: async () => ({ uid: defaultUserId }),
+      generatePdf: async () => createMockValidPdfDoc()
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body.code).toBe('ERR_CALCULATION_ESTATE_INSOLVENT');
+    expect(db._store.issuances.has(jti)).toBe(false);
+  });
+
+  // ── TEST 28: DIRECT GENERATOR: REAL jsPDF GENERATES WITH AUTHORITATIVE CALCULATION ──
+  it('28. Direct Generator: generateGoaSection333PDF succeeds with verified authoritativeCalculation and correct Section 333 formatting', async () => {
+    const willWithAuthoritative = createVerifiedGoaWillFixture();
+
+    const doc = await generateGoaSection333PDF(willWithAuthoritative);
+    expect(doc).toBeDefined();
+    expect(Math.round(doc.internal.pageSize.getWidth())).toBe(210);
+    expect(Math.round(doc.internal.pageSize.getHeight())).toBe(297);
+    expect(doc.getNumberOfPages()).toBeGreaterThanOrEqual(1);
+
+    const pdfBuffer = Buffer.from(doc.output('arraybuffer'));
+    expect(pdfBuffer.subarray(0, 5).toString()).toBe('%PDF-');
+  }, 15000);
+
+  // ── TEST 29: DIRECT GENERATOR PROOF: NEVER CALLS calculateGoaInheritance ──
+  it('29. Direct Generator Proof: generateGoaSection333PDF never calls calculateGoaInheritance independently', async () => {
+    const calcSpy = vi.spyOn(inheritanceCalculatorModule, 'calculateGoaInheritance');
+
+    const willWithAuthoritative = createVerifiedGoaWillFixture();
+
+    try {
+      const doc = await generateGoaSection333PDF(willWithAuthoritative);
+      expect(doc).toBeDefined();
+      // Rigorous assertion: calculator was NEVER invoked during PDF generation!
+      expect(calcSpy).not.toHaveBeenCalled();
+    } finally {
+      calcSpy.mockRestore();
+    }
+  }, 15000);
+
+  // ── TEST 30: DIRECT GENERATOR FAILS CLOSED WITHOUT AUTHORITATIVE CALCULATION ──
+  it('30. Direct Generator Fail-Closed: throws ERR_MISSING_AUTHORITATIVE_CALCULATION if authoritativeCalculation is absent', async () => {
+    const willWithoutCalc = createVerifiedGoaWillFixture();
+    delete willWithoutCalc.authoritativeCalculation;
+
+    await expect(generateGoaSection333PDF(willWithoutCalc)).rejects.toThrow(
+      /ERR_MISSING_AUTHORITATIVE_CALCULATION/
+    );
+  }, 15000);
+
+  // ── TEST 31: DIRECT GENERATOR REJECTS PROVISIONAL / COUNSEL-REQUIRED CALCULATION ──
+  it('31. Direct Generator Fail-Closed: throws ERR_CALCULATION_REQUIRES_COUNSEL for provisional calculations', async () => {
+    const willProvisional = createVerifiedGoaWillFixture({
+      authoritativeCalculation: {
+        status: 'PROVISIONAL_ADVISORY_PENDING_COUNSEL',
+        mathematicalStatus: 'COMPLIANT',
+        requiresCounselVerification: true,
+        legitimeDescription: "provisional",
+        statutoryLegitimeValue: 3000000,
+        statutoryDisposableQuota: 3000000,
+        section89ComputationBase: 6000000
+      }
+    });
+
+    await expect(generateGoaSection333PDF(willProvisional)).rejects.toThrow(
+      /ERR_CALCULATION_REQUIRES_COUNSEL/
+    );
+  }, 15000);
+
+  // ── TEST 32: DIRECT GENERATOR REJECTS INOFFICIOUS BREACH ─────────────────────
+  it('32. Direct Generator Fail-Closed: throws ERR_CALCULATION_INOFFICIOUS_BREACH for inofficious breach', async () => {
+    const willBreach = createVerifiedGoaWillFixture({
+      authoritativeCalculation: {
+        status: 'INOFFICIOUS_BREACH',
+        mathematicalStatus: 'INOFFICIOUS_BREACH',
+        legitimeDescription: "breached",
+        statutoryLegitimeValue: 3000000,
+        statutoryDisposableQuota: 3000000,
+        section89ComputationBase: 6000000
+      }
+    });
+
+    await expect(generateGoaSection333PDF(willBreach)).rejects.toThrow(
+      /ERR_CALCULATION_INOFFICIOUS_BREACH/
+    );
+  });
+
+  // ── TEST 33: DIRECT GENERATOR REJECTS MALFORMED NUMBERS / MISSING FIELDS ────
+  it('33. Direct Generator Fail-Closed: throws ERR_MALFORMED_AUTHORITATIVE_CALCULATION for non-numeric or missing required metrics', async () => {
+    const willMalformed = createVerifiedGoaWillFixture({
+      authoritativeCalculation: {
+        status: 'COMPLIANT',
+        mathematicalStatus: 'COMPLIANT',
+        legitimeDescription: "one half",
+        statutoryLegitimeValue: -500, // Negative invalid value
+        statutoryDisposableQuota: 3000000,
+        section89ComputationBase: 6000000,
+        matrimonialDetermination: TEST_DOUBLE_MATRIMONIAL_DETERMINATION,
+        itemizedAssets: [
+          {
+            id: "asset_flat_01",
+            desc: "Flat 402, Borda Heights",
+            grossValue: 6000000,
+            testatorPercentage: 100,
+            testatorValue: 6000000,
+            legalClass: "INDIVIDUAL_SOLE_OWNERSHIP",
+            restrictions: []
+          }
+        ]
+      }
+    });
+
+    await expect(generateGoaSection333PDF(willMalformed)).rejects.toThrow(
+      /ERR_MALFORMED_AUTHORITATIVE_CALCULATION/
+    );
+  });
+
+  // ── TEST 34: DIRECT GENERATOR REJECTS SNAPSHOT HASH MISMATCH ────────────────
+  it('34. Direct Generator Fail-Closed: throws ERR_SNAPSHOT_HASH_MISMATCH when context hash disagrees with will snapshotHash', async () => {
+    const willHashMismatch = createVerifiedGoaWillFixture({
+      snapshotHash: '1111111111111111111111111111111111111111111111111111111111111111',
+      authenticatedServerContext: {
+        claims: {
+          snapshotHash: '2222222222222222222222222222222222222222222222222222222222222222',
+          purpose: 'LEGAL_EVALUATION'
+        }
+      }
+    });
+
+    await expect(generateGoaSection333PDF(willHashMismatch)).rejects.toThrow(
+      /ERR_SNAPSHOT_HASH_MISMATCH/
+    );
+  });
+
+  // ── TEST 35: DIRECT GENERATOR REJECTS MISSING SNAPSHOT HASH ─────────────────
+  it('35. Direct Generator Fail-Closed: throws ERR_MISSING_SNAPSHOT_HASH when snapshotHash is absent', async () => {
+    const willNoHash = createVerifiedGoaWillFixture();
+    delete willNoHash.snapshotHash;
+
+    await expect(generateGoaSection333PDF(willNoHash)).rejects.toThrow(
+      /ERR_MISSING_SNAPSHOT_HASH/
+    );
+  });
+
+  // ── TEST 36: DIRECT GENERATOR REJECTS MISSING SERVER CONTEXT ────────────────
+  it('36. Direct Generator Fail-Closed: throws ERR_MISSING_SERVER_CONTEXT when authenticatedServerContext is absent', async () => {
+    const willNoContext = createVerifiedGoaWillFixture();
+    delete willNoContext.authenticatedServerContext;
+
+    await expect(generateGoaSection333PDF(willNoContext)).rejects.toThrow(
+      /ERR_MISSING_SERVER_CONTEXT/
+    );
+  });
+
+  // ── TEST 37: DIRECT GENERATOR REJECTS MISSING CONTEXT CLAIMS ────────────────
+  it('37. Direct Generator Fail-Closed: throws ERR_MISSING_CONTEXT_CLAIMS when context claims object is absent', async () => {
+    const willNoClaims = createVerifiedGoaWillFixture({
+      authenticatedServerContext: { signature: 'dummy-sig' }
+    });
+
+    await expect(generateGoaSection333PDF(willNoClaims)).rejects.toThrow(
+      /ERR_MISSING_CONTEXT_CLAIMS/
+    );
+  });
+
+  // ── TEST 38: DIRECT GENERATOR REJECTS MISSING CLAIMS SNAPSHOT HASH ──────────
+  it('38. Direct Generator Fail-Closed: throws ERR_MISSING_CLAIMS_SNAPSHOT_HASH when claims lack snapshotHash', async () => {
+    const willNoClaimHash = createVerifiedGoaWillFixture({
+      authenticatedServerContext: {
+        claims: { purpose: 'LEGAL_EVALUATION' }
+      }
+    });
+
+    await expect(generateGoaSection333PDF(willNoClaimHash)).rejects.toThrow(
+      /ERR_MISSING_CLAIMS_SNAPSHOT_HASH/
+    );
+  });
+
+  // ── TEST 39: DIRECT GENERATOR REJECTS MISSING SERVER AUDIT ──────────────────
+  it('39. Direct Generator Fail-Closed: throws ERR_MISSING_SERVER_AUDIT when audit is absent (no local fallback)', async () => {
+    const willNoAudit = createVerifiedGoaWillFixture();
+    delete willNoAudit.audit;
+
+    await expect(generateGoaSection333PDF(willNoAudit)).rejects.toThrow(
+      /ERR_MISSING_SERVER_AUDIT/
+    );
+  });
+
+  // ── TEST 40: DIRECT GENERATOR REJECTS MALFORMED AUDIT BLOCKERS ──────────────
+  it('40. Direct Generator Fail-Closed: throws ERR_MISSING_SERVER_AUDIT when audit.blockers is not an array', async () => {
+    const willMalformedAudit = createVerifiedGoaWillFixture({
+      audit: { isExecutionReady: true, blockers: 'invalid_non_array' }
+    });
+
+    await expect(generateGoaSection333PDF(willMalformedAudit)).rejects.toThrow(
+      /ERR_MISSING_SERVER_AUDIT/
+    );
+  });
+
+  // ── TEST 41: DIRECT GENERATOR REJECTS MISSING CALCULATION STATUS ────────────
+  it('41. Direct Generator Fail-Closed: throws ERR_CALCULATION_STATUS_MISSING when status is absent', async () => {
+    const willNoStatus = createVerifiedGoaWillFixture({
+      authoritativeCalculation: {
+        mathematicalStatus: 'COMPLIANT',
+        statutoryLegitimeValue: 3000000,
+        statutoryDisposableQuota: 3000000,
+        section89ComputationBase: 6000000,
+        legitimeDescription: 'desc'
+      }
+    });
+
+    await expect(generateGoaSection333PDF(willNoStatus)).rejects.toThrow(
+      /ERR_CALCULATION_STATUS_MISSING/
+    );
+  });
+
+  // ── TEST 42: DIRECT GENERATOR REJECTS UNKNOWN CALCULATION STATUS ────────────
+  it('42. Direct Generator Fail-Closed: throws ERR_CALCULATION_NOT_COMPLIANT when status is unknown', async () => {
+    const willUnknownStatus = createVerifiedGoaWillFixture({
+      authoritativeCalculation: {
+        status: 'UNRECOGNIZED_LEGITIME_STATE',
+        mathematicalStatus: 'COMPLIANT',
+        statutoryLegitimeValue: 3000000,
+        statutoryDisposableQuota: 3000000,
+        section89ComputationBase: 6000000,
+        legitimeDescription: 'desc'
+      }
+    });
+
+    await expect(generateGoaSection333PDF(willUnknownStatus)).rejects.toThrow(
+      /ERR_CALCULATION_NOT_COMPLIANT/
+    );
+  });
+
+  // ── TEST 43: DIRECT GENERATOR REJECTS NON-GOA JURISDICTION STATUS ───────────
+  it('43. Direct Generator Fail-Closed: throws CANNOT_GENERATE_GOA_SECTION_333_PDF when jurisdiction is not Goa Act', async () => {
+    const dummyHash = 'd'.repeat(64);
+    const willNonGoa = createVerifiedGoaWillFixture({
+      snapshotHash: dummyHash,
+      authenticatedServerContext: {
+        claims: { snapshotHash: dummyHash, purpose: 'LEGAL_EVALUATION' }
+      },
+      personal: {
+        fullName: 'Ramesh Sharma',
+        fatherName: 'Kailash Sharma',
+        motherName: 'Sita Sharma',
+        occupation: 'Engineer',
+        maritalStatus: 'Married',
+        gender: 'Male',
+        age: 45,
+        dob: '1981-01-01',
+        pob: 'Delhi',
+        addressLine1: 'Connaught Place',
+        addressCity: 'New Delhi',
+        addressState: 'Delhi',
+        pincode: '110001',
+        religion: 'Hindu'
+      }
+    });
+
+    await expect(generateGoaSection333PDF(willNonGoa)).rejects.toThrow(
+      /CANNOT_GENERATE_GOA_SECTION_333_PDF/
+    );
+  });
+
+  // ── TEST 44: BACKEND ENDPOINT REJECTS MISSING CALCULATION STATUS ─────────────
+  it('44. Backend Endpoint: rejects missing calculation status with HTTP 403 ERR_CALCULATION_STATUS_MISSING', async () => {
+    const db = createMockFirestore({
+      evaluations: {
+        [defaultEvalId]: {
+          evaluationId: defaultEvalId,
+          userId: defaultUserId,
+          willId: defaultWillId,
+          snapshotHash: defaultSnapshotHash,
+          isProvisional: false,
+          canGenerateWill: true,
+          jurisdictionStatus: 'GOA_APPLICABLE',
+          orderId: defaultOrderId,
+          audit: {
+            isExecutionReady: true,
+            blockers: []
+          },
+          inheritanceCalculation: {
+            // Missing status
+            mathematicalStatus: 'COMPLIANT',
+            statutoryLegitimeValue: 3000000,
+            statutoryDisposableQuota: 3000000,
+            section89ComputationBase: 6000000
+          }
+        }
+      }
+    });
+
+    const token = await issueTestToken(db);
+    const { req, res } = createMockReqRes('POST', {}, {
+      orderId: defaultOrderId,
+      willId: defaultWillId,
+      snapshotHash: defaultSnapshotHash,
+      pdfIssuanceToken: token
+    }, { uid: defaultUserId });
+
+    const handler = generatePdfHandler.createGeneratePdfHandler({
+      db,
+      skipRateLimit: true,
+      verifyAuth: async () => ({ uid: defaultUserId })
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body.code).toBe('ERR_CALCULATION_STATUS_MISSING');
+  });
+
+  // ── TEST 45: BACKEND ENDPOINT REJECTS UNKNOWN CALCULATION STATUS ─────────────
+  it('45. Backend Endpoint: rejects unknown calculation status with HTTP 403 ERR_CALCULATION_NOT_COMPLIANT', async () => {
+    const db = createMockFirestore({
+      evaluations: {
+        [defaultEvalId]: {
+          evaluationId: defaultEvalId,
+          userId: defaultUserId,
+          willId: defaultWillId,
+          snapshotHash: defaultSnapshotHash,
+          isProvisional: false,
+          canGenerateWill: true,
+          jurisdictionStatus: 'GOA_APPLICABLE',
+          orderId: defaultOrderId,
+          audit: {
+            isExecutionReady: true,
+            blockers: []
+          },
+          inheritanceCalculation: {
+            status: 'UNKNOWN_ILLEGAL_STATUS',
+            mathematicalStatus: 'COMPLIANT',
+            statutoryLegitimeValue: 3000000,
+            statutoryDisposableQuota: 3000000,
+            section89ComputationBase: 6000000
+          }
+        }
+      }
+    });
+
+    const token = await issueTestToken(db);
+    const { req, res } = createMockReqRes('POST', {}, {
+      orderId: defaultOrderId,
+      willId: defaultWillId,
+      snapshotHash: defaultSnapshotHash,
+      pdfIssuanceToken: token
+    }, { uid: defaultUserId });
+
+    const handler = generatePdfHandler.createGeneratePdfHandler({
+      db,
+      skipRateLimit: true,
+      verifyAuth: async () => ({ uid: defaultUserId })
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body.code).toBe('ERR_CALCULATION_NOT_COMPLIANT');
+  });
+
+  // ── TEST 46: BACKEND ENDPOINT SANITIZES ERROR RESPONSES (NO DETAILS EXPOSED) ──
+  it('46. Backend Endpoint: returns sanitized error response without leaking internal details or stack message on failure', async () => {
+    const db = createMockFirestore();
+    const token = await issueTestToken(db);
+
+    const { req, res } = createMockReqRes('POST', {}, {
+      orderId: defaultOrderId,
+      willId: defaultWillId,
+      snapshotHash: defaultSnapshotHash,
+      pdfIssuanceToken: token
+    }, { uid: defaultUserId });
+
+    const handler = generatePdfHandler.createGeneratePdfHandler({
+      db,
+      skipRateLimit: true,
+      verifyAuth: async () => ({ uid: defaultUserId }),
+      generatePdf: async () => {
+        throw new Error('INTERNAL_CRITICAL_DATABASE_OR_SECRET_LEAK: sensitive path /etc/passwd or internal db id');
+      }
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(500);
+    expect(res.body.code).toBe('ERR_PDF_GENERATION_FAILED');
+    expect(res.body.error).toBe('Failed to generate PDF document in memory.');
+    // STRICT ASSERTION: details field must NOT be present in client JSON response!
+    expect(res.body.details).toBeUndefined();
+    expect(JSON.stringify(res.body)).not.toContain('INTERNAL_CRITICAL_DATABASE_OR_SECRET_LEAK');
+  });
+
+  // ── TEST 47: BACKEND ENDPOINT REJECTS MISSING SERVER AUDIT (NO JTI CONSUMED) ──
+  it('47. Backend Endpoint Fail-Closed: rejects missing evaluation.audit with HTTP 403 ERR_MISSING_SERVER_AUDIT without consuming JTI', async () => {
+    const db = createMockFirestore({
+      evaluations: {
+        [defaultEvalId]: {
+          evaluationId: defaultEvalId,
+          userId: defaultUserId,
+          willId: defaultWillId,
+          snapshotHash: defaultSnapshotHash,
+          isProvisional: false,
+          canGenerateWill: true,
+          jurisdictionStatus: 'GOA_APPLICABLE',
+          orderId: defaultOrderId,
+          // Missing audit property entirely (evaluation.audit is undefined)
+          inheritanceCalculation: {
+            status: 'COMPLIANT',
+            mathematicalStatus: 'COMPLIANT',
+            legitimeDescription: "one half to descendants",
+            statutoryLegitimeValue: 3000000,
+            statutoryDisposableQuota: 3000000,
+            section89ComputationBase: 6000000,
+            itemizedAssets: [
+              {
+                id: "asset_flat_01",
+                desc: "Flat 402, Borda Heights",
+                grossValue: 6000000,
+                testatorPercentage: 100,
+                testatorValue: 6000000,
+                legalClass: "INDIVIDUAL_SOLE_OWNERSHIP",
+                restrictions: []
+              }
+            ]
+          }
+        }
+      }
+    });
+
+    const token = await issueTestToken(db);
+    const jti = token.claims.jti;
+    const { req, res } = createMockReqRes('POST', {}, {
+      orderId: defaultOrderId,
+      willId: defaultWillId,
+      snapshotHash: defaultSnapshotHash,
+      pdfIssuanceToken: token
+    }, { uid: defaultUserId });
+
+    const handler = generatePdfHandler.createGeneratePdfHandler({
+      db,
+      skipRateLimit: true,
+      verifyAuth: async () => ({ uid: defaultUserId })
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body.code).toBe('ERR_MISSING_SERVER_AUDIT');
+    expect(res.pdfBuffer).toBeNull();
+
+    // Critical invariant: JTI must NOT be consumed and zero issuances created
+    const compositeJtiKey = `${defaultWillId}_${jti}`;
+    expect(db._store.issuances.has(compositeJtiKey)).toBe(false);
+    expect(db._store.issuances.has(jti)).toBe(false);
+    expect(db._store.audit.size).toBe(0);
+    expect(db._store.auditLogs.length).toBe(0);
+  });
+
+  // ── TEST 48: BACKEND ENDPOINT REJECTS MALFORMED SERVER AUDIT (NO JTI CONSUMED) ──
+  it('48. Backend Endpoint Fail-Closed: rejects malformed evaluation.audit (non-array blockers) with HTTP 403 ERR_MISSING_SERVER_AUDIT without consuming JTI', async () => {
+    const db = createMockFirestore({
+      evaluations: {
+        [defaultEvalId]: {
+          evaluationId: defaultEvalId,
+          userId: defaultUserId,
+          willId: defaultWillId,
+          snapshotHash: defaultSnapshotHash,
+          isProvisional: false,
+          canGenerateWill: true,
+          jurisdictionStatus: 'GOA_APPLICABLE',
+          orderId: defaultOrderId,
+          audit: {
+            isExecutionReady: true,
+            blockers: 'INVALID_NON_ARRAY_BLOCKERS'
+          },
+          inheritanceCalculation: {
+            status: 'COMPLIANT',
+            mathematicalStatus: 'COMPLIANT',
+            legitimeDescription: "one half to descendants",
+            statutoryLegitimeValue: 3000000,
+            statutoryDisposableQuota: 3000000,
+            section89ComputationBase: 6000000,
+            itemizedAssets: [
+              {
+                id: "asset_flat_01",
+                desc: "Flat 402, Borda Heights",
+                grossValue: 6000000,
+                testatorPercentage: 100,
+                testatorValue: 6000000,
+                legalClass: "INDIVIDUAL_SOLE_OWNERSHIP",
+                restrictions: []
+              }
+            ]
+          }
+        }
+      }
+    });
+
+    const token = await issueTestToken(db);
+    const jti = token.claims.jti;
+    const { req, res } = createMockReqRes('POST', {}, {
+      orderId: defaultOrderId,
+      willId: defaultWillId,
+      snapshotHash: defaultSnapshotHash,
+      pdfIssuanceToken: token
+    }, { uid: defaultUserId });
+
+    const handler = generatePdfHandler.createGeneratePdfHandler({
+      db,
+      skipRateLimit: true,
+      verifyAuth: async () => ({ uid: defaultUserId })
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body.code).toBe('ERR_MISSING_SERVER_AUDIT');
+    expect(res.pdfBuffer).toBeNull();
+
+    // Critical invariant: JTI must NOT be consumed
+    const compositeJtiKey = `${defaultWillId}_${jti}`;
+    expect(db._store.issuances.has(compositeJtiKey)).toBe(false);
+    expect(db._store.issuances.has(jti)).toBe(false);
+  });
+
+  // ── TEST 49: BACKEND ENDPOINT REJECTS AUDIT WITH ACTIVE BLOCKERS (NO JTI CONSUMED) ──
+  it('49. Backend Endpoint Fail-Closed: rejects evaluation.audit with active blockers or isExecutionReady=false with HTTP 403 ERR_EVALUATION_CANNOT_GENERATE without consuming JTI', async () => {
+    const db = createMockFirestore({
+      evaluations: {
+        [defaultEvalId]: {
+          evaluationId: defaultEvalId,
+          userId: defaultUserId,
+          willId: defaultWillId,
+          snapshotHash: defaultSnapshotHash,
+          isProvisional: false,
+          canGenerateWill: true,
+          jurisdictionStatus: 'GOA_APPLICABLE',
+          orderId: defaultOrderId,
+          audit: {
+            isExecutionReady: false,
+            blockers: [{ code: 'STATUTORY_BLOCKER_01', message: 'Legitime breach unverified' }]
+          },
+          inheritanceCalculation: {
+            status: 'COMPLIANT',
+            mathematicalStatus: 'COMPLIANT',
+            legitimeDescription: "one half to descendants",
+            statutoryLegitimeValue: 3000000,
+            statutoryDisposableQuota: 3000000,
+            section89ComputationBase: 6000000,
+            itemizedAssets: [
+              {
+                id: "asset_flat_01",
+                desc: "Flat 402, Borda Heights",
+                grossValue: 6000000,
+                testatorPercentage: 100,
+                testatorValue: 6000000,
+                legalClass: "INDIVIDUAL_SOLE_OWNERSHIP",
+                restrictions: []
+              }
+            ]
+          }
+        }
+      }
+    });
+
+    const token = await issueTestToken(db);
+    const jti = token.claims.jti;
+    const { req, res } = createMockReqRes('POST', {}, {
+      orderId: defaultOrderId,
+      willId: defaultWillId,
+      snapshotHash: defaultSnapshotHash,
+      pdfIssuanceToken: token
+    }, { uid: defaultUserId });
+
+    const handler = generatePdfHandler.createGeneratePdfHandler({
+      db,
+      skipRateLimit: true,
+      verifyAuth: async () => ({ uid: defaultUserId })
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body.code).toBe('ERR_EVALUATION_CANNOT_GENERATE');
+    expect(res.pdfBuffer).toBeNull();
+
+    // Critical invariant: JTI must NOT be consumed
+    const compositeJtiKey = `${defaultWillId}_${jti}`;
+    expect(db._store.issuances.has(compositeJtiKey)).toBe(false);
+    expect(db._store.issuances.has(jti)).toBe(false);
+  });
+
+  // ── TEST 50: BACKEND ENDPOINT REJECTS MISSING MATHEMATICAL STATUS (NO JTI CONSUMED) ──
+  it('50. Backend Endpoint Fail-Closed: rejects missing mathematicalStatus with HTTP 403 ERR_CALCULATION_MATHEMATICAL_STATUS_MISSING without consuming JTI', async () => {
+    const db = createMockFirestore({
+      evaluations: {
+        [defaultEvalId]: {
+          evaluationId: defaultEvalId,
+          userId: defaultUserId,
+          willId: defaultWillId,
+          snapshotHash: defaultSnapshotHash,
+          isProvisional: false,
+          canGenerateWill: true,
+          jurisdictionStatus: 'GOA_APPLICABLE',
+          orderId: defaultOrderId,
+          audit: {
+            isExecutionReady: true,
+            blockers: []
+          },
+          inheritanceCalculation: {
+            status: 'COMPLIANT',
+            // Missing mathematicalStatus entirely
+            statutoryLegitimeValue: 3000000,
+            statutoryDisposableQuota: 3000000,
+            section89ComputationBase: 6000000
+          }
+        }
+      }
+    });
+
+    const token = await issueTestToken(db);
+    const jti = token.claims.jti;
+    const { req, res } = createMockReqRes('POST', {}, {
+      orderId: defaultOrderId,
+      willId: defaultWillId,
+      snapshotHash: defaultSnapshotHash,
+      pdfIssuanceToken: token
+    }, { uid: defaultUserId });
+
+    const handler = generatePdfHandler.createGeneratePdfHandler({
+      db,
+      skipRateLimit: true,
+      verifyAuth: async () => ({ uid: defaultUserId })
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body.code).toBe('ERR_CALCULATION_MATHEMATICAL_STATUS_MISSING');
+    expect(res.pdfBuffer).toBeNull();
+
+    // Critical invariant: JTI must NOT be consumed
+    const compositeJtiKey = `${defaultWillId}_${jti}`;
+    expect(db._store.issuances.has(compositeJtiKey)).toBe(false);
+    expect(db._store.issuances.has(jti)).toBe(false);
+  });
+
+  // ── TEST 51: BACKEND ENDPOINT REJECTS NON-COMPLIANT MATHEMATICAL STATUS (NO JTI CONSUMED) ──
+  it('51. Backend Endpoint Fail-Closed: rejects non-compliant mathematicalStatus with HTTP 403 ERR_CALCULATION_NOT_COMPLIANT without consuming JTI', async () => {
+    const db = createMockFirestore({
+      evaluations: {
+        [defaultEvalId]: {
+          evaluationId: defaultEvalId,
+          userId: defaultUserId,
+          willId: defaultWillId,
+          snapshotHash: defaultSnapshotHash,
+          isProvisional: false,
+          canGenerateWill: true,
+          jurisdictionStatus: 'GOA_APPLICABLE',
+          orderId: defaultOrderId,
+          audit: {
+            isExecutionReady: true,
+            blockers: []
+          },
+          inheritanceCalculation: {
+            status: 'COMPLIANT',
+            mathematicalStatus: 'DISPOSITION_EXCEEDS_DISPOSABLE_QUOTA',
+            statutoryLegitimeValue: 3000000,
+            statutoryDisposableQuota: 3000000,
+            section89ComputationBase: 6000000
+          }
+        }
+      }
+    });
+
+    const token = await issueTestToken(db);
+    const jti = token.claims.jti;
+    const { req, res } = createMockReqRes('POST', {}, {
+      orderId: defaultOrderId,
+      willId: defaultWillId,
+      snapshotHash: defaultSnapshotHash,
+      pdfIssuanceToken: token
+    }, { uid: defaultUserId });
+
+    const handler = generatePdfHandler.createGeneratePdfHandler({
+      db,
+      skipRateLimit: true,
+      verifyAuth: async () => ({ uid: defaultUserId })
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body.code).toBe('ERR_CALCULATION_NOT_COMPLIANT');
+    expect(res.pdfBuffer).toBeNull();
+
+    // Critical invariant: JTI must NOT be consumed
+    const compositeJtiKey = `${defaultWillId}_${jti}`;
+    expect(db._store.issuances.has(compositeJtiKey)).toBe(false);
+    expect(db._store.issuances.has(jti)).toBe(false);
+  });
+
+  // ── TEST 52: DIRECT GENERATOR REJECTS MISSING MATHEMATICAL STATUS ───────────
+  it('52. Direct Generator Fail-Closed: throws ERR_CALCULATION_MATHEMATICAL_STATUS_MISSING when mathematicalStatus is absent', async () => {
+    const willNoMathStatus = createVerifiedGoaWillFixture({
+      authoritativeCalculation: {
+        status: 'COMPLIANT',
+        // Missing mathematicalStatus
+        statutoryLegitimeValue: 3000000,
+        statutoryDisposableQuota: 3000000,
+        section89ComputationBase: 6000000,
+        legitimeDescription: 'desc'
+      }
+    });
+
+    await expect(generateGoaSection333PDF(willNoMathStatus)).rejects.toThrow(
+      /ERR_CALCULATION_MATHEMATICAL_STATUS_MISSING/
+    );
+  });
+
+  // ── TEST 53: BACKEND ENDPOINT REJECTS MISSING JURISDICTION STATUS (NO JTI CONSUMED) ──
+  it('53. Backend Endpoint Fail-Closed: rejects missing evaluation.jurisdictionStatus with HTTP 403 ERR_MISSING_JURISDICTION_STATUS without consuming JTI', async () => {
+    const db = createMockFirestore({
+      evaluations: {
+        [defaultEvalId]: {
+          evaluationId: defaultEvalId,
+          userId: defaultUserId,
+          willId: defaultWillId,
+          snapshotHash: defaultSnapshotHash,
+          isProvisional: false,
+          canGenerateWill: true,
+          // jurisdictionStatus is completely absent (no synthetic fallback allowed!)
+          orderId: defaultOrderId,
+          audit: {
+            isExecutionReady: true,
+            blockers: []
+          },
+          inheritanceCalculation: {
+            status: 'COMPLIANT',
+            mathematicalStatus: 'COMPLIANT',
+            legitimeDescription: "one half to descendants",
+            statutoryLegitimeValue: 3000000,
+            statutoryDisposableQuota: 3000000,
+            section89ComputationBase: 6000000,
+            itemizedAssets: [
+              {
+                id: "asset_flat_01",
+                desc: "Flat 402, Borda Heights",
+                grossValue: 6000000,
+                testatorPercentage: 100,
+                testatorValue: 6000000,
+                legalClass: "INDIVIDUAL_SOLE_OWNERSHIP",
+                restrictions: []
+              }
+            ]
+          }
+        }
+      }
+    });
+
+    const token = await issueTestToken(db);
+    const jti = token.claims.jti;
+    const { req, res } = createMockReqRes('POST', {}, {
+      orderId: defaultOrderId,
+      willId: defaultWillId,
+      snapshotHash: defaultSnapshotHash,
+      pdfIssuanceToken: token
+    }, { uid: defaultUserId });
+
+    const handler = generatePdfHandler.createGeneratePdfHandler({
+      db,
+      skipRateLimit: true,
+      verifyAuth: async () => ({ uid: defaultUserId })
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body.code).toBe('ERR_MISSING_JURISDICTION_STATUS');
+    expect(res.pdfBuffer).toBeNull();
+
+    // Critical invariant: JTI must NOT be consumed
+    const compositeJtiKey = `${defaultWillId}_${jti}`;
+    expect(db._store.issuances.has(compositeJtiKey)).toBe(false);
+    expect(db._store.issuances.has(jti)).toBe(false);
+  });
+
+  // ── TEST 54: BACKEND ENDPOINT REJECTS UNDETERMINED JURISDICTION (NO JTI CONSUMED) ──
+  it('54. Backend Endpoint Fail-Closed: rejects GOA_STATUS_UNDETERMINED & LEGAL_REVIEW_REQUIRED with HTTP 403 ERR_JURISDICTION_UNDETERMINED without consuming JTI', async () => {
+    const undeterminedStatuses = ['GOA_STATUS_UNDETERMINED', 'LEGAL_REVIEW_REQUIRED'];
+
+    for (const status of undeterminedStatuses) {
+      const db = createMockFirestore({
+        evaluations: {
+          [defaultEvalId]: {
+            evaluationId: defaultEvalId,
+            userId: defaultUserId,
+            willId: defaultWillId,
+            snapshotHash: defaultSnapshotHash,
+            isProvisional: false,
+            canGenerateWill: true,
+            jurisdictionStatus: status,
+            orderId: defaultOrderId,
+            audit: {
+              isExecutionReady: true,
+              blockers: []
+            },
+            inheritanceCalculation: {
+              status: 'COMPLIANT',
+              mathematicalStatus: 'COMPLIANT',
+              legitimeDescription: "one half to descendants",
+              statutoryLegitimeValue: 3000000,
+              statutoryDisposableQuota: 3000000,
+              section89ComputationBase: 6000000
+            }
+          }
+        }
+      });
+
+      const token = await issueTestToken(db);
+      const jti = token.claims.jti;
+      const { req, res } = createMockReqRes('POST', {}, {
+        orderId: defaultOrderId,
+        willId: defaultWillId,
+        snapshotHash: defaultSnapshotHash,
+        pdfIssuanceToken: token
+      }, { uid: defaultUserId });
+
+      const handler = generatePdfHandler.createGeneratePdfHandler({
+        db,
+        skipRateLimit: true,
+        verifyAuth: async () => ({ uid: defaultUserId }),
+        generatePdf: async () => createMockValidPdfDoc()
+      });
+
+      await handler(req, res);
+
+      expect(res.statusCode).toBe(403);
+      expect(res.body.code).toBe('ERR_JURISDICTION_UNDETERMINED');
+      expect(res.pdfBuffer).toBeNull();
+
+      // Critical invariant: JTI must NOT be consumed
+      const compositeJtiKey = `${defaultWillId}_${jti}`;
+      expect(db._store.issuances.has(compositeJtiKey)).toBe(false);
+      expect(db._store.issuances.has(jti)).toBe(false);
+    }
+  });
+
+  // ── TEST 55: BACKEND ENDPOINT RECONCILED TO STAGE 4.2C PHASE 2 GATE B SPEC (NO JTI CONSUMED) ──
+  it('55. Backend Endpoint Fail-Closed (Gate B Reconciled): rejects unapproved GOA_NOT_APPLICABLE with HTTP 403 ERR_NON_GOA_LEGAL_APPROVAL_REQUIRED and literal INDIAN_SUCCESSION_ACT_APPLICABLE with HTTP 403 ERR_INVALID_JURISDICTION_STATUS without consuming JTI', async () => {
+    // Stage 4.2C Phase 2 Proposal v2.1 §§1, 2, 6.1, 6.3:
+    // - GOA_NOT_APPLICABLE routes to Non-Goa English server pipeline gated by Gate B (ERR_NON_GOA_LEGAL_APPROVAL_REQUIRED when unapproved).
+    // - Literal 'INDIAN_SUCCESSION_ACT_APPLICABLE' is a legacy JS alias never emitted/persisted at runtime (symmetric with Test 57 GOA_ACT_APPLICABLE -> ERR_INVALID_JURISDICTION_STATUS).
+    const nonGoaCases = [
+      { status: 'GOA_NOT_APPLICABLE', expectedCode: 'ERR_NON_GOA_LEGAL_APPROVAL_REQUIRED' },
+      { status: 'INDIAN_SUCCESSION_ACT_APPLICABLE', expectedCode: 'ERR_INVALID_JURISDICTION_STATUS' }
+    ];
+
+    for (const { status, expectedCode } of nonGoaCases) {
+      const db = createMockFirestore({
+        evaluations: {
+          [defaultEvalId]: {
+            evaluationId: defaultEvalId,
+            userId: defaultUserId,
+            willId: defaultWillId,
+            snapshotHash: defaultSnapshotHash,
+            isProvisional: false,
+            canGenerateWill: true,
+            jurisdictionStatus: status,
+            orderId: defaultOrderId,
+            audit: {
+              isExecutionReady: true,
+              blockers: []
+            },
+            inheritanceCalculation: {
+              status: 'COMPLIANT',
+              mathematicalStatus: 'COMPLIANT',
+              legitimeDescription: "one half to descendants",
+              statutoryLegitimeValue: 3000000,
+              statutoryDisposableQuota: 3000000,
+              section89ComputationBase: 6000000
+            }
+          }
+        }
+      });
+
+      const token = await issueTestToken(db);
+      const jti = token.claims.jti;
+      const { req, res } = createMockReqRes('POST', {}, {
+        orderId: defaultOrderId,
+        willId: defaultWillId,
+        snapshotHash: defaultSnapshotHash,
+        pdfIssuanceToken: token
+      }, { uid: defaultUserId });
+
+      const handler = generatePdfHandler.createGeneratePdfHandler({
+        db,
+        skipRateLimit: true,
+        verifyAuth: async () => ({ uid: defaultUserId }),
+        generatePdf: async () => createMockValidPdfDoc()
+      });
+
+      await handler(req, res);
+
+      expect(res.statusCode).toBe(403);
+      expect(res.body.code).toBe(expectedCode);
+      expect(res.pdfBuffer).toBeNull();
+
+      // Critical invariant: JTI must NOT be consumed
+      const compositeJtiKey = `${defaultWillId}_${jti}`;
+      expect(db._store.issuances.has(compositeJtiKey)).toBe(false);
+      expect(db._store.issuances.has(jti)).toBe(false);
+    }
+  });
+
+  // ── TEST 56: BACKEND ENDPOINT REJECTS UNKNOWN / INVALID JURISDICTION (NO JTI CONSUMED) ──
+  it('56. Backend Endpoint Fail-Closed: rejects unknown/invalid jurisdiction status with HTTP 403 ERR_INVALID_JURISDICTION_STATUS without consuming JTI', async () => {
+    const db = createMockFirestore({
+      evaluations: {
+        [defaultEvalId]: {
+          evaluationId: defaultEvalId,
+          userId: defaultUserId,
+          willId: defaultWillId,
+          snapshotHash: defaultSnapshotHash,
+          isProvisional: false,
+          canGenerateWill: true,
+          jurisdictionStatus: 'FOREIGN_JURISDICTION_UNKNOWN',
+          orderId: defaultOrderId,
+          audit: {
+            isExecutionReady: true,
+            blockers: []
+          },
+          inheritanceCalculation: {
+            status: 'COMPLIANT',
+            mathematicalStatus: 'COMPLIANT',
+            legitimeDescription: "one half to descendants",
+            statutoryLegitimeValue: 3000000,
+            statutoryDisposableQuota: 3000000,
+            section89ComputationBase: 6000000,
+            itemizedAssets: [
+              {
+                id: "asset_flat_01",
+                desc: "Flat 402, Borda Heights",
+                grossValue: 6000000,
+                testatorPercentage: 100,
+                testatorValue: 6000000,
+                legalClass: "INDIVIDUAL_SOLE_OWNERSHIP",
+                restrictions: []
+              }
+            ]
+          }
+        }
+      }
+    });
+
+    const token = await issueTestToken(db);
+    const jti = token.claims.jti;
+    const { req, res } = createMockReqRes('POST', {}, {
+      orderId: defaultOrderId,
+      willId: defaultWillId,
+      snapshotHash: defaultSnapshotHash,
+      pdfIssuanceToken: token
+    }, { uid: defaultUserId });
+
+    const handler = generatePdfHandler.createGeneratePdfHandler({
+      db,
+      skipRateLimit: true,
+      verifyAuth: async () => ({ uid: defaultUserId })
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body.code).toBe('ERR_INVALID_JURISDICTION_STATUS');
+    expect(res.pdfBuffer).toBeNull();
+
+    // Critical invariant: JTI must NOT be consumed
+    const compositeJtiKey = `${defaultWillId}_${jti}`;
+    expect(db._store.issuances.has(compositeJtiKey)).toBe(false);
+    expect(db._store.issuances.has(jti)).toBe(false);
+  });
+
+  // ── TEST 57: BACKEND ENDPOINT REJECTS ENUM PROPERTY NAME LITERAL GOA_ACT_APPLICABLE ──
+  it('57. Backend Endpoint Fail-Closed: rejects enum property name literal "GOA_ACT_APPLICABLE" with HTTP 403 ERR_INVALID_JURISDICTION_STATUS (requires canonical stored value "GOA_APPLICABLE") without consuming JTI', async () => {
+    const db = createMockFirestore({
+      evaluations: {
+        [defaultEvalId]: {
+          evaluationId: defaultEvalId,
+          userId: defaultUserId,
+          willId: defaultWillId,
+          snapshotHash: defaultSnapshotHash,
+          isProvisional: false,
+          canGenerateWill: true,
+          jurisdictionStatus: 'GOA_ACT_APPLICABLE', // Literal enum property name is NOT the canonical stored value!
+          orderId: defaultOrderId,
+          audit: {
+            isExecutionReady: true,
+            blockers: []
+          },
+          inheritanceCalculation: {
+            status: 'COMPLIANT',
+            mathematicalStatus: 'COMPLIANT',
+            legitimeDescription: "one half to descendants",
+            statutoryLegitimeValue: 3000000,
+            statutoryDisposableQuota: 3000000,
+            section89ComputationBase: 6000000,
+            itemizedAssets: [
+              {
+                id: "asset_flat_01",
+                desc: "Flat 402, Borda Heights",
+                grossValue: 6000000,
+                testatorPercentage: 100,
+                testatorValue: 6000000,
+                legalClass: "INDIVIDUAL_SOLE_OWNERSHIP",
+                restrictions: []
+              }
+            ]
+          }
+        }
+      }
+    });
+
+    const token = await issueTestToken(db);
+    const jti = token.claims.jti;
+    const { req, res } = createMockReqRes('POST', {}, {
+      orderId: defaultOrderId,
+      willId: defaultWillId,
+      snapshotHash: defaultSnapshotHash,
+      pdfIssuanceToken: token
+    }, { uid: defaultUserId });
+
+    const handler = generatePdfHandler.createGeneratePdfHandler({
+      db,
+      skipRateLimit: true,
+      verifyAuth: async () => ({ uid: defaultUserId })
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body.code).toBe('ERR_INVALID_JURISDICTION_STATUS');
+    expect(res.pdfBuffer).toBeNull();
+
+    // Critical invariant: JTI must NOT be consumed
+    const compositeJtiKey = `${defaultWillId}_${jti}`;
+    expect(db._store.issuances.has(compositeJtiKey)).toBe(false);
+    expect(db._store.issuances.has(jti)).toBe(false);
+  });
+
+  // ── TEST 58: BACKEND ENDPOINT ACCEPTS CANONICAL STORED VALUE GOA_APPLICABLE ──
+  it('58. Backend Endpoint: accepts canonical stored value "GOA_APPLICABLE" and binds it to server context (HTTP 200)', async () => {
+    const db = createMockFirestore({
+      evaluations: {
+        [defaultEvalId]: {
+          evaluationId: defaultEvalId,
+          userId: defaultUserId,
+          willId: defaultWillId,
+          snapshotHash: defaultSnapshotHash,
+          isProvisional: false,
+          canGenerateWill: true,
+          jurisdictionStatus: 'GOA_APPLICABLE', // Canonical stored value
+          orderId: defaultOrderId,
+          audit: {
+            isExecutionReady: true,
+            blockers: []
+          },
+          inheritanceCalculation: {
+            status: 'COMPLIANT',
+            mathematicalStatus: 'COMPLIANT',
+            matrimonialDetermination: TEST_DOUBLE_MATRIMONIAL_DETERMINATION,
+            legitimeDescription: "one half to descendants",
+            statutoryLegitimeValue: 3000000,
+            statutoryDisposableQuota: 3000000,
+            section89ComputationBase: 6000000,
+            itemizedAssets: [
+              {
+                id: "asset_flat_01",
+                desc: "Flat 402, Borda Heights",
+                grossValue: 6000000,
+                testatorPercentage: 100,
+                testatorValue: 6000000,
+                legalClass: "INDIVIDUAL_SOLE_OWNERSHIP",
+                restrictions: []
+              }
+            ]
+          }
+        }
+      }
+    });
+
+    const token = await issueTestToken(db);
+    const jti = token.claims.jti;
+    const { req, res } = createMockReqRes('POST', {}, {
+      orderId: defaultOrderId,
+      willId: defaultWillId,
+      snapshotHash: defaultSnapshotHash,
+      pdfIssuanceToken: token
+    }, { uid: defaultUserId });
+
+    let capturedServerContext = null;
+
+    const handler = generatePdfHandler.createGeneratePdfHandler({
+      db,
+      skipRateLimit: true,
+      verifyAuth: async () => ({ uid: defaultUserId }),
+      generatePdf: async (data) => {
+        capturedServerContext = data.authenticatedServerContext;
+        return createMockValidPdfDoc();
+      }
+    });
+
+    await handler(req, res);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['Content-Type']).toBe('application/pdf');
+    expect(capturedServerContext).toBeDefined();
+    expect(capturedServerContext.claims.jurisdictionStatus).toBe('GOA_APPLICABLE');
+
+    // Token successfully consumed on HTTP 200
+    const compositeJtiKey = `${defaultWillId}_${jti}`;
+    expect(db._store.issuances.has(compositeJtiKey) || db._store.issuances.has(jti)).toBe(true);
+  });
+
+  // ── TEST 60: PRECEDENCE IMMUNITY — MALFORMED NESTED CONTEXT DOES NOT OVERRIDE TOP-LEVEL CONTEXT ──
+  it('60. Precedence Immunity: malformed nested personal.authenticatedServerContext does not override top-level context or cause PDF generation failure', async () => {
+    const willWithMalformedNested = createVerifiedGoaWillFixture();
+    // Inject deliberately malformed/unauthenticated nested context into user-controlled personal object
+    willWithMalformedNested.personal.authenticatedServerContext = {
+      malformed: true,
+      signature: 'invalid-non-hex-sig',
+      claims: 'not-an-object'
+    };
+
+    // Spy on classifyGoaJurisdiction to verify that it receives the trusted top-level context, not the malformed nested context
+    const jurSpy = vi.spyOn(goaJurisdictionModule, 'classifyGoaJurisdiction');
+
+    try {
+      const doc = await generateGoaSection333PDF(willWithMalformedNested);
+
+      expect(doc).toBeDefined();
+      expect(doc.getNumberOfPages()).toBeGreaterThanOrEqual(1);
+
+      // Verify authorization behavior: jurisdiction classification strictly received top-level context
+      expect(jurSpy).toHaveBeenCalled();
+      const lastCall = jurSpy.mock.calls[jurSpy.mock.calls.length - 1];
+      const receivedContext = lastCall[1];
+      expect(receivedContext).toBe(willWithMalformedNested.authenticatedServerContext);
+      expect(receivedContext).not.toBe(willWithMalformedNested.personal.authenticatedServerContext);
+      expect(receivedContext.claims.userId).toBe(defaultUserId);
+      expect(receivedContext.claims.snapshotHash).toBe(defaultSnapshotHash);
+    } finally {
+      jurSpy.mockRestore();
+    }
+  });
+
+  // ── TEST 61: IDENTITY ISOLATION — FOREIGN NESTED CONTEXT IS IGNORED AND EVIDENCE CHECKS USE TOP-LEVEL CONTEXT ──
+  it('61. Identity Isolation: foreign nested context is ignored; evidence verification strictly uses top-level context userId and willId', async () => {
+    const topLevelAuthContext = createTestAuthContext({
+      userId: defaultUserId,
+      willId: defaultWillId,
+      purpose: 'LEGAL_EVALUATION'
+    });
+    topLevelAuthContext.claims.snapshotHash = defaultSnapshotHash;
+
+    const foreignAttackerUserId = 'usr_foreign_attacker_999';
+    const foreignAttackerWillId = 'will_foreign_attacker_999';
+    const foreignAuthContext = createTestAuthContext({
+      userId: foreignAttackerUserId,
+      willId: foreignAttackerWillId,
+      purpose: 'LEGAL_EVALUATION'
+    });
+    foreignAuthContext.claims.snapshotHash = defaultSnapshotHash;
+
+    const willWithForeignNested = createVerifiedGoaWillFixture({
+      authenticatedServerContext: topLevelAuthContext
+    });
+    // Inject foreign attacker context into user-controlled personal data
+    willWithForeignNested.personal.authenticatedServerContext = foreignAuthContext;
+
+    // Spy on classifyGoaJurisdiction
+    const jurSpy = vi.spyOn(goaJurisdictionModule, 'classifyGoaJurisdiction');
+
+    const doc = await generateGoaSection333PDF(willWithForeignNested);
+
+    expect(doc).toBeDefined();
+    expect(doc.getNumberOfPages()).toBeGreaterThanOrEqual(1);
+
+    // Verify authorization behavior: generator passed top-level context, NOT foreign context
+    expect(jurSpy).toHaveBeenCalled();
+    const lastCall = jurSpy.mock.calls[jurSpy.mock.calls.length - 1];
+    const receivedContext = lastCall[1];
+    expect(receivedContext).toBe(topLevelAuthContext);
+    expect(receivedContext.claims.userId).toBe(defaultUserId);
+    expect(receivedContext.claims.willId).toBe(defaultWillId);
+    expect(receivedContext.claims.userId).not.toBe(foreignAttackerUserId);
+    expect(receivedContext.claims.willId).not.toBe(foreignAttackerWillId);
+
+    // Explicit contrast proof: If foreign nested context had been used by the generator,
+    // evidence verification would fail with ERR_CROSS_USER_EVIDENCE_REUSE and return GOA_STATUS_UNDETERMINED.
+    const foreignEvaluation = goaJurisdictionModule.classifyGoaJurisdiction(
+      willWithForeignNested.personal,
+      foreignAuthContext
+    );
+    expect(foreignEvaluation.status).toBe('GOA_STATUS_UNDETERMINED');
+    expect(foreignEvaluation.blockers.some(b => b.includes('ERR_CROSS_USER_EVIDENCE_REUSE'))).toBe(true);
+
+    jurSpy.mockRestore();
+  });
+
+  // ── STAGE 4 WP4.3: REMEDIATION INTEGRATION TESTS (IT-EVAL-01..07 & IT-PDF-01..06) ──
+  describe('Stage 4 WP4.3: Remediation Integration Tests', () => {
+    // ── LAYER 2: LEGAL EVALUATION INTEGRATION TESTS (IT-EVAL-01..07) ──
+    function createCleanEligibleWill() {
+      return {
+        ...createVerifiedGoaWillFixture(),
+        personal: {
+          ...defaultWill.personal,
+          maritalStatus: 'SINGLE',
+          clauseBEvidence: createTrustedServerEvidenceFixture({
+            userId: defaultUserId,
+            willId: defaultWillId,
+            documentType: 'PARENTS_PORTUGUESE_CIVIL_REGISTRATION',
+            documentRef: 'ASSENTO-SAL-1964/12',
+            issuingAuthority: 'Civil Registrar Office of Salcete',
+            issueDate: '1964-05-15',
+            registrationDate: '1964-05-15',
+            verifiedParties: "Parents Antonio Fernandes & Maria D'Souza",
+            claimedStatutoryFact: 'PORTUGUESE_CIVIL_CODE_APPLICABLE',
+            statutoryFactEstablished: true
+          })
+        },
+        familyStructure: {
+          maritalStatus: 'SINGLE',
+          children: []
+        },
+        beneficiaries: [
+          { id: 'b1', name: 'Kevin Fernandes', relation: 'Friend' }
+        ]
+      };
+    }
+
+    it('IT-EVAL-01: Clean eligible MVP draft payload evaluates successfully with verified calculation double (HTTP 200, canGenerateWill: true, isExecutionReady: true)', async () => {
+      const cleanWill = createCleanEligibleWill();
+      const evalDb = createMockFirestore({
+        wills: { [defaultWillId]: cleanWill },
+        orders: {
+          [defaultOrderId]: {
+            uid: defaultUserId,
+            willId: defaultWillId,
+            status: 'PAID',
+            currency: 'INR',
+            expectedAmount: 999,
+            amount: 999,
+            amount_paid: 999,
+            cashfreeOrderId: defaultOrderId,
+            cashfreeCustomerId: defaultUserId,
+            paidAt: '2026-11-10T06:00:00.000Z',
+            verifiedAt: '2026-11-10T06:00:01.000Z'
+          }
+        }
+      });
+      const evalHandler = createEvaluateLegalHandler({
+        db: evalDb,
+        verifyAuth: async () => ({ uid: defaultUserId })
+      });
+      const { req, res } = createMockReqRes('POST', {}, {
+        willId: defaultWillId,
+        orderId: defaultOrderId,
+        saveBeforeEvaluate: true,
+        willData: cleanWill
+      }, { uid: defaultUserId });
+
+      const calcModule = await import('../../js/legal/inheritanceCalculator.js');
+      const realCalc = calcModule.calculateGoaInheritance;
+      const calcSpy = vi.spyOn(calcModule, 'calculateGoaInheritance').mockImplementation((willData) => {
+        const result = realCalc(willData);
+        return {
+          ...result,
+          matrimonialDetermination: TEST_DOUBLE_MATRIMONIAL_DETERMINATION
+        };
+      });
+
+      try {
+        await evalHandler(req, res);
+
+        expect(res.statusCode).toBe(200);
+        expect(res.body.success).toBe(true);
+        expect(res.body.canGenerateWill).toBe(true);
+        expect(res.body.audit.isExecutionReady).toBe(true);
+        expect(res.body.audit.blockers).toEqual([]);
+      } finally {
+        calcSpy.mockRestore();
+      }
+    });
+
+    it('IT-EVAL-01-FAIL-CLOSED: Unmocked production evaluate-legal endpoint fails closed when server matrimonial determination is absent', async () => {
+      const cleanWill = createCleanEligibleWill();
+      const evalDb = createMockFirestore({
+        wills: { [defaultWillId]: cleanWill }
+      });
+      const evalHandler = createEvaluateLegalHandler({
+        db: evalDb,
+        verifyAuth: async () => ({ uid: defaultUserId })
+      });
+      const { req, res } = createMockReqRes('POST', {}, {
+        willId: defaultWillId,
+        saveBeforeEvaluate: true,
+        willData: cleanWill
+      }, { uid: defaultUserId });
+
+      // Live unmocked endpoint call: real calculateGoaInheritance produces no matrimonialDetermination
+      await evalHandler(req, res);
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body.canGenerateWill).toBe(false);
+      expect(res.body.audit.isExecutionReady).toBe(false);
+      expect(res.body.audit.blockers.some(b => (b.code || b) === 'ERR_MATRIMONIAL_DETERMINATION_MISSING')).toBe(true);
+    });
+
+    it('IT-EVAL-02: Immovable asset missing SRO is rejected fail-closed (HTTP 200, canGenerateWill: false, isExecutionReady: false, ERR_INCOMPLETE_TITLE_PARTICULARS)', async () => {
+      const invalidWill = createCleanEligibleWill();
+      invalidWill.assets = [
+        {
+          id: 'asset_flat_01',
+          type: 'Property / Land',
+          ownershipPercentage: 100,
+          desc: 'Flat 402, Borda Heights',
+          value: 6000000,
+          titleDocType: 'REGISTERED_SALE_DEED',
+          registrationNumber: 'SAL-1234/2015',
+          registrationDate: '2015-08-20',
+          surveyNo: '45/2-A',
+          details: {
+            titleDocType: 'REGISTERED_SALE_DEED',
+            registrationNumber: 'SAL-1234/2015',
+            // Missing subRegistrarOffice
+            registrationDate: '2015-08-20',
+            surveyNo: '45/2-A'
+          },
+          allocations: [{ beneficiaryId: 'b1', percentage: 100 }]
+        }
+      ];
+      const evalDb = createMockFirestore({ wills: { [defaultWillId]: invalidWill } });
+      const evalHandler = createEvaluateLegalHandler({
+        db: evalDb,
+        verifyAuth: async () => ({ uid: defaultUserId })
+      });
+      const { req, res } = createMockReqRes('POST', {}, {
+        willId: defaultWillId,
+        saveBeforeEvaluate: true,
+        willData: invalidWill
+      }, { uid: defaultUserId });
+
+      const calcModule = await import('../../js/legal/inheritanceCalculator.js');
+      const realCalc = calcModule.calculateGoaInheritance;
+      const calcSpy = vi.spyOn(calcModule, 'calculateGoaInheritance').mockImplementation((willData) => {
+        const result = realCalc(willData);
+        return {
+          ...result,
+          matrimonialDetermination: TEST_DOUBLE_MATRIMONIAL_DETERMINATION
+        };
+      });
+
+      try {
+        await evalHandler(req, res);
+
+        expect(res.statusCode).toBe(200);
+        expect(res.body.canGenerateWill).toBe(false);
+        expect(res.body.audit.isExecutionReady).toBe(false);
+        expect(res.body.audit.blockers.some(b => (b.code || b) === 'ERR_INCOMPLETE_TITLE_PARTICULARS')).toBe(true);
+      } finally {
+        calcSpy.mockRestore();
+      }
+    });
+
+    it('IT-EVAL-03: Positive Section 97 collations declared is rejected for MVP (HTTP 200, canGenerateWill: false, isExecutionReady: false, ERR_POSITIVE_COLLATIONS_BLOCKED)', async () => {
+      const willWithCollations = {
+        ...createVerifiedGoaWillFixture(),
+        personal: {
+          ...defaultWill.personal,
+          maritalStatus: 'SINGLE'
+        },
+        familyStructure: {
+          maritalStatus: 'SINGLE',
+          children: []
+        },
+        beneficiaries: [
+          { id: 'b1', name: 'Kevin Fernandes', relation: 'Friend' }
+        ],
+        hasNoCollationsDeclared: false,
+        collations: [
+          {
+            collationId: 'col_1',
+            beneficiaryId: 'b1',
+            entryType: 'EXPENSE_ADVANCEMENT',
+            expenseCategory: 'SETTLEMENT_IN_LIFE',
+            amount: 50000,
+            currency: 'INR',
+            incurredDate: '2020-01-01',
+            description: 'Advancement of land'
+          }
+        ]
+      };
+
+      const evalDb = createMockFirestore({ wills: { [defaultWillId]: willWithCollations } });
+      const evalHandler = createEvaluateLegalHandler({
+        db: evalDb,
+        verifyAuth: async () => ({ uid: defaultUserId })
+      });
+      const { req, res } = createMockReqRes('POST', {}, {
+        willId: defaultWillId,
+        saveBeforeEvaluate: true,
+        willData: willWithCollations
+      }, { uid: defaultUserId });
+
+      await evalHandler(req, res);
+      console.log('IT-EVAL-01 AUDIT:', JSON.stringify(res.body.audit));
+      console.log('IT-EVAL-01 CALC:', JSON.stringify(res.body.inheritanceCalculation ? { status: res.body.inheritanceCalculation.status, blockers: res.body.inheritanceCalculation.blockers } : null));
+      expect(res.statusCode).toBe(200);
+      expect(res.body.canGenerateWill).toBe(false);
+      expect(res.body.audit.isExecutionReady).toBe(false);
+      expect(res.body.audit.blockers.some(b => (b.code || b) === 'ERR_POSITIVE_COLLATIONS_BLOCKED')).toBe(true);
+    });
+
+    it('IT-EVAL-04: Positive Section 89 lifetime gifts declared is rejected for MVP (HTTP 200, canGenerateWill: false, isExecutionReady: false, ERR_LIFETIME_GIFTS_BLOCKED)', async () => {
+      const willWithGifts = createVerifiedGoaWillFixture();
+      willWithGifts.hasNoLifetimeGiftsDeclared = false;
+      willWithGifts.lifetimeGifts = [{ id: 'gift_1', desc: 'Charitable lifetime gift', amount: 200000 }];
+
+      const evalDb = createMockFirestore({ wills: { [defaultWillId]: willWithGifts } });
+      const evalHandler = createEvaluateLegalHandler({
+        db: evalDb,
+        verifyAuth: async () => ({ uid: defaultUserId })
+      });
+      const { req, res } = createMockReqRes('POST', {}, {
+        willId: defaultWillId,
+        saveBeforeEvaluate: true,
+        willData: willWithGifts
+      }, { uid: defaultUserId });
+
+      await evalHandler(req, res);
+      console.log('IT-EVAL-01 RES BODY:', JSON.stringify(res.body));
+      expect(res.statusCode).toBe(200);
+      expect(res.body.canGenerateWill).toBe(false);
+      expect(res.body.audit.isExecutionReady).toBe(false);
+      expect(res.body.audit.blockers.some(b => (b.code || b) === 'ERR_LIFETIME_GIFTS_BLOCKED')).toBe(true);
+    });
+
+    it('IT-EVAL-05: Client injection of fake itemizedAssets in req.body is ignored in favor of server calculation', async () => {
+      const cleanWill = createVerifiedGoaWillFixture();
+      const evalDb = createMockFirestore({ wills: { [defaultWillId]: cleanWill } });
+      const evalHandler = createEvaluateLegalHandler({
+        db: evalDb,
+        verifyAuth: async () => ({ uid: defaultUserId })
+      });
+      const spoofedBody = {
+        willId: defaultWillId,
+        saveBeforeEvaluate: true,
+        willData: {
+          ...cleanWill,
+          itemizedAssets: [
+            {
+              id: 'spoofed_asset_99',
+              desc: 'Spoofed Fake Asset',
+              grossValue: 999999999,
+              testatorPercentage: 100
+            }
+          ]
+        }
+      };
+      const { req, res } = createMockReqRes('POST', {}, spoofedBody, { uid: defaultUserId });
+
+      await evalHandler(req, res);
+      console.log('IT-EVAL-01 RES BODY:', JSON.stringify(res.body));
+      expect(res.statusCode).toBe(200);
+      // Authoritative calculation produced by server does NOT contain spoofed asset
+      const serverCalc = res.body.inheritanceCalculation;
+      expect(serverCalc).toBeDefined();
+      if (serverCalc && serverCalc.itemizedAssets) {
+        expect(serverCalc.itemizedAssets.some(a => a.id === 'spoofed_asset_99')).toBe(false);
+      }
+    });
+
+    it('IT-EVAL-06: Draft preview requested (purpose: DRAFT_PREVIEW) sets isProvisional: true, canGenerateWill: false, ERR_DRAFT_PREVIEW_CANNOT_BE_ISSUED', async () => {
+      const cleanWill = createVerifiedGoaWillFixture();
+      const evalDb = createMockFirestore({ wills: { [defaultWillId]: cleanWill } });
+      const evalHandler = createEvaluateLegalHandler({
+        db: evalDb,
+        verifyAuth: async () => ({ uid: defaultUserId })
+      });
+      const { req, res } = createMockReqRes('POST', {}, {
+        willId: defaultWillId,
+        purpose: 'DRAFT_PREVIEW',
+        willData: cleanWill
+      }, { uid: defaultUserId });
+
+      await evalHandler(req, res);
+      console.log('IT-EVAL-01 RES BODY:', JSON.stringify(res.body));
+      expect(res.statusCode).toBe(200);
+      expect(res.body.canGenerateWill).toBe(false);
+      expect(res.body.isProvisional).toBe(true);
+      expect(res.body.audit.isExecutionReady).toBe(false);
+      expect(res.body.audit.blockers.some(b => (b.code || b) === 'ERR_DRAFT_PREVIEW_CANNOT_BE_ISSUED')).toBe(true);
+    });
+
+    it('IT-EVAL-07: Malformed request body (collations: bad-string) is rejected with schema validation error', async () => {
+      const cleanWill = createVerifiedGoaWillFixture();
+      const evalDb = createMockFirestore({ wills: { [defaultWillId]: cleanWill } });
+      const evalHandler = createEvaluateLegalHandler({
+        db: evalDb,
+        verifyAuth: async () => ({ uid: defaultUserId })
+      });
+      const { req, res } = createMockReqRes('POST', {}, {
+        willId: defaultWillId,
+        willData: {
+          ...cleanWill,
+          collations: 'bad-string-not-array'
+        }
+      }, { uid: defaultUserId });
+
+      await evalHandler(req, res);
+
+      expect(res.statusCode).toBe(400);
+      expect(res.body.success).toBe(false);
+      expect(res.body.blockerCode).toBe('ERR_INVALID_WILL_DATA');
+    });
+
+    // ── LAYER 3: PDF GENERATION END-TO-END TESTS (IT-PDF-01..06) ──
+    it('IT-PDF-01: Clean evaluation record in DB issues %PDF- buffer and atomically consumes JTI token', async () => {
+      const db = createMockFirestore();
+      const token = await issueTestToken(db);
+      const jti = token.claims.jti;
+      const { req, res } = createMockReqRes('POST', {}, {
+        orderId: defaultOrderId,
+        willId: defaultWillId,
+        snapshotHash: defaultSnapshotHash,
+        pdfIssuanceToken: token
+      }, { uid: defaultUserId });
+
+      const handler = generatePdfHandler.createGeneratePdfHandler({
+        db,
+        skipRateLimit: true,
+        verifyAuth: async () => ({ uid: defaultUserId }),
+        generatePdf: async () => createMockValidPdfDoc()
+      });
+
+      await handler(req, res);
+
+      expect(res.statusCode).toBe(200);
+      expect(res.headers['Content-Type']).toBe('application/pdf');
+      expect(res.pdfBuffer).toBeInstanceOf(Buffer);
+      expect(res.pdfBuffer.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+
+      // JTI token consumed
+      const compositeJtiKey = `${defaultWillId}_${jti}`;
+      expect(db._store.issuances.has(compositeJtiKey) || db._store.issuances.has(jti)).toBe(true);
+    });
+
+    it('IT-PDF-02: Evaluation in DB with incomplete immovable title fails execution readiness without consuming JTI', async () => {
+      const invalidWill = JSON.parse(JSON.stringify(defaultWill));
+      invalidWill.assets[0].details.subRegistrarOffice = '';
+      invalidWill.assets[0].subRegistrarOffice = '';
+      const invalidSnapshot = canonicalizeWillSnapshot(invalidWill);
+      const invalidHash = crypto.createHash('sha256').update(invalidSnapshot, 'utf8').digest('hex');
+
+      const db = createMockFirestore({
+        wills: { [defaultWillId]: invalidWill },
+        evaluations: {
+          [defaultEvalId]: {
+            evaluationId: defaultEvalId,
+            userId: defaultUserId,
+            willId: defaultWillId,
+            snapshotHash: invalidHash,
+            isProvisional: false,
+            canGenerateWill: true,
+            jurisdictionStatus: 'GOA_APPLICABLE',
+            orderId: defaultOrderId,
+            audit: { isExecutionReady: true, blockers: [] },
+            inheritanceCalculation: {
+              status: 'COMPLIANT',
+              mathematicalStatus: 'COMPLIANT',
+              matrimonialDetermination: TEST_DOUBLE_MATRIMONIAL_DETERMINATION,
+              legitimeDescription: 'descendants',
+              statutoryLegitimeValue: 3000000,
+              statutoryDisposableQuota: 3000000,
+              section89ComputationBase: 6000000,
+              itemizedAssets: [
+                {
+                  id: 'asset_flat_01',
+                  desc: 'Flat 402, Borda Heights',
+                  grossValue: 6000000,
+                  testatorPercentage: 100,
+                  testatorValue: 6000000,
+                  legalClass: 'INDIVIDUAL_SOLE_OWNERSHIP',
+                  restrictions: []
+                }
+              ]
+            }
+          }
+        }
+      });
+
+      const token = await issueTestToken(db, { snapshotHash: invalidHash });
+      const jti = token.claims.jti;
+      const { req, res } = createMockReqRes('POST', {}, {
+        orderId: defaultOrderId,
+        willId: defaultWillId,
+        snapshotHash: invalidHash,
+        pdfIssuanceToken: token
+      }, { uid: defaultUserId });
+
+      const handler = generatePdfHandler.createGeneratePdfHandler({
+        db,
+        skipRateLimit: true,
+        verifyAuth: async () => ({ uid: defaultUserId }),
+        generatePdf: async () => createMockValidPdfDoc()
+      });
+
+      await handler(req, res);
+
+      expect(res.statusCode).toBe(403);
+      expect(res.body.code).toBe('ERR_EXECUTION_READINESS_FAILED');
+      expect(res.body.subCode).toBe('ERR_INCOMPLETE_TITLE_PARTICULARS');
+
+      // JTI NOT consumed
+      const compositeJtiKey = `${defaultWillId}_${jti}`;
+      expect(db._store.issuances.has(compositeJtiKey) || db._store.issuances.has(jti)).toBe(false);
+    });
+
+    it('IT-PDF-03: Evaluation in DB with positive collations fails execution readiness without consuming JTI', async () => {
+      const willWithCol = JSON.parse(JSON.stringify(defaultWill));
+      willWithCol.hasNoCollationsDeclared = false;
+      willWithCol.collations = [{ id: 'col1', desc: 'Gift of land', amount: 100000 }];
+      const snap = canonicalizeWillSnapshot(willWithCol);
+      const hash = crypto.createHash('sha256').update(snap, 'utf8').digest('hex');
+
+      const db = createMockFirestore({
+        wills: { [defaultWillId]: willWithCol },
+        evaluations: {
+          [defaultEvalId]: {
+            evaluationId: defaultEvalId,
+            userId: defaultUserId,
+            willId: defaultWillId,
+            snapshotHash: hash,
+            isProvisional: false,
+            canGenerateWill: true,
+            jurisdictionStatus: 'GOA_APPLICABLE',
+            orderId: defaultOrderId,
+            audit: { isExecutionReady: true, blockers: [] },
+            inheritanceCalculation: {
+              status: 'COMPLIANT',
+              mathematicalStatus: 'COMPLIANT',
+              legitimeDescription: 'descendants',
+              statutoryLegitimeValue: 3000000,
+              statutoryDisposableQuota: 3000000,
+              section89ComputationBase: 6000000,
+              itemizedAssets: [
+                {
+                  id: 'asset_flat_01',
+                  desc: 'Flat 402, Borda Heights',
+                  grossValue: 6000000,
+                  testatorPercentage: 100,
+                  testatorValue: 6000000,
+                  legalClass: 'INDIVIDUAL_SOLE_OWNERSHIP',
+                  restrictions: []
+                }
+              ]
+            }
+          }
+        }
+      });
+
+      const token = await issueTestToken(db, { snapshotHash: hash });
+      const jti = token.claims.jti;
+      const { req, res } = createMockReqRes('POST', {}, {
+        orderId: defaultOrderId,
+        willId: defaultWillId,
+        snapshotHash: hash,
+        pdfIssuanceToken: token
+      }, { uid: defaultUserId });
+
+      const handler = generatePdfHandler.createGeneratePdfHandler({
+        db,
+        skipRateLimit: true,
+        verifyAuth: async () => ({ uid: defaultUserId }),
+        generatePdf: async () => createMockValidPdfDoc()
+      });
+
+      await handler(req, res);
+
+      expect(res.statusCode).toBe(403);
+      expect(res.body.code).toBe('ERR_EXECUTION_READINESS_FAILED');
+      expect(res.body.subCode).toBe('ERR_POSITIVE_COLLATIONS_BLOCKED');
+
+      // JTI NOT consumed
+      const compositeJtiKey = `${defaultWillId}_${jti}`;
+      expect(db._store.issuances.has(compositeJtiKey) || db._store.issuances.has(jti)).toBe(false);
+    });
+
+    it('IT-PDF-04: Evaluation in DB with positive lifetime gifts fails execution readiness without consuming JTI', async () => {
+      const willWithGift = JSON.parse(JSON.stringify(defaultWill));
+      willWithGift.hasNoLifetimeGiftsDeclared = false;
+      willWithGift.lifetimeGifts = [{ id: 'gift1', desc: 'Charity', amount: 50000 }];
+      const snap = canonicalizeWillSnapshot(willWithGift);
+      const hash = crypto.createHash('sha256').update(snap, 'utf8').digest('hex');
+
+      const db = createMockFirestore({
+        wills: { [defaultWillId]: willWithGift },
+        evaluations: {
+          [defaultEvalId]: {
+            evaluationId: defaultEvalId,
+            userId: defaultUserId,
+            willId: defaultWillId,
+            snapshotHash: hash,
+            isProvisional: false,
+            canGenerateWill: true,
+            jurisdictionStatus: 'GOA_APPLICABLE',
+            orderId: defaultOrderId,
+            audit: { isExecutionReady: true, blockers: [] },
+            inheritanceCalculation: {
+              status: 'COMPLIANT',
+              mathematicalStatus: 'COMPLIANT',
+              legitimeDescription: 'descendants',
+              statutoryLegitimeValue: 3000000,
+              statutoryDisposableQuota: 3000000,
+              section89ComputationBase: 6000000,
+              itemizedAssets: [
+                {
+                  id: 'asset_flat_01',
+                  desc: 'Flat 402, Borda Heights',
+                  grossValue: 6000000,
+                  testatorPercentage: 100,
+                  testatorValue: 6000000,
+                  legalClass: 'INDIVIDUAL_SOLE_OWNERSHIP',
+                  restrictions: []
+                }
+              ]
+            }
+          }
+        }
+      });
+
+      const token = await issueTestToken(db, { snapshotHash: hash });
+      const jti = token.claims.jti;
+      const { req, res } = createMockReqRes('POST', {}, {
+        orderId: defaultOrderId,
+        willId: defaultWillId,
+        snapshotHash: hash,
+        pdfIssuanceToken: token
+      }, { uid: defaultUserId });
+
+      const handler = generatePdfHandler.createGeneratePdfHandler({
+        db,
+        skipRateLimit: true,
+        verifyAuth: async () => ({ uid: defaultUserId }),
+        generatePdf: async () => createMockValidPdfDoc()
+      });
+
+      await handler(req, res);
+
+      expect(res.statusCode).toBe(403);
+      expect(res.body.code).toBe('ERR_EXECUTION_READINESS_FAILED');
+      expect(res.body.subCode).toBe('ERR_LIFETIME_GIFTS_BLOCKED');
+
+      // JTI NOT consumed
+      const compositeJtiKey = `${defaultWillId}_${jti}`;
+      expect(db._store.issuances.has(compositeJtiKey) || db._store.issuances.has(jti)).toBe(false);
+    });
+
+    it('IT-PDF-05: Client body spoof audit.isExecutionReady = true against failed DB record is rejected without consuming JTI', async () => {
+      const db = createMockFirestore({
+        evaluations: {
+          [defaultEvalId]: {
+            evaluationId: defaultEvalId,
+            userId: defaultUserId,
+            willId: defaultWillId,
+            snapshotHash: defaultSnapshotHash,
+            isProvisional: false,
+            canGenerateWill: false, // Blocked in DB!
+            jurisdictionStatus: 'GOA_APPLICABLE',
+            orderId: defaultOrderId,
+            audit: { isExecutionReady: false, blockers: [{ code: 'ERR_BLOCKED' }] },
+            inheritanceCalculation: {
+              status: 'COMPLIANT',
+              mathematicalStatus: 'COMPLIANT',
+              legitimeDescription: 'descendants',
+              statutoryLegitimeValue: 3000000,
+              statutoryDisposableQuota: 3000000,
+              section89ComputationBase: 6000000,
+              itemizedAssets: [
+                {
+                  id: 'asset_flat_01',
+                  desc: 'Flat 402, Borda Heights',
+                  grossValue: 6000000,
+                  testatorPercentage: 100,
+                  testatorValue: 6000000,
+                  legalClass: 'INDIVIDUAL_SOLE_OWNERSHIP',
+                  restrictions: []
+                }
+              ]
+            }
+          }
+        }
+      });
+
+      const token = await issueTestToken(db, { canGenerateWill: true });
+      const jti = token.claims.jti;
+      const { req, res } = createMockReqRes('POST', {}, {
+        orderId: defaultOrderId,
+        willId: defaultWillId,
+        snapshotHash: defaultSnapshotHash,
+        pdfIssuanceToken: token,
+        audit: { isExecutionReady: true, blockers: [] } // Client attempt to spoof!
+      }, { uid: defaultUserId });
+
+      const handler = generatePdfHandler.createGeneratePdfHandler({
+        db,
+        skipRateLimit: true,
+        verifyAuth: async () => ({ uid: defaultUserId }),
+        generatePdf: async () => createMockValidPdfDoc()
+      });
+
+      await handler(req, res);
+
+      expect(res.statusCode).toBe(403);
+      // Server reads DB record; ignores client spoof
+      expect(['ERR_EVALUATION_CANNOT_GENERATE', 'ERR_EXECUTION_READINESS_FAILED']).toContain(res.body.code);
+
+      // JTI NOT consumed
+      const compositeJtiKey = `${defaultWillId}_${jti}`;
+      expect(db._store.issuances.has(compositeJtiKey) || db._store.issuances.has(jti)).toBe(false);
+    });
+
+    it('IT-PDF-06: Evaluation in DB created under purpose DRAFT_PREVIEW is rejected without consuming JTI', async () => {
+      const db = createMockFirestore({
+        evaluations: {
+          [defaultEvalId]: {
+            evaluationId: defaultEvalId,
+            userId: defaultUserId,
+            willId: defaultWillId,
+            snapshotHash: defaultSnapshotHash,
+            isProvisional: true, // Created under DRAFT_PREVIEW!
+            purpose: 'DRAFT_PREVIEW',
+            canGenerateWill: false,
+            jurisdictionStatus: 'GOA_APPLICABLE',
+            orderId: defaultOrderId,
+            audit: { isExecutionReady: false, blockers: [] },
+            inheritanceCalculation: {
+              status: 'COMPLIANT',
+              mathematicalStatus: 'COMPLIANT',
+              legitimeDescription: 'descendants',
+              statutoryLegitimeValue: 3000000,
+              statutoryDisposableQuota: 3000000,
+              section89ComputationBase: 6000000,
+              itemizedAssets: [
+                {
+                  id: 'asset_flat_01',
+                  desc: 'Flat 402, Borda Heights',
+                  grossValue: 6000000,
+                  testatorPercentage: 100,
+                  testatorValue: 6000000,
+                  legalClass: 'INDIVIDUAL_SOLE_OWNERSHIP',
+                  restrictions: []
+                }
+              ]
+            }
+          }
+        }
+      });
+
+      const token = await issueTestToken(db);
+      const jti = token.claims.jti;
+      const { req, res } = createMockReqRes('POST', {}, {
+        orderId: defaultOrderId,
+        willId: defaultWillId,
+        snapshotHash: defaultSnapshotHash,
+        pdfIssuanceToken: token
+      }, { uid: defaultUserId });
+
+      const handler = generatePdfHandler.createGeneratePdfHandler({
+        db,
+        skipRateLimit: true,
+        verifyAuth: async () => ({ uid: defaultUserId }),
+        generatePdf: async () => createMockValidPdfDoc()
+      });
+
+      await handler(req, res);
+
+      expect(res.statusCode).toBe(403);
+      expect(['ERR_EXECUTION_READINESS_FAILED', 'ERR_EVALUATION_PROVISIONAL', 'ERR_EVALUATION_CANNOT_GENERATE']).toContain(res.body.code);
+
+      // JTI NOT consumed
+      const compositeJtiKey = `${defaultWillId}_${jti}`;
+      expect(db._store.issuances.has(compositeJtiKey) || db._store.issuances.has(jti)).toBe(false);
+    });
   });
 });

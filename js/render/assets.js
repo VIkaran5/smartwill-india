@@ -59,10 +59,15 @@ export const ASSET_I18N = {
       localityPh: 'e.g. Green View Apts, Gachibowli',
       city: 'City / District',
       cityPh: 'e.g. Hyderabad',
-      surveyNo: 'Survey / Khasra / CTS / Khata No. (Optional)',
+      surveyNo: 'Survey / Khasra / CTS / Khata No.',
       surveyNoPh: 'e.g. Survey No. 42/A, Khata 108',
-      ownershipShare: 'Ownership Share % (Optional)',
-      ownershipSharePh: 'e.g. 100% or 50% co-owned'
+      ownershipPercentage: 'Legal Ownership Percentage (%)',
+      ownershipShare: 'Legacy ownership note (not used for calculation)',
+      ownershipSharePh: 'e.g. 100% or 50% co-owned',
+      titleDocType: 'Primary Title Document Type',
+      registrationNumber: 'Registration / Document Number',
+      subRegistrarOffice: 'Sub-Registrar Office',
+      registrationDate: 'Registration Date'
     },
     mutualFunds: {
       platform: 'Broker / Platform Name',
@@ -155,10 +160,15 @@ export const ASSET_I18N = {
       localityPh: 'ఉదా: గ్రీన్ వ్యూ అపార్ట్‌మెంట్స్',
       city: 'నగరం / జిల్లా',
       cityPh: 'ఉదా: హైదరాబాద్',
-      surveyNo: 'సర్వే / ఖస్రా / ఖాతా నం. (ఐచ్ఛికం)',
+      surveyNo: 'సర్వే / ఖస్రా / ఖాతా నం.',
       surveyNoPh: 'ఉదా: సర్వే నం. 42/A',
-      ownershipShare: 'యాజమాన్య వాటా % (ఐచ్ఛికం)',
-      ownershipSharePh: 'ఉదా: 100% లేదా 50%'
+      ownershipPercentage: 'చట్టపరమైన యాజమాన్య శాతం (%)',
+      ownershipShare: 'పాత యాజమాన్య గమనిక (లెక్కింపుకు ఉపయోగించరు)',
+      ownershipSharePh: 'ఉదా: 100% లేదా 50%',
+      titleDocType: 'ప్రధాన యాజమాన్య పత్రం రకం',
+      registrationNumber: 'రిజిస్ట్రేషన్ / డాక్యుమెంట్ నంబర్',
+      subRegistrarOffice: 'సబ్-రిజిస్ట్రార్ కార్యాలయం',
+      registrationDate: 'రిజిస్ట్రేషన్ తేదీ'
     },
     mutualFunds: {
       platform: 'బ్రోకర్ / ప్లాట్‌ఫామ్ పేరు',
@@ -251,10 +261,15 @@ export const ASSET_I18N = {
       localityPh: 'उदा: ग्रीन व्यू अपार्टमेंट्स',
       city: 'शहर / जिला',
       cityPh: 'उदा: हैदराबाद',
-      surveyNo: 'सर्वे / खसरा / खाता संख्या (वैकल्पिक)',
+      surveyNo: 'सर्वे / खसरा / खाता संख्या',
       surveyNoPh: 'उदा: सर्वे नं. 42/A',
-      ownershipShare: 'स्वामित्व हिस्सा % (वैकल्पिक)',
-      ownershipSharePh: 'उदा: 100% या 50%'
+      ownershipPercentage: 'कानूनी स्वामित्व प्रतिशत (%)',
+      ownershipShare: 'पुरानी स्वामित्व टिप्पणी (गणना के लिए उपयोग नहीं)',
+      ownershipSharePh: 'उदा: 100% या 50%',
+      titleDocType: 'प्राथमिक स्वामित्व दस्तावेज प्रकार',
+      registrationNumber: 'पंजीकरण / दस्तावेज संख्या',
+      subRegistrarOffice: 'उप-पंजीयक कार्यालय',
+      registrationDate: 'पंजीकरण तिथि'
     },
     mutualFunds: {
       platform: 'ब्रोकर / प्लेटफॉर्म का नाम',
@@ -648,14 +663,40 @@ export function renderFieldsHTML(asset, lang = 'en') {
             value="${escapeHTML(d.city || '')}" placeholder="${escapeHTML(t.property.cityPh)}">
         </div>
         <div class="asset-field-item">
-          <label class="asset-field-label">${escapeHTML(t.property.surveyNo || 'Survey / Khasra / CTS No.')}</label>
+          <label class="asset-field-label">${escapeHTML(t.property.surveyNo || 'Survey / Khasra / CTS / Khata No.')}</label>
           <input type="text" class="form-control asset-subfield" data-field="surveyNo" data-id="${asset.id}"
             value="${escapeHTML(d.surveyNo || '')}" placeholder="${escapeHTML(t.property.surveyNoPh || 'e.g. Survey No. 42/A')}">
         </div>
         <div class="asset-field-item">
-          <label class="asset-field-label">${escapeHTML(t.property.ownershipShare || 'Ownership Share %')}</label>
+          <label class="asset-field-label">${escapeHTML(t.property.ownershipShare || 'Legacy ownership note (not used for calculation)')}</label>
           <input type="text" class="form-control asset-subfield" data-field="ownershipShare" data-id="${asset.id}"
             value="${escapeHTML(d.ownershipShare || '')}" placeholder="${escapeHTML(t.property.ownershipSharePh || 'e.g. 100% or 50%')}">
+        </div>
+        <div class="asset-field-item">
+          <label class="asset-field-label">${escapeHTML(t.property.titleDocType || 'Primary Title Document Type')}</label>
+          <select class="form-select asset-subfield" data-field="titleDocType" data-id="${asset.id}">
+            <option value="">Select title document type</option>
+            <option value="REGISTERED_SALE_DEED" ${d.titleDocType === 'REGISTERED_SALE_DEED' ? 'selected' : ''}>Registered Sale Deed</option>
+            <option value="REGISTERED_PARTITION_DEED" ${d.titleDocType === 'REGISTERED_PARTITION_DEED' ? 'selected' : ''}>Registered Partition Deed</option>
+            <option value="FINAL_INVENTORY_DECREE" ${d.titleDocType === 'FINAL_INVENTORY_DECREE' ? 'selected' : ''}>Final Inventory Decree</option>
+            <option value="GOVERNMENT_GRANT" ${d.titleDocType === 'GOVERNMENT_GRANT' ? 'selected' : ''}>Government Grant</option>
+            <option value="REGISTERED_GIFT_DEED" ${d.titleDocType === 'REGISTERED_GIFT_DEED' ? 'selected' : ''}>Registered Gift Deed</option>
+          </select>
+        </div>
+        <div class="asset-field-item">
+          <label class="asset-field-label">${escapeHTML(t.property.registrationNumber || 'Registration / Document Number')}</label>
+          <input type="text" class="form-control asset-subfield" data-field="registrationNumber" data-id="${asset.id}"
+            value="${escapeHTML(d.registrationNumber || '')}" autocomplete="off">
+        </div>
+        <div class="asset-field-item">
+          <label class="asset-field-label">${escapeHTML(t.property.subRegistrarOffice || 'Sub-Registrar Office')}</label>
+          <input type="text" class="form-control asset-subfield" data-field="subRegistrarOffice" data-id="${asset.id}"
+            value="${escapeHTML(d.subRegistrarOffice || '')}" autocomplete="off">
+        </div>
+        <div class="asset-field-item">
+          <label class="asset-field-label">${escapeHTML(t.property.registrationDate || 'Registration Date')}</label>
+          <input type="date" class="form-control asset-subfield" data-field="registrationDate" data-id="${asset.id}"
+            value="${escapeHTML(d.registrationDate || '')}">
         </div>
       `;
 
@@ -810,6 +851,15 @@ export function renderAssets() {
         </div>
       </div>
 
+      <!-- User-declared legal ownership; never treated as verified title evidence. -->
+      <div class="asset-ownership-row">
+        <label class="asset-field-label" for="assetOwnership_${asset.id}">${escapeHTML(t.property.ownershipPercentage || 'Legal Ownership Percentage (%)')}</label>
+        <input id="assetOwnership_${asset.id}" type="number" min="0" max="100" step="0.01"
+          inputmode="decimal" class="form-control asset-ownership-field" data-id="${asset.id}"
+          value="${asset.ownershipPercentage ?? ''}" placeholder="0–100">
+        <small class="text-xs text-muted">User declaration only; not proof of title or independent verification.</small>
+      </div>
+
       <!-- Specific Dynamic Input Fields for this Asset Category -->
       <div class="asset-fields-grid" id="assetFields_${asset.id}">
         ${renderFieldsHTML(asset, lang)}
@@ -882,6 +932,24 @@ function bindAssetRowEvents() {
       if (wordsEl) {
         wordsEl.textContent = e.target.value ? formatIndianRupeeWords(e.target.value) : '';
       }
+    });
+  });
+
+  // Explicit numeric ownership declaration listener.
+  document.querySelectorAll('.asset-ownership-field').forEach(el => {
+    el.addEventListener('input', (e) => {
+      const id = Number(e.target.dataset.id);
+      const raw = e.target.value;
+      const assets = getState().assets.map(a => {
+        if (a.id !== id) return a;
+        if (raw === '') {
+          const next = { ...a };
+          delete next.ownershipPercentage;
+          return next;
+        }
+        return { ...a, ownershipPercentage: Number(raw) };
+      });
+      updateState({ assets });
     });
   });
 

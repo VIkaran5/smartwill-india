@@ -56,10 +56,6 @@
 
   <!-- Deferred non-critical scripts with Subresource Integrity (SRI) for supply chain security -->
   <script src="https://unpkg.com/lucide@1.47.0/dist/umd/lucide.min.js" integrity="sha384-v15JX+vZHMR3T6LQR9N6e6wIKrKOdNTbdj8j+e5irqq3L9gCauJz2vGlUzomWyUp" crossorigin="anonymous" defer></script>
-  <!-- jsPDF CDN for generating Will PDF -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" integrity="sha384-JcnsjUPPylna1s1fvi1u12X5qjY5OL56iySh75FdtrwhO/SWXgMjoVqcKyIIWOLk" crossorigin="anonymous" defer></script>
-  <!-- html2canvas CDN for rendering Telugu & Hindi PDF documents perfectly -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js" integrity="sha384-ZZ1pncU3bQe8y31yfZdMFdSpttDoPmOZg2wguVK9almUodir1PghgT0eY7Mrty8H" crossorigin="anonymous" defer></script>
   <!-- EmailJS SDK for sending Will PDF to user's email -->
   <script src="https://cdn.jsdelivr.net/npm/@emailjs/browser@4/dist/email.min.js" integrity="sha384-SALc35EccAf6RzGw4iNsyj7kTPr33K7RoGzYu+7heZhT8s0GZouafRiCg1qy44AS" crossorigin="anonymous" defer></script>
   <!-- Cashfree Payment Gateway V3 SDK for live GPay/PhonePe/UPI/Card checkout -->
@@ -766,18 +762,18 @@
                       <div class="pdf-lang-desc">Standard for Courts, Banks & Financial Institutions</div>
                     </div>
                   </label>
-                  <label class="pdf-lang-card" for="pdfLangTe">
-                    <input type="radio" name="pdfLangChoice" value="te" id="pdfLangTe">
+                  <label class="pdf-lang-card pdf-lang-deferred" for="pdfLangTe" aria-disabled="true">
+                    <input type="radio" name="pdfLangChoice" value="te" id="pdfLangTe" disabled>
                     <div class="pdf-lang-info">
-                      <div class="pdf-lang-title">🇮🇳 Telugu Version (తెలుగు లీగల్ పత్రం)</div>
-                      <div class="pdf-lang-desc">Drafted under Indian Succession Act 1925 in Telugu</div>
+                      <div class="pdf-lang-title">🇮🇳 Telugu Version (తెలుగు లీగల్ పత్రం) <span class="badge-deferred">Server Upgrade Pending</span></div>
+                      <div class="pdf-lang-desc">Paid Telugu PDF downloads are temporarily deferred. Select Legal English above to download.</div>
                     </div>
                   </label>
-                  <label class="pdf-lang-card" for="pdfLangHi">
-                    <input type="radio" name="pdfLangChoice" value="hi" id="pdfLangHi">
+                  <label class="pdf-lang-card pdf-lang-deferred" for="pdfLangHi" aria-disabled="true">
+                    <input type="radio" name="pdfLangChoice" value="hi" id="pdfLangHi" disabled>
                     <div class="pdf-lang-info">
-                      <div class="pdf-lang-title">🇮🇳 Hindi Version (हिंदी लीगल दस्तावेज)</div>
-                      <div class="pdf-lang-desc">Drafted under Indian Succession Act 1925 in Hindi</div>
+                      <div class="pdf-lang-title">🇮🇳 Hindi Version (हिंदी लीगल दस्तावेज) <span class="badge-deferred">Server Upgrade Pending</span></div>
+                      <div class="pdf-lang-desc">Paid Hindi PDF downloads are temporarily deferred. Select Legal English above to download.</div>
                     </div>
                   </label>
                 </div>

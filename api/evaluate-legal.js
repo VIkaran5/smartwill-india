@@ -93,10 +93,15 @@ function validateCompleteWillData(data) {
  * @param {Function} [deps.verifyAuth]
  * @returns {Function} Express/Vercel request handler
  */
-function createEvaluateLegalHandler({ db = defaultDb, verifyAuth = defaultVerifyAuth } = {}) {
+function createEvaluateLegalHandler({
+  db = defaultDb,
+  verifyAuth = defaultVerifyAuth,
+  releaseGovernanceConfig = undefined
+} = {}) {
   return async function handler(req, res, testDeps = {}) {
     const effectiveDb = testDeps.db || db;
     const effectiveVerifyAuth = testDeps.verifyAuth || (testDeps.auth ? async () => testDeps.auth : verifyAuth);
+    const effectiveReleaseConfig = testDeps.releaseGovernanceConfig || releaseGovernanceConfig;
 
     // 1. CORS Preflight
     if (handleCORS(req, res)) return res.status(200).end();
@@ -118,7 +123,7 @@ function createEvaluateLegalHandler({ db = defaultDb, verifyAuth = defaultVerify
     })) return;
 
     try {
-      const { willId, orderId, saveBeforeEvaluate, legalEvaluationContext: inputLegalEvaluationContext } = req.body || {};
+      const { willId, orderId, saveBeforeEvaluate, legalEvaluationContext: inputLegalEvaluationContext, purpose: requestedPurpose } = req.body || {};
       let callerWillData = req.body ? req.body.willData : undefined;
       const clientProvidedWillData = Boolean(callerWillData && typeof callerWillData === 'object' &&
         !Array.isArray(callerWillData) && Object.keys(callerWillData).length > 0);
@@ -319,6 +324,11 @@ function createEvaluateLegalHandler({ db = defaultDb, verifyAuth = defaultVerify
         }
       }
 
+      if (requestedPurpose === 'DRAFT_PREVIEW') {
+        isProvisional = true;
+        provisionalNotice = provisionalNotice || 'Draft preview evaluation only. Document generation requires an authoritative evaluation.';
+      }
+
       // 8. Authoritative Server Context Token Binding
       let activeContext;
       if (inputLegalEvaluationContext !== undefined && inputLegalEvaluationContext !== null) {
@@ -359,6 +369,8 @@ function createEvaluateLegalHandler({ db = defaultDb, verifyAuth = defaultVerify
       const { resolvePersonalLawRegime } = await import('../js/legal/personalLawRouter.js');
       const { runPreFlightLegalBlockerAudit } = await import('../js/legal/legalBlockers.js');
       const { calculateGoaInheritance, CALCULATION_STATUS } = await import('../js/legal/inheritanceCalculator.js');
+      const { validateExecutionReadiness, validateNonGoaExecutionReadiness } = require('./_lib/validation/executionReadinessValidator.js');
+      const { verifyNonGoaReleaseGovernance } = require('./_lib/validation/releaseApprovalValidator.js');
 
       // 10. Construct evaluation inputs
       const clientData = hasClientData ? callerWillData : {};
@@ -480,6 +492,64 @@ function createEvaluateLegalHandler({ db = defaultDb, verifyAuth = defaultVerify
         });
       }
 
+      // Authoritative Execution-Readiness Preflight Check (WP4.3 Goa & Stage 4.2C Option A Non-Goa)
+      const effectivePurpose = requestedPurpose || (activeContext && activeContext.claims && activeContext.claims.purpose) || (activeContext && activeContext.purpose);
+      const isNonGoaRegime = jurisdiction.status === 'GOA_NOT_APPLICABLE';
+      const releaseGateResult = isNonGoaRegime
+        ? await verifyNonGoaReleaseGovernance({
+            db: effectiveDb,
+            env: process.env,
+            runtimeConfig: effectiveReleaseConfig,
+            requiredRegime: personalLaw && personalLaw.regime ? personalLaw.regime : null
+          })
+        : { approved: true, code: null, reasonCode: null };
+      const isNonGoaReleaseApproved = releaseGateResult.approved === true;
+      const executionReadiness = isGoaInheritance
+        ? validateExecutionReadiness(effectiveWillData, inheritanceCalculation, {
+            purpose: effectivePurpose,
+            isProvisional
+          })
+        : isNonGoaRegime
+          ? validateNonGoaExecutionReadiness(effectiveWillData, {
+              purpose: effectivePurpose,
+              isProvisional,
+              jurisdictionStatus: jurisdiction.status,
+              personalLaw
+            })
+          : {
+              isValid: false,
+              code: 'ERR_EXECUTION_READINESS_FAILED',
+              subCode: 'ERR_JURISDICTION_NOT_RESOLVED',
+              error: `Execution readiness cannot pass with non-final jurisdiction status '${jurisdiction.status}'.`,
+              details: []
+            };
+      if (!executionReadiness.isValid) {
+        effectiveAuditBlockers.push({
+          code: executionReadiness.subCode || executionReadiness.code,
+          message: executionReadiness.error,
+          preventsGeneration: true,
+          details: executionReadiness.details
+        });
+      }
+      if (!isGoaInheritance && !isNonGoaRegime) {
+        // Preserve WP4.3 Goa/MVP readiness blockers (e.g. collations/gifts/witnesses) even before jurisdiction is finalized.
+        const preflightReadiness = validateExecutionReadiness(effectiveWillData, inheritanceCalculation, {
+          purpose: effectivePurpose,
+          isProvisional
+        });
+        if (!preflightReadiness.isValid) {
+          const preflightCode = preflightReadiness.subCode || preflightReadiness.code;
+          if (!effectiveAuditBlockers.some(b => b && b.code === preflightCode)) {
+            effectiveAuditBlockers.push({
+              code: preflightCode,
+              message: preflightReadiness.error,
+              preventsGeneration: true,
+              details: preflightReadiness.details
+            });
+          }
+        }
+      }
+
       const canGenerateWill = Boolean(
         isProvisional !== true &&
         assetAllocationValidation.ok === true &&
@@ -535,6 +605,19 @@ function createEvaluateLegalHandler({ db = defaultDb, verifyAuth = defaultVerify
         isProvisional,
         canGenerateWill,
         orderId: cleanOrderId || null,
+        jurisdictionStatus: jurisdiction.status || null,
+        releaseGate: isNonGoaRegime
+          ? {
+              nonGoaEnglishReleaseApproved: releaseGateResult.approved === true,
+              approvalId: releaseGateResult.approvalId,
+              releaseApprovalHash: releaseGateResult.releaseApprovalHash,
+              verifiedAt: releaseGateResult.verifiedAt,
+              reasonCode: releaseGateResult.reasonCode
+            }
+          : {
+              nonGoaEnglishReleaseApproved: true,
+              scope: 'GOA_SECTION_333_NOT_GATED'
+            },
         jurisdiction: {
           status: jurisdiction.status || null,
           statutoryClause: jurisdiction.statutoryClause || null,
@@ -544,6 +627,10 @@ function createEvaluateLegalHandler({ db = defaultDb, verifyAuth = defaultVerify
         personalLaw: {
           regime: personalLaw.regime || null,
           governingAct: personalLaw.governingAct || null,
+          governingSuccessionRegime: personalLaw.governingSuccessionRegime || null,
+          section57Clause: personalLaw.section57Clause || null,
+          scheduleIIIApplicable: personalLaw.scheduleIIIApplicable === true,
+          shariatApplicable: typeof personalLaw.shariatApplicable === 'boolean' ? personalLaw.shariatApplicable : null,
           requiresLegalReview: Boolean(personalLaw.requiresLegalReview)
         },
         inheritanceCalculation: inheritanceCalculation || null,
@@ -597,6 +684,32 @@ function createEvaluateLegalHandler({ db = defaultDb, verifyAuth = defaultVerify
         }
         // Strict create-only persistence: fails closed if document already exists
         await evalDocRef.create(sanitizedEvaluationRecord);
+
+        // Retain detailed Gate B release-governance identity/verification evidence strictly in
+        // backend-admin-only auditLogs (firestore.rules: allow read, write: if false),
+        // never in client HTTP responses or evaluation docs.
+        if (isNonGoaRegime) {
+          const auditLogDocRef = effectiveDb.collection('auditLogs').doc(`relgate_${evaluationId}`);
+          if (typeof auditLogDocRef.create === 'function') {
+            await auditLogDocRef.create(sanitizeForFirestore({
+              event: 'NON_GOA_RELEASE_GOVERNANCE_EVALUATED',
+              evaluationId,
+              willId: cleanWillId,
+              userId: auth.uid,
+              approved: releaseGateResult.approved === true,
+              approvalId: releaseGateResult.approvalId,
+              releaseApprovalHash: releaseGateResult.releaseApprovalHash,
+              keyId: releaseGateResult.keyId,
+              rendererSha256: releaseGateResult.rendererSha256,
+              legalApproverUid: releaseGateResult.legalApproverUid,
+              legalBarEnrollment: releaseGateResult.legalBarEnrollment,
+              productApproverUid: releaseGateResult.productApproverUid,
+              verifiedAt: releaseGateResult.verifiedAt,
+              reasonCode: releaseGateResult.reasonCode,
+              recordedAt: new Date().toISOString()
+            }));
+          }
+        }
       } catch (evalPersistError) {
         console.error('[Evaluation Persistence Failed]', evalPersistError.message);
         return res.status(500).json({
@@ -606,7 +719,8 @@ function createEvaluateLegalHandler({ db = defaultDb, verifyAuth = defaultVerify
         });
       }
 
-      const pdfIssuanceToken = canGenerateWill === true && isVerifiedPaidOrderForWill
+      const isReleasePermittedForIssuance = !isNonGoaRegime || isNonGoaReleaseApproved;
+      const pdfIssuanceToken = canGenerateWill === true && isVerifiedPaidOrderForWill && isReleasePermittedForIssuance
         ? await issuePdfIssuanceToken({
             auth,
             willId: cleanWillId,
@@ -627,6 +741,24 @@ function createEvaluateLegalHandler({ db = defaultDb, verifyAuth = defaultVerify
         provisionalNotice: isProvisional ? provisionalNotice : null,
         canGenerateWill,
         ...(collationDeclarationIncomplete ? { blockerCode: 'ERR_INCOMPLETE_COLLATION_DECLARATION' } : {}),
+        ...(!executionReadiness.isValid
+          ? { blockerCode: executionReadiness.subCode || executionReadiness.code }
+          : (canGenerateWill === true && isNonGoaRegime && !isNonGoaReleaseApproved
+              ? { blockerCode: 'ERR_NON_GOA_LEGAL_APPROVAL_REQUIRED' }
+              : {})),
+        nonGoaReleaseApproved: isReleasePermittedForIssuance,
+        releaseStatus: isReleasePermittedForIssuance ? 'ACTIVE' : 'PENDING_LEGAL_AND_PRODUCT_APPROVAL',
+        releaseGate: isNonGoaRegime
+          ? {
+              nonGoaEnglishReleaseApproved: releaseGateResult.approved === true,
+              reasonCode: releaseGateResult.approved === true
+                ? null
+                : (releaseGateResult.reasonCode || 'ERR_RELEASE_GOVERNANCE_UNVERIFIED')
+            }
+          : {
+              nonGoaEnglishReleaseApproved: true,
+              scope: 'GOA_SECTION_333_NOT_GATED'
+            },
         snapshotHash,
         pdfIssuanceToken,
         inheritanceCalculation,
@@ -649,6 +781,10 @@ function createEvaluateLegalHandler({ db = defaultDb, verifyAuth = defaultVerify
         personalLaw: {
           regime: personalLaw.regime,
           governingAct: personalLaw.governingAct,
+          governingSuccessionRegime: personalLaw.governingSuccessionRegime || null,
+          section57Clause: personalLaw.section57Clause || null,
+          scheduleIIIApplicable: personalLaw.scheduleIIIApplicable === true,
+          shariatApplicable: typeof personalLaw.shariatApplicable === 'boolean' ? personalLaw.shariatApplicable : null,
           requiresLegalReview: Boolean(personalLaw.requiresLegalReview),
           testamentaryCapacity: personalLaw.testamentaryCapacity,
           reasons: personalLaw.reasons || [],

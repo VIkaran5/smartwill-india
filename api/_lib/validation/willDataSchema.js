@@ -49,6 +49,14 @@ function isRealIsoDate(value) {
   return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }
 
+const TITLE_DOCUMENT_TYPES = new Set([
+  'REGISTERED_SALE_DEED',
+  'REGISTERED_PARTITION_DEED',
+  'FINAL_INVENTORY_DECREE',
+  'GOVERNMENT_GRANT',
+  'REGISTERED_GIFT_DEED'
+]);
+
 const optionalCleanText = (max) => z.string().max(max).refine(
   value => !CONTROL_CHARACTERS.test(value),
   { message: 'Control characters are not permitted.' }
@@ -128,6 +136,59 @@ const willDataPayloadSchema = z.object({
   schemaVersion: z.number().optional(),
   notes: z.string().max(2000).optional()
 }).superRefine((data, ctx) => {
+  // Cross-field declaration invariants are checked at the API boundary as well
+  // as in downstream calculation/PDF consumers. Partial ingress updates remain
+  // valid when the paired array is omitted; the merged authoritative snapshot
+  // is checked again before execution readiness.
+  const debts = data.debts || [];
+  if (data.debts !== undefined && data.hasNoEnforceableDebtsDeclared === true && debts.length > 0) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Cannot declare no enforceable debts when debt records exist.',
+      path: ['hasNoEnforceableDebtsDeclared']
+    });
+  }
+  if (data.debts !== undefined && data.hasNoEnforceableDebtsDeclared === false && debts.length === 0) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'A positive enforceable-debt declaration requires at least one debt record.',
+      path: ['hasNoEnforceableDebtsDeclared']
+    });
+  }
+  for (let index = 0; index < debts.length; index += 1) {
+    const debt = debts[index] || {};
+    if (typeof debt.description !== 'string' || debt.description.trim() === '') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Debt description must be a non-empty string.',
+        path: ['debts', index, 'description']
+      });
+    }
+    if (typeof debt.amount !== 'number' || !Number.isFinite(debt.amount) || debt.amount <= 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Debt amount must be a positive finite number.',
+        path: ['debts', index, 'amount']
+      });
+    }
+  }
+
+  const gifts = data.lifetimeGifts || [];
+  if (data.lifetimeGifts !== undefined && data.hasNoLifetimeGiftsDeclared === true && gifts.length > 0) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Cannot declare no lifetime gifts when gift records exist.',
+      path: ['hasNoLifetimeGiftsDeclared']
+    });
+  }
+  if (data.lifetimeGifts !== undefined && data.hasNoLifetimeGiftsDeclared === false && gifts.length === 0) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'A positive lifetime-gift declaration requires at least one gift record.',
+      path: ['hasNoLifetimeGiftsDeclared']
+    });
+  }
+
   const collations = data.collations || [];
 
   if (data.collations !== undefined && data.hasNoCollationsDeclared === true && collations.length > 0) {
@@ -217,6 +278,37 @@ const willDataPayloadSchema = z.object({
         message: `Represented child "${representedChild.name}" must be marked deceased.`,
         path: ['beneficiaries', index, 'representsChildId']
       });
+    }
+  }
+
+  for (let index = 0; index < (data.assets || []).length; index += 1) {
+    const asset = data.assets[index] || {};
+    const details = asset.details || {};
+    if (asset.ownershipPercentage !== undefined &&
+        (typeof asset.ownershipPercentage !== 'number' || !Number.isFinite(asset.ownershipPercentage) || asset.ownershipPercentage < 0 || asset.ownershipPercentage > 100)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'ownershipPercentage must be a finite number from 0 to 100.', path: ['assets', index, 'ownershipPercentage'] });
+    }
+    for (const [containerName, container] of [['details', details], ['asset', asset]]) {
+      for (const field of ['titleDocType', 'registrationNumber', 'subRegistrarOffice', 'registrationDate', 'surveyNo']) {
+        if (container[field] !== undefined && typeof container[field] !== 'string') {
+          const path = containerName === 'details'
+            ? ['assets', index, 'details', field]
+            : ['assets', index, field];
+          ctx.addIssue({ code: z.ZodIssueCode.custom, message: `${field} must be a string.`, path });
+        }
+      }
+      if (container.titleDocType !== undefined && !TITLE_DOCUMENT_TYPES.has(container.titleDocType)) {
+        const path = containerName === 'details'
+          ? ['assets', index, 'details', 'titleDocType']
+          : ['assets', index, 'titleDocType'];
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Unsupported titleDocType.', path });
+      }
+      if (container.registrationDate !== undefined && container.registrationDate !== '' && !isRealIsoDate(container.registrationDate)) {
+        const path = containerName === 'details'
+          ? ['assets', index, 'details', 'registrationDate']
+          : ['assets', index, 'registrationDate'];
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'registrationDate must be a real YYYY-MM-DD date.', path });
+      }
     }
   }
 });

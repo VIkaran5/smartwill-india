@@ -16,6 +16,35 @@ describe('Stage 4 Draft Contract, Persistence & Cloud Synchronization', () => {
     recordConsent();
   });
 
+
+  it('preserves WP4.3 ownership and title particulars through serialization and migration', () => {
+    const source = {
+      assets: [{
+        id: 17,
+        type: 'Property / Land',
+        value: 2500000,
+        ownershipPercentage: 62.5,
+        details: {
+          propType: 'Residential Flat / Apartment',
+          titleDocType: 'REGISTERED_SALE_DEED',
+          registrationNumber: 'SAL-123/2018',
+          subRegistrarOffice: 'SRO Margao',
+          registrationDate: '2018-03-14',
+          surveyNo: '45/2-A',
+          ownershipShare: 'Legacy note only'
+        }
+      }]
+    };
+    const serialized = serializeDraft(source);
+    expect(serialized.assets[0].ownershipPercentage).toBe(62.5);
+    expect(serialized.assets[0].details).toEqual(expect.objectContaining(source.assets[0].details));
+
+    const migrated = migrateDraft({ schemaVersion: 7, assets: serialized.assets });
+    expect(migrated.assets[0].ownershipPercentage).toBe(62.5);
+    expect(migrated.assets[0].details.registrationNumber).toBe('SAL-123/2018');
+    expect(migrated.assets[0].details.registrationDate).toBe('2018-03-14');
+  });
+
   it('bumps CURRENT_SCHEMA_VERSION to 7', () => {
     expect(CURRENT_SCHEMA_VERSION).toBe(7);
   });

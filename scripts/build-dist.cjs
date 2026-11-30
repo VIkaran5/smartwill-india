@@ -72,6 +72,31 @@ function cleanForbiddenItems(distDir = dist) {
   return removed;
 }
 
+/**
+ * Remove server-only certified Will PDF renderer modules from dist/js/services/
+ * so browser clients cannot import or execute unpaid final-PDF rendering locally.
+ */
+function cleanServerOnlyRenderers(distDir = dist) {
+  const serverRenderers = [
+    path.join('js', 'services', 'pdfEnglish.js'),
+    path.join('js', 'services', 'pdfGoaSection333.js'),
+    path.join('js', 'services', 'pdfLayoutEngine.js')
+  ];
+  const removed = [];
+  for (const relPath of serverRenderers) {
+    const fullPath = path.join(distDir, relPath);
+    if (fs.existsSync(fullPath)) {
+      fs.rmSync(fullPath, { recursive: true, force: true });
+      removed.push(relPath);
+      console.log('    Removed server-only PDF renderer from dist:', relPath);
+    }
+    if (fs.existsSync(fullPath)) {
+      throw new Error(`ERR_CLIENT_RENDERER_LEAK: Failed to exclude server renderer '${relPath}' from dist.`);
+    }
+  }
+  return removed;
+}
+
 // 4c. Preview & Local Dev Build-Time Public Firebase Config Generation (Option A - Decoupled Path)
 function generatePublicFirebaseConfig({
   env = process.env,
@@ -342,6 +367,7 @@ function runBuild() {
 
   // 4. Safety check — never copy server/config files into dist (HEAD verbatim restoration)
   cleanForbiddenItems(dist);
+  cleanServerOnlyRenderers(dist);
 
   // 4b. Clean up legacy unused images
   const legacyJpgs = [
@@ -391,6 +417,7 @@ if (typeof module !== 'undefined' && module.exports) {
     runBuild,
     countFiles,
     optimizeJs,
-    cleanForbiddenItems
+    cleanForbiddenItems,
+    cleanServerOnlyRenderers
   };
 }

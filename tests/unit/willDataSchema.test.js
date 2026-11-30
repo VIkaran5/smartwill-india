@@ -78,6 +78,66 @@ describe('willDataPayloadSchema — collation contract', () => {
   });
 });
 
+describe('willDataPayloadSchema — debt and lifetime-gift declaration invariants', () => {
+  it('accepts an explicit zero-debt declaration', () => {
+    expect(validateWillDataPayload({
+      debts: [],
+      hasNoEnforceableDebtsDeclared: true
+    }).hasNoEnforceableDebtsDeclared).toBe(true);
+  });
+
+  it('rejects contradictory or incomplete debt declarations at schema ingress', () => {
+    expect(() => validateWillDataPayload({
+      debts: [{ id: 'debt-1', description: 'Bank loan', amount: 1000 }],
+      hasNoEnforceableDebtsDeclared: true
+    })).toThrow(/Cannot declare no enforceable debts/);
+
+    expect(() => validateWillDataPayload({
+      debts: [],
+      hasNoEnforceableDebtsDeclared: false
+    })).toThrow(/requires at least one debt record/);
+  });
+
+  it('rejects malformed debt records before legal calculation', () => {
+    expect(() => validateWillDataPayload({
+      debts: [{ id: 'debt-1', description: ' ', amount: 1000 }],
+      hasNoEnforceableDebtsDeclared: false
+    })).toThrow(/Debt description/);
+
+    expect(() => validateWillDataPayload({
+      debts: [{ id: 'debt-1', description: 'Bank loan', amount: '1000' }],
+      hasNoEnforceableDebtsDeclared: false
+    })).toThrow(/Debt amount/);
+
+    expect(() => validateWillDataPayload({
+      debts: [{ id: 'debt-1', description: 'Bank loan', amount: Infinity }],
+      hasNoEnforceableDebtsDeclared: false
+    })).toThrow(/Debt amount/);
+  });
+
+  it('rejects contradictory lifetime-gift declarations at schema ingress', () => {
+    expect(() => validateWillDataPayload({
+      lifetimeGifts: [{ id: 'gift-1', recipientName: 'Child', value: 5000 }],
+      hasNoLifetimeGiftsDeclared: true
+    })).toThrow(/Cannot declare no lifetime gifts/);
+
+    expect(() => validateWillDataPayload({
+      lifetimeGifts: [],
+      hasNoLifetimeGiftsDeclared: false
+    })).toThrow(/requires at least one gift record/);
+  });
+
+  it('preserves partial updates when paired declaration arrays are omitted', () => {
+    expect(validateWillDataPayload({
+      hasNoEnforceableDebtsDeclared: true
+    }, { applyDefaults: false }).hasNoEnforceableDebtsDeclared).toBe(true);
+
+    expect(validateWillDataPayload({
+      hasNoLifetimeGiftsDeclared: true
+    }, { applyDefaults: false }).hasNoLifetimeGiftsDeclared).toBe(true);
+  });
+});
+
 describe('willDataPayloadSchema — family representation contract', () => {
   it('requires representation links to existing deceased child records', () => {
     const data = {

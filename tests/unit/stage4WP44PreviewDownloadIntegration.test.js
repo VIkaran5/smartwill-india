@@ -10,7 +10,7 @@
  * 6. Filename resolution from Content-Disposition header and testator metadata
  * 7. Cross-platform PDF saver (Android Capacitor native, Mobile Web Share, Desktop <a download>)
  * 8. Preservation of non-statutory Draft Preview isolation (no token burning, watermarked)
- * 9. Legacy non-Goa regime routing (preserves /api/verify-download, no /api/generate-pdf)
+ * 9. Non-Goa regime server routing under Option A + Gate B (POST /api/generate-pdf, NEVER /api/verify-download)
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -32,11 +32,37 @@ describe('Stage 4 WP4.4: Preview & Download Integration', () => {
   let toastCalls = [];
 
   function createMockEvalResponse(overrides = {}) {
+    const resolvedJurStatus = overrides?.jurisdiction?.status || JURISDICTION_STATUS.GOA_APPLICABLE;
+    const resolvedWillId = overrides?.willId || testWillId;
+    const resolvedSnap = overrides?.snapshotHash || testSnapshotHash;
+    const baseCtx = {
+      claims: {
+        version: 3,
+        purpose: 'LEGAL_EVALUATION',
+        userId: testUid,
+        willId: resolvedWillId,
+        snapshotHash: resolvedSnap,
+        jurisdictionStatus: resolvedJurStatus,
+        issuedAt: Date.now() - 1000,
+        expiresAt: Date.now() + 60000
+      },
+      signature: 'a'.repeat(64)
+    };
+    const mergedCtx = overrides.legalEvaluationContext
+      ? {
+          ...overrides.legalEvaluationContext,
+          claims: {
+            ...baseCtx.claims,
+            ...(overrides.legalEvaluationContext.claims || {})
+          }
+        }
+      : baseCtx;
     return {
       success: true,
       canGenerateWill: true,
-      willId: testWillId,
-      snapshotHash: testSnapshotHash,
+      nonGoaReleaseApproved: true,
+      willId: resolvedWillId,
+      snapshotHash: resolvedSnap,
       pdfIssuanceToken: testToken,
       evaluationId: 'eval_wp44_001',
       jurisdiction: {
@@ -44,22 +70,15 @@ describe('Stage 4 WP4.4: Preview & Download Integration', () => {
         blockers: []
       },
       evaluatedWillData: {
-        willId: testWillId,
+        willId: resolvedWillId,
         userId: testUid,
         personal: {
           fullName: "Dr. Joseph Patrick D'Souza-Fernandes",
           addressState: 'Goa'
         }
       },
-      legalEvaluationContext: {
-        claims: {
-          purpose: 'LEGAL_EVALUATION',
-          userId: testUid,
-          willId: testWillId
-        },
-        signature: 'a'.repeat(64)
-      },
-      ...overrides
+      ...overrides,
+      legalEvaluationContext: mergedCtx
     };
   }
 
@@ -526,14 +545,16 @@ describe('Stage 4 WP4.4: Preview & Download Integration', () => {
     expect(fetchCalls.length).toBe(0);
   });
 
-  // ── TEST 9: LEGACY NON-GOA REGIME ROUTING ───────────────────────────────────
-  it('9. Non-Goa regimes: preserves established /api/verify-download flow and does NOT invoke /api/generate-pdf', async () => {
+  // ── TEST 9: NON-GOA ENGLISH ROUTING UNDER STAGE 4.2C OPTION A + GATE B ───────
+  it('9. Non-Goa regimes: routes Rest-of-India English generation through POST /api/generate-pdf under Gate B (NEVER /api/verify-download)', async () => {
     const nonGoaWillId = 'will_non_goa_delhi_001';
     const authContext = createTestAuthContext({
       userId: testUid,
       willId: nonGoaWillId,
       purpose: 'LEGAL_EVALUATION'
     });
+    authContext.claims.snapshotHash = testSnapshotHash;
+    authContext.claims.jurisdictionStatus = JURISDICTION_STATUS.GOA_NOT_APPLICABLE;
 
     const parentsRoiEvidence = createTrustedServerEvidenceFixture({
       userId: testUid,
@@ -573,6 +594,34 @@ describe('Stage 4 WP4.4: Preview & Download Integration', () => {
     };
     updateState(nonGoaWillData);
 
+    // Case A: Gate B unapproved -> fails closed client-side before any /api/generate-pdf or /api/verify-download call
+    globalThis.fetch = vi.fn(async (url, options = {}) => {
+      const urlStr = String(url);
+      fetchCalls.push({ url: urlStr, options });
+      if (urlStr.includes('/api/evaluate-legal')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => createMockEvalResponse({
+            willId: nonGoaWillId,
+            nonGoaReleaseApproved: false,
+            pdfIssuanceToken: null,
+            jurisdiction: { status: JURISDICTION_STATUS.GOA_NOT_APPLICABLE },
+            evaluatedWillData: nonGoaWillData,
+            legalEvaluationContext: authContext
+          })
+        };
+      }
+      return { ok: false, status: 500 };
+    });
+    await expect(generateWillPDF(nonGoaWillData)).rejects.toThrow(/ERR_NON_GOA_LEGAL_APPROVAL_REQUIRED/);
+    expect(fetchCalls.find(c => c.url.includes('/api/generate-pdf'))).toBeUndefined();
+    expect(fetchCalls.find(c => c.url.includes('/api/verify-download'))).toBeUndefined();
+
+    // Case B: Gate B approved -> calls POST /api/generate-pdf and NEVER /api/verify-download
+    resetState();
+    updateState(nonGoaWillData);
+    fetchCalls = [];
     globalThis.fetch = vi.fn(async (url, options = {}) => {
       const urlStr = String(url);
       fetchCalls.push({ url: urlStr, options });
@@ -583,17 +632,23 @@ describe('Stage 4 WP4.4: Preview & Download Integration', () => {
           status: 200,
           json: async () => createMockEvalResponse({
             willId: nonGoaWillId,
+            nonGoaReleaseApproved: true,
             jurisdiction: { status: JURISDICTION_STATUS.GOA_NOT_APPLICABLE },
             evaluatedWillData: nonGoaWillData,
             legalEvaluationContext: authContext
           })
         };
       }
-      if (urlStr.includes('/api/verify-download')) {
+      if (urlStr.includes('/api/generate-pdf')) {
+        const buffer = new TextEncoder().encode('%PDF-1.4\n%%EOF');
         return {
           ok: true,
           status: 200,
-          json: async () => ({ authorized: true })
+          headers: new Headers({
+            'Content-Type': 'application/pdf',
+            'Content-Disposition': 'attachment; filename="SmartWill_Vikram_Singhania_EN.pdf"'
+          }),
+          blob: async () => new Blob([buffer], { type: 'application/pdf' })
         };
       }
       return { ok: false, status: 500 };
@@ -602,12 +657,11 @@ describe('Stage 4 WP4.4: Preview & Download Integration', () => {
     const fileName = await generateWillPDF(nonGoaWillData);
     expect(fileName).toContain('Vikram_Singhania_EN.pdf');
 
-    // Verify /api/verify-download WAS called for non-Goa
     const verifyDownloadCall = fetchCalls.find(c => c.url.includes('/api/verify-download'));
-    expect(verifyDownloadCall).toBeDefined();
+    expect(verifyDownloadCall).toBeUndefined();
 
-    // Verify /api/generate-pdf was NOT called for non-Goa
     const generatePdfCall = fetchCalls.find(c => c.url.includes('/api/generate-pdf'));
-    expect(generatePdfCall).toBeUndefined();
+    expect(generatePdfCall).toBeDefined();
+    expect(JSON.parse(generatePdfCall.options.body).language).toBe('en');
   });
 });

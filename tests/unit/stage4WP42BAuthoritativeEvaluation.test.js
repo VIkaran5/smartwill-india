@@ -400,7 +400,9 @@ describe('Stage 4 WP4.2-B: Authoritative Backend Legal Evaluation & Issuance Tok
       assets: [
         {
           id: 'ast-1',
-          type: 'BANK',
+          type: 'Bank Account / FD',
+          ownershipPercentage: 100,
+          details: { bankName: 'State Bank of India', last4: '4455' },
           bankName: 'State Bank of India',
           accountNumber: '1122334455',
           accountType: 'SAVINGS',
@@ -472,6 +474,14 @@ describe('Stage 4 WP4.2-B: Authoritative Backend Legal Evaluation & Issuance Tok
     expect(persistedEval.inheritanceCalculation).toBeDefined();
     expect(persistedEval.jurisdiction.applicableAct).toBe('Goa Act 23 of 2016');
 
+    // Prove the declared ownership percentage survives the actual evaluation
+    // handler's persistence path, while the disposable percentage is produced
+    // independently by the server-side inheritance calculation.
+    const persistedWill = mockDb._store.wills.get(willId);
+    expect(persistedWill.assets[0].ownershipPercentage).toBe(100);
+    expect(persistedEval.inheritanceCalculation.itemizedAssets[0].id).toBe('ast-1');
+    expect(persistedEval.inheritanceCalculation.itemizedAssets[0].testatorPercentage).toBe(100);
+
     // Verify token claims contain evaluationId
     const claims = verifyCryptographicContextToken(res.body.pdfIssuanceToken, 'PDF_ISSUANCE');
     expect(claims.userId).toBe(userId);
@@ -538,7 +548,9 @@ describe('Stage 4 WP4.2-B: Authoritative Backend Legal Evaluation & Issuance Tok
       assets: [
         {
           id: 'ast-1',
-          type: 'BANK',
+          type: 'Bank Account / FD',
+          ownershipPercentage: 100,
+          details: { bankName: 'State Bank of India', last4: '4455' },
           bankName: 'State Bank of India',
           accountNumber: '1122334455',
           accountType: 'SAVINGS',
