@@ -12,6 +12,33 @@ test.describe('SmartWill India — Stage 4 WP4.4 Staging Acceptance Suite', () =
     test.setTimeout(90000);
     await page.setViewportSize({ width: 1280, height: 800 });
 
+    // Mock staging Firebase config endpoint matching real preview/local non-prod fetch in auth.js
+    await page.route('**/api/public-firebase-config', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          apiKey: 'AIzaSyFakeStagingTestKey1234567890abcdef',
+          authDomain: 'smartwill-india-staging-65a7f.firebaseapp.com',
+          projectId: 'smartwill-india-staging-65a7f',
+          appId: '1:123456789012:web:abcdef123456',
+          messagingSenderId: '123456789012'
+        })
+      });
+    });
+
+    // Mock external PIN API so Step 1 Verify action works deterministically offline
+    await page.route('https://api.postalpincode.in/pincode/**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([{
+          Status: 'Success',
+          PostOffice: [{ District: 'North Goa', State: 'Goa' }]
+        }])
+      });
+    });
+
     // Step 0: Mock backend API endpoints for local staging
     await page.route('**/api/evaluate-legal', async (route) => {
       const request = route.request();
@@ -25,15 +52,26 @@ test.describe('SmartWill India — Stage 4 WP4.4 Staging Acceptance Suite', () =
           success: true,
           willId: postData.willId || 'will_staging_desktop_101',
           canGenerateWill: true,
+          nonGoaReleaseApproved: true,
+          releaseStatus: 'ACTIVE',
+          releaseGate: {
+            nonGoaEnglishReleaseApproved: true,
+            scope: 'GOA_SECTION_333_NOT_GATED'
+          },
           snapshotHash: 'mock-hash-goa-333',
           pdfIssuanceToken: 'tok_staging_valid_desktop_token',
           evaluationId: 'eval_wp44_desktop_001',
+          jurisdictionStatus: 'GOA_APPLICABLE',
           jurisdiction: {
             status: 'GOA_APPLICABLE',
             blockers: []
           },
           personalLaw: {
             requiresLegalReview: false,
+            blockers: []
+          },
+          audit: {
+            isExecutionReady: true,
             blockers: []
           },
           evaluatedWillData: {
@@ -54,6 +92,8 @@ test.describe('SmartWill India — Stage 4 WP4.4 Staging Acceptance Suite', () =
               purpose: 'LEGAL_EVALUATION',
               userId: 'usr_staging_101',
               willId: postData.willId || 'will_staging_desktop_101',
+              jurisdictionStatus: 'GOA_APPLICABLE',
+              snapshotHash: 'mock-hash-goa-333',
               expiresAt: Date.now() + 60000
             },
             signature: 'a'.repeat(64)
@@ -74,6 +114,7 @@ test.describe('SmartWill India — Stage 4 WP4.4 Staging Acceptance Suite', () =
       expect(postData.orderId).toBe('SW_ORD_STAGING_TEST_101');
       expect(postData.snapshotHash).toBe('mock-hash-goa-333');
       expect(postData.pdfIssuanceToken).toBe('tok_staging_valid_desktop_token');
+      expect(postData.language).toBe('en');
 
       // Read reference certified PDF buffer
       const samplePdfPath = path.resolve(process.cwd(), 'generated_pdfs', 'WP43_Dr_Joseph_Fernandes_Goa_Section333.pdf');
@@ -91,9 +132,23 @@ test.describe('SmartWill India — Stage 4 WP4.4 Staging Acceptance Suite', () =
       });
     });
 
-    // Step 1: Launch App
+    // Step 1: Launch App & attach authenticated verified user session before Step 1 Next
     await page.goto('/app.html');
     await expect(page.locator('#step1')).toHaveClass(/active/);
+    await page.evaluate(async () => {
+      const authSnapshot = { email: 'joseph.fernandes@example.com', emailVerified: true };
+      globalThis.__authVerificationSnapshotSpy = () => authSnapshot;
+      globalThis.__reloadAuthUserSpy = async () => authSnapshot;
+      window.currentUser = {
+        uid: 'usr_staging_101',
+        email: 'joseph.fernandes@example.com',
+        emailVerified: true,
+        getIdToken: async () => 'mock_firebase_id_token_12345'
+      };
+      const { setCryptographicContextVerifier, setCryptographicTicketVerifier } = await import('/js/legal/evidenceValidator.js');
+      setCryptographicContextVerifier((ctx) => ctx.claims);
+      setCryptographicTicketVerifier(() => ({ isValid: true }));
+    });
 
     // ── STEP 1: Personal Details ──
     await page.check('#dpdpConsentCheckbox');
@@ -111,12 +166,18 @@ test.describe('SmartWill India — Stage 4 WP4.4 Staging Acceptance Suite', () =
     await page.fill('#phone', '9876543210');
     await page.fill('#email', 'joseph.fernandes@example.com');
     await page.fill('#addressLine1', 'House No. 124, Rua de Ourem, Fontainhas');
+    await page.fill('#addressPincode', '403001');
+
+    // Execute explicit Step 1 Verify action introduced in f7199ff REV2
+    await page.click('#btnVerifyPincode');
+    await expect(page.locator('#pincodeStatusBadge')).toContainText('Verified');
+    await expect(page.locator('#btnVerifyPincode')).toHaveClass(/is-verified/);
+
     await page.fill('#addressCity', 'Panaji');
     await page.selectOption('#addressState', 'Goa').catch(async () => {
       // If addressState is text input instead of select
       await page.fill('#addressState', 'Goa');
     });
-    await page.fill('#addressPincode', '403001');
 
     // Fill additional statutory particulars for Goa
     const pobField = page.locator('#stage4PlaceOfBirth');
@@ -178,6 +239,7 @@ test.describe('SmartWill India — Stage 4 WP4.4 Staging Acceptance Suite', () =
 
     // ── STEP 4: Allocations ──
     await expect(page.locator('.allocation-card').first()).toBeVisible();
+    await page.locator('.allocation-card button:has-text("Split Equally")').first().click();
     await page.click('#nextBtn');
     await expect(page.locator('#step5')).toHaveClass(/active/);
 
@@ -332,9 +394,9 @@ test.describe('SmartWill India — Stage 4 WP4.4 Staging Acceptance Suite', () =
   });
 
   // ───────────────────────────────────────────────────────────────────────────
-  // TEST 3: NON-GOA REGIME ROUTING VERIFICATION
+  // TEST 3: NON-GOA REGIME GATE B SERVER-ONLY ROUTING VERIFICATION
   // ───────────────────────────────────────────────────────────────────────────
-  test('3. Non-Goa Testator: Confirms routing via /api/verify-download without calling /api/generate-pdf', async ({ page }) => {
+  test('3. Non-Goa Testator: Confirms Gate B server-side routing via /api/generate-pdf without calling legacy /api/verify-download', async ({ page }) => {
     test.setTimeout(60000);
     let verifyDownloadCalled = false;
     let generatePdfCalled = false;
@@ -345,8 +407,14 @@ test.describe('SmartWill India — Stage 4 WP4.4 Staging Acceptance Suite', () =
     const testAuthContext = createTestAuthContext({
       userId: nonGoaUserId,
       willId: nonGoaWillId,
-      purpose: 'LEGAL_EVALUATION'
+      purpose: 'LEGAL_EVALUATION',
+      jurisdictionStatus: 'GOA_NOT_APPLICABLE',
+      snapshotHash: 'mock-hash-non-goa'
     });
+    if (testAuthContext && testAuthContext.claims) {
+      testAuthContext.claims.jurisdictionStatus = 'GOA_NOT_APPLICABLE';
+      testAuthContext.claims.snapshotHash = 'mock-hash-non-goa';
+    }
 
     const parentsRoiEvidence = createTrustedServerEvidenceFixture({
       userId: nonGoaUserId,
@@ -365,6 +433,21 @@ test.describe('SmartWill India — Stage 4 WP4.4 Staging Acceptance Suite', () =
       }
     });
 
+    const validNonGoaAssets = [
+      {
+        id: 'a1',
+        type: 'Bank Account / FD',
+        desc: 'State Bank of India FD - 4455',
+        value: 2500000,
+        ownershipPercentage: 100,
+        details: { bankName: 'State Bank of India', last4: '4455' },
+        allocations: [{ beneficiaryId: 'b1', percentage: 100 }]
+      }
+    ];
+    const validNonGoaBeneficiaries = [
+      { id: 'b1', name: 'Sunita Sharma', relation: 'Spouse', phone: '9876543210' }
+    ];
+
     await page.route('**/api/evaluate-legal', async (route) => {
       const request = route.request();
       expect(request.method()).toBe('POST');
@@ -377,15 +460,27 @@ test.describe('SmartWill India — Stage 4 WP4.4 Staging Acceptance Suite', () =
           success: true,
           willId: postData.willId || nonGoaWillId,
           canGenerateWill: true,
+          nonGoaReleaseApproved: true,
+          releaseStatus: 'ACTIVE',
+          releaseGate: {
+            nonGoaEnglishReleaseApproved: true,
+            reasonCode: null
+          },
           snapshotHash: 'mock-hash-non-goa',
           pdfIssuanceToken: 'tok_staging_valid_non_goa_token',
           evaluationId: 'eval_wp44_non_goa_001',
+          jurisdictionStatus: 'GOA_NOT_APPLICABLE',
           jurisdiction: {
             status: 'GOA_NOT_APPLICABLE',
             blockers: []
           },
           personalLaw: {
+            regime: 'HINDU',
             requiresLegalReview: false,
+            blockers: []
+          },
+          audit: {
+            isExecutionReady: true,
             blockers: []
           },
           evaluatedWillData: {
@@ -407,8 +502,8 @@ test.describe('SmartWill India — Stage 4 WP4.4 Staging Acceptance Suite', () =
               parentsRestOfIndiaEvidence: parentsRoiEvidence,
               authenticatedServerContext: testAuthContext
             },
-            assets: [{ id: 'a1', desc: 'Bank FD', value: 2500000 }],
-            beneficiaries: [{ id: 'b1', name: 'Sunita Sharma', relation: 'Spouse' }]
+            assets: validNonGoaAssets,
+            beneficiaries: validNonGoaBeneficiaries
           },
           legalEvaluationContext: testAuthContext
         })
@@ -417,24 +512,44 @@ test.describe('SmartWill India — Stage 4 WP4.4 Staging Acceptance Suite', () =
 
     await page.route('**/api/verify-download', async (route) => {
       verifyDownloadCalled = true;
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ authorized: true, orderId: 'SW_ORD_NON_GOA_TEST' })
-      });
+      await route.abort();
     });
 
     await page.route('**/api/generate-pdf', async (route) => {
+      const request = route.request();
+      expect(request.method()).toBe('POST');
+      const postData = JSON.parse(request.postData() || '{}');
       generatePdfCalled = true;
-      await route.abort();
+
+      expect(postData.orderId).toBe('SW_ORD_NON_GOA_TEST');
+      expect(postData.willId).toBe(nonGoaWillId);
+      expect(postData.snapshotHash).toBe('mock-hash-non-goa');
+      expect(postData.pdfIssuanceToken).toBe('tok_staging_valid_non_goa_token');
+      expect(postData.language).toBe('en');
+
+      const sampleNonGoaPdf = path.resolve(process.cwd(), 'generated_pdfs', 'WP43_Ramesh_Sharma_NonGoa_WithGoaAddress.pdf');
+      const pdfBuffer = fs.readFileSync(sampleNonGoaPdf);
+
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/pdf',
+        headers: {
+          'Content-Disposition': 'attachment; filename="SmartWill_Ramesh_Kailash_Sharma_EN.pdf"',
+          'X-Snapshot-Hash': 'mock-hash-non-goa',
+          'X-Issuance-JTI': 'mock-jti-non-goa-test'
+        },
+        body: pdfBuffer
+      });
     });
 
     await page.goto('/app.html');
 
-    const result = await page.evaluate(async ({ parentsRoiEvidence, testAuthContext, nonGoaWillId, nonGoaUserId }) => {
+    const downloadPromise = page.waitForEvent('download', { timeout: 15000 });
+    const result = await page.evaluate(async ({ parentsRoiEvidence, testAuthContext, nonGoaWillId, nonGoaUserId, validNonGoaAssets, validNonGoaBeneficiaries }) => {
       window.currentUser = {
         uid: nonGoaUserId,
         email: 'ramesh@example.com',
+        emailVerified: true,
         getIdToken: async () => 'mock_token'
       };
       localStorage.setItem('sw_last_paid_order_id', 'SW_ORD_NON_GOA_TEST');
@@ -469,8 +584,8 @@ test.describe('SmartWill India — Stage 4 WP4.4 Staging Acceptance Suite', () =
           parentsRestOfIndiaEvidence: parentsRoiEvidence,
           authenticatedServerContext: testAuthContext
         },
-        assets: [{ id: 'a1', desc: 'Bank FD', value: 2500000 }],
-        beneficiaries: [{ id: 'b1', name: 'Sunita Sharma', relation: 'Spouse' }]
+        assets: validNonGoaAssets,
+        beneficiaries: validNonGoaBeneficiaries
       };
 
       updateState(nonGoaWillData);
@@ -481,13 +596,15 @@ test.describe('SmartWill India — Stage 4 WP4.4 Staging Acceptance Suite', () =
       } catch (err) {
         return { success: false, error: err.message };
       }
-    }, { parentsRoiEvidence, testAuthContext, nonGoaWillId, nonGoaUserId });
+    }, { parentsRoiEvidence, testAuthContext, nonGoaWillId, nonGoaUserId, validNonGoaAssets, validNonGoaBeneficiaries });
 
-    if (!result.success) console.error('Test 1 generateWillPDF error:', result.error);
+    if (!result.success) console.error('Test 3 generateWillPDF error:', result.error);
     expect(result.error).toBeUndefined();
     expect(result.success).toBe(true);
-    expect(verifyDownloadCalled).toBe(true);
-    expect(generatePdfCalled).toBe(false);
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toContain('SmartWill_Ramesh_Kailash_Sharma_EN.pdf');
+    expect(generatePdfCalled).toBe(true);
+    expect(verifyDownloadCalled).toBe(false);
   });
 
 });
