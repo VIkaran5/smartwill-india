@@ -5,6 +5,7 @@ import { logger } from './logger.js';
 import { t } from '../i18n/index.js';
 import { WILL_PRICE_INR } from '../config/constants.js';
 import { trackBeginCheckout } from './analytics.js';
+import { initAuthService } from './auth.js';
 
 let activeOrderSession = null;
 let activeOrderTimestamp = 0;
@@ -15,7 +16,9 @@ export function initPaymentService() {
   // Bug #3 Fix: Defer checkReturnPayment until Firebase Auth has resolved.
   // Calling it immediately at page load means the auth token is not yet available,
   // causing the verify API to return 401 even after a successful payment redirect.
-  waitForAuthThenCheckReturn();
+  waitForAuthThenCheckReturn().catch((err) => {
+    logger.warn('[Payment] Return payment check skipped:', err && (err.message || err));
+  });
 
   if (payNowBtn) {
     payNowBtn.addEventListener('click', async () => {
@@ -418,9 +421,77 @@ export function checkReturnPayment() {
 }
 
 /**
+ * Wait for Firebase App + Auth readiness without throwing synchronously during startup,
+ * then invoke onUser(user) or fail closed via onNoAuth() when Firebase fails to initialize.
+ */
+async function resolveAuthAndRun({ onUser, onNoAuth, fallbackOrderId = null, allowLegacyPoll = false }) {
+  const hasWindow = typeof window !== 'undefined';
+  if (hasWindow && typeof window.firebase !== 'undefined' && typeof window.firebase.auth === 'function') {
+    if (!(window.firebase.apps && window.firebase.apps.length > 0)) {
+      try {
+        await initAuthService();
+      } catch (err) {
+        logger.warn('[Payment] Firebase auth initialization unavailable; skipping auth-bound payment check:', err && (err.message || err));
+      }
+    }
+
+    if (!(window.firebase.apps && window.firebase.apps.length > 0)) {
+      // Fail closed: Firebase SDK exists, but [DEFAULT] app is absent (config fetch failed or blocked).
+      if (onNoAuth) await onNoAuth();
+      return;
+    }
+
+    const authInstance = window.firebase.auth();
+    if (authInstance && typeof authInstance.onAuthStateChanged === 'function') {
+      let settled = false;
+      let unsubscribe = null;
+      unsubscribe = authInstance.onAuthStateChanged(async (user) => {
+        if (settled) return;
+        settled = true;
+        if (typeof unsubscribe === 'function') unsubscribe();
+        if (user) {
+          await onUser(user);
+        } else if (onNoAuth) {
+          await onNoAuth();
+        }
+      });
+      if (settled && typeof unsubscribe === 'function') {
+        unsubscribe();
+      }
+      return;
+    }
+  }
+
+  if (hasWindow && window.currentUser) {
+    await onUser(window.currentUser);
+    return;
+  }
+
+  if (!allowLegacyPoll) {
+    return;
+  }
+
+  // Fallback for non-Firebase test/legacy DOM environments: poll for currentUser up to 5s
+  let attempts = 0;
+  const poll = setInterval(async () => {
+    attempts++;
+    if ((hasWindow && window.currentUser) || attempts >= 10) {
+      clearInterval(poll);
+      if (hasWindow && window.currentUser) {
+        await onUser(window.currentUser);
+      } else if (fallbackOrderId) {
+        verifyPaymentWithBackoff(fallbackOrderId);
+      } else if (onNoAuth) {
+        await onNoAuth();
+      }
+    }
+  }, 500);
+}
+
+/**
  * Wait for Firebase Auth to resolve before processing payment return or checking paid order.
  */
-function waitForAuthThenCheckReturn() {
+async function waitForAuthThenCheckReturn() {
   const urlParams = new URLSearchParams(window.location.search);
   const orderId = urlParams.get('order_id');
   const shouldDownload = urlParams.get('download') === '1';
@@ -459,30 +530,16 @@ function waitForAuthThenCheckReturn() {
     }
   };
 
-  if (typeof window.firebase !== 'undefined' && window.firebase.auth) {
-    const unsubscribe = window.firebase.auth().onAuthStateChanged(async (user) => {
-      unsubscribe();
-      if (user) {
-        await handleResolvedUser(user);
-      } else if (orderId) {
+  await resolveAuthAndRun({
+    onUser: handleResolvedUser,
+    onNoAuth: async () => {
+      if (orderId) {
         showToast('warning', 'Authentication Required', 'Please sign in again to verify your payment.');
       }
-    });
-  } else {
-    // Fallback: poll for currentUser up to 5s, then proceed anyway
-    let attempts = 0;
-    const poll = setInterval(async () => {
-      attempts++;
-      if (window.currentUser || attempts >= 10) {
-        clearInterval(poll);
-        if (window.currentUser) {
-          await handleResolvedUser(window.currentUser);
-        } else if (orderId) {
-          verifyPaymentWithBackoff(orderId);
-        }
-      }
-    }, 500);
-  }
+    },
+    fallbackOrderId: orderId,
+    allowLegacyPoll: Boolean(orderId || shouldDownload)
+  });
 }
 
 /**
@@ -490,32 +547,23 @@ function waitForAuthThenCheckReturn() {
  * If the user paid but the app didn't verify (e.g. they manually closed the
  * Chrome Custom Tab), localStorage holds the pending orderId. Re-verify it.
  */
-export function checkPendingPaymentOnResume() {
+export async function checkPendingPaymentOnResume() {
   const pendingOrderId = localStorage.getItem('sw_pending_order_id');
   if (!pendingOrderId) return;
 
   logger.info('Pending payment found on resume — re-verifying', { pendingOrderId });
   showToast('info', 'Verifying Payment...', 'We found a pending payment. Checking status now...');
 
-  if (typeof window.firebase !== 'undefined' && window.firebase.auth) {
-    const unsubscribe = window.firebase.auth().onAuthStateChanged((user) => {
-      unsubscribe();
-      if (user) {
-        verifyPaymentWithBackoff(pendingOrderId);
-      } else {
-        showToast('warning', 'Sign In Required', 'Please sign in to recover your payment.');
-      }
-    });
-  } else {
-    let attempts = 0;
-    const poll = setInterval(() => {
-      attempts++;
-      if (window.currentUser || attempts >= 10) {
-        clearInterval(poll);
-        verifyPaymentWithBackoff(pendingOrderId);
-      }
-    }, 500);
-  }
+  await resolveAuthAndRun({
+    onUser: async () => {
+      verifyPaymentWithBackoff(pendingOrderId);
+    },
+    onNoAuth: async () => {
+      showToast('warning', 'Sign In Required', 'Please sign in to recover your payment.');
+    },
+    fallbackOrderId: pendingOrderId,
+    allowLegacyPoll: true
+  });
 }
 
 /**

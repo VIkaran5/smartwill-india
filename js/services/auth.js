@@ -35,6 +35,7 @@ export let currentUser = null;
 let authListenerAttached = false;
 let isSubmitting = false;
 let firebaseLoadPromise = null;
+let authInitPromise = null;
 
 export function getAuthVerificationSnapshot() {
   if (typeof globalThis !== 'undefined' && globalThis.__authVerificationSnapshotSpy) {
@@ -116,8 +117,8 @@ function loadFirebaseSDK() {
   return firebaseLoadPromise;
 }
 
-export async function initAuthService() {
-  if (typeof window.firebase !== 'undefined') {
+async function runInitAuthService() {
+  if (typeof window !== 'undefined' && typeof window.firebase !== 'undefined') {
     try {
       const hostname = String(window.location && window.location.hostname || '').toLowerCase();
       const isProductionHost = hostname === 'smartwillindia.in' || hostname === 'www.smartwillindia.in';
@@ -234,12 +235,40 @@ export async function initAuthService() {
   }
 }
 
-async function ensureFirebaseAuthReady() {
-  if (firebaseAuth) return true;
+/**
+ * Initialize Firebase Auth once for concurrent callers while preserving fail-closed
+ * rejections on invalid/missing configuration and resetting between settled attempts.
+ */
+export async function initAuthService() {
+  if (authInitPromise) {
+    return authInitPromise;
+  }
+  authInitPromise = runInitAuthService().finally(() => {
+    authInitPromise = null;
+  });
+  return authInitPromise;
+}
+
+export async function ensureFirebaseAuthReady() {
+  if (
+    firebaseAuth &&
+    typeof window !== 'undefined' &&
+    window.firebase &&
+    window.firebase.apps &&
+    window.firebase.apps.length > 0
+  ) {
+    return true;
+  }
   try {
+    if (typeof window === 'undefined') return false;
     if (typeof window.firebase === 'undefined') await loadFirebaseSDK();
     await initAuthService();
-    return Boolean(firebaseAuth);
+    return Boolean(
+      firebaseAuth &&
+      window.firebase &&
+      window.firebase.apps &&
+      window.firebase.apps.length > 0
+    );
   } catch (error) {
     logger.error('[Firebase Auth Bootstrap Failed]', error && (error.message || error));
     return false;
@@ -1065,11 +1094,15 @@ function syncUserWillData(user) {
   }
 }
 
-// Auto-initialize on DOM ready
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', () => initAuthService());
-} else {
-  initAuthService();
+// Auto-initialize on DOM ready (catch prevents unhandled rejection noise if fail-closed)
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => {
+      initAuthService().catch(() => {});
+    });
+  } else {
+    initAuthService().catch(() => {});
+  }
 }
 
 // Global window attachments
@@ -1094,4 +1127,5 @@ export function _resetAuthServiceForTesting() {
   authListenerAttached = false;
   isSubmitting = false;
   firebaseLoadPromise = null;
+  authInitPromise = null;
 }

@@ -25,7 +25,7 @@ import { evaluateWillLegalCompliance, markEvaluationStale } from '../services/le
 export function bindEvents() {
   initI18n();
   renderLanguageSelector();
-  initAuthService();
+  initAuthService().catch(() => {});
   initPaymentService();
   initDraftPreview();
   initCountryPicker();
