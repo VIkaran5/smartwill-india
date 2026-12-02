@@ -516,6 +516,157 @@ describe('Review 50 — Actual Cashfree Environment Routing & Handlers', () => {
       expect(mockFetch).not.toHaveBeenCalled();
     });
 
+    it('Preview routes return_url back to VERCEL_BRANCH_URL when caller origin matches trusted branch alias', async () => {
+      let interceptedPayload = null;
+      const mockFetch = vi.fn(async (url, opts) => {
+        interceptedPayload = JSON.parse(opts.body);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            cf_order_id: 'cf_test_branch',
+            order_id: 'SW_BRANCH_123',
+            payment_session_id: 'session_branch_abc',
+            order_status: 'ACTIVE'
+          })
+        };
+      });
+      const mockDocRef = { set: vi.fn().mockResolvedValue({}), update: vi.fn().mockResolvedValue({}) };
+      const mockDb = {
+        collection: vi.fn((col) => col === 'orders'
+          ? { doc: vi.fn(() => mockDocRef), where: vi.fn(() => makeChainableQuery()) }
+          : { doc: vi.fn(() => ({ get: vi.fn().mockResolvedValue({ exists: false }) })) }),
+        runTransaction: vi.fn(async (fn) => fn({ get: vi.fn().mockResolvedValue({ exists: false, data: () => ({}) }), update: vi.fn(), set: vi.fn() }))
+      };
+
+      const req = {
+        method: 'POST',
+        headers: { origin: 'https://smartwill-india-git-feature-wp44-preview-215869-smartwillindia.vercel.app' },
+        body: { willId: 'valid-will-id', name: 'Kiran Reddy', phone: '9848012345' }
+      };
+      const res = makeMockRes();
+
+      await createOrderHandler(req, res, {
+        db: mockDb,
+        fetch: mockFetch,
+        verifyAuth: async () => ({ uid: 'user_branch_123', email: 'kiran@example.com' }),
+        cashfree: {
+          env: {
+            VERCEL_ENV: 'preview',
+            VERCEL_GIT_COMMIT_REF: 'feature/wp44-preview-download-integration',
+            VERCEL_URL: 'smartwill-india-9nwdhqnqm-smartwillindia.vercel.app',
+            VERCEL_BRANCH_URL: 'smartwill-india-git-feature-wp44-preview-215869-smartwillindia.vercel.app',
+            CASHFREE_BASE_URL: 'https://sandbox.cashfree.com',
+            CASHFREE_CLIENT_ID: 'TEST_APP_123456',
+            CASHFREE_SECRET_KEY: 'test_secret_key'
+          },
+          baseUrl: 'https://sandbox.cashfree.com',
+          appId: 'TEST_APP_123456',
+          secretKey: 'test_secret_key'
+        },
+        skipRateLimit: true
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(interceptedPayload.order_meta.return_url).toBe(
+        'https://smartwill-india-git-feature-wp44-preview-215869-smartwillindia.vercel.app/app.html?order_id={order_id}'
+      );
+    });
+
+    it('Preview ignores spoofed non-Vercel Origin header and falls back to server-verified VERCEL_URL', async () => {
+      let interceptedPayload = null;
+      const mockFetch = vi.fn(async (url, opts) => {
+        interceptedPayload = JSON.parse(opts.body);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            cf_order_id: 'cf_test_spoof',
+            order_id: 'SW_SPOOF_123',
+            payment_session_id: 'session_spoof_abc',
+            order_status: 'ACTIVE'
+          })
+        };
+      });
+      const mockDocRef = { set: vi.fn().mockResolvedValue({}), update: vi.fn().mockResolvedValue({}) };
+      const mockDb = {
+        collection: vi.fn((col) => col === 'orders'
+          ? { doc: vi.fn(() => mockDocRef), where: vi.fn(() => makeChainableQuery()) }
+          : { doc: vi.fn(() => ({ get: vi.fn().mockResolvedValue({ exists: false }) })) }),
+        runTransaction: vi.fn(async (fn) => fn({ get: vi.fn().mockResolvedValue({ exists: false, data: () => ({}) }), update: vi.fn(), set: vi.fn() }))
+      };
+
+      const req = {
+        method: 'POST',
+        headers: { origin: 'https://attacker.example' },
+        body: { willId: 'valid-will-id', name: 'Kiran Reddy', phone: '9848012345' }
+      };
+      const res = makeMockRes();
+
+      await createOrderHandler(req, res, {
+        db: mockDb,
+        fetch: mockFetch,
+        verifyAuth: async () => ({ uid: 'user_branch_456', email: 'kiran@example.com' }),
+        cashfree: {
+          env: {
+            VERCEL_ENV: 'preview',
+            VERCEL_GIT_COMMIT_REF: 'feature/wp44-preview-download-integration',
+            VERCEL_URL: 'smartwill-india-9nwdhqnqm-smartwillindia.vercel.app',
+            VERCEL_BRANCH_URL: 'smartwill-india-git-feature-wp44-preview-215869-smartwillindia.vercel.app',
+            CASHFREE_BASE_URL: 'https://sandbox.cashfree.com',
+            CASHFREE_CLIENT_ID: 'TEST_APP_123456',
+            CASHFREE_SECRET_KEY: 'test_secret_key'
+          },
+          baseUrl: 'https://sandbox.cashfree.com',
+          appId: 'TEST_APP_123456',
+          secretKey: 'test_secret_key'
+        },
+        skipRateLimit: true
+      });
+
+      expect(res.statusCode).toBe(200);
+      expect(interceptedPayload.order_meta.return_url).toBe(
+        'https://smartwill-india-9nwdhqnqm-smartwillindia.vercel.app/app.html?order_id={order_id}'
+      );
+    });
+
+    it('Preview with poisoned VERCEL_BRANCH_URL fails closed before Firestore access or Cashfree dispatch', async () => {
+      const dbCollection = vi.fn();
+      const mockFetch = vi.fn();
+      const req = {
+        method: 'POST',
+        headers: { origin: 'https://smartwill-india-9nwdhqnqm-smartwillindia.vercel.app' },
+        body: { willId: 'valid-will-id', name: 'Kiran Reddy', phone: '9848012345' }
+      };
+      const res = makeMockRes();
+
+      await createOrderHandler(req, res, {
+        db: { collection: dbCollection },
+        fetch: mockFetch,
+        verifyAuth: async () => ({ uid: 'user_branch_invalid', email: 'kiran@example.com' }),
+        cashfree: {
+          env: {
+            VERCEL_ENV: 'preview',
+            VERCEL_GIT_COMMIT_REF: 'feature/wp44-preview-download-integration',
+            VERCEL_URL: 'smartwill-india-9nwdhqnqm-smartwillindia.vercel.app',
+            VERCEL_BRANCH_URL: 'https://attacker.example/phish',
+            CASHFREE_BASE_URL: 'https://sandbox.cashfree.com',
+            CASHFREE_CLIENT_ID: 'TEST_APP_123456',
+            CASHFREE_SECRET_KEY: 'test_secret_key'
+          },
+          baseUrl: 'https://sandbox.cashfree.com',
+          appId: 'TEST_APP_123456',
+          secretKey: 'test_secret_key'
+        },
+        skipRateLimit: true
+      });
+
+      expect(res.statusCode).toBe(503);
+      expect(res.body.code).toBe('ERR_PREVIEW_RETURN_URL_INVALID');
+      expect(dbCollection).not.toHaveBeenCalled();
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
     it('create-order handler dispatches exclusively to https://api.cashfree.com in an explicitly Production-classified test environment', async () => {
       let interceptedUrl = null;
       let interceptedHeaders = {};

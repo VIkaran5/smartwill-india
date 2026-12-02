@@ -19,6 +19,14 @@ import { DRAFT_EXPIRY_MS } from '../config/constants.js';
 const STORAGE_KEY = 'smartwill_draft';
 const DEVICE_ID_KEY = 'smartwill_device_id';
 const SALT = 'smartwill_india_v1_salt_2026';
+const draftCryptoProvenance = new WeakMap();
+let storageEpoch = 0;
+let saveQueue = Promise.resolve();
+
+export function getDraftCryptoProvenance(draftObj) {
+  if (!draftObj || typeof draftObj !== 'object') return null;
+  return draftCryptoProvenance.get(draftObj) || null;
+}
 
 function isStorageAvailable() {
   return typeof window !== 'undefined' && typeof localStorage !== 'undefined';
@@ -41,17 +49,24 @@ function getDeviceId() {
   return id;
 }
 
-function getKeyMaterialString(preferLegacy = false) {
+function resolveActiveUid(explicitUid = null) {
+  const fallbackUid = (typeof window !== 'undefined' && window.currentUser && typeof window.currentUser.uid === 'string')
+    ? window.currentUser.uid.trim()
+    : '';
+  return (typeof explicitUid === 'string' && explicitUid.trim()) ? explicitUid.trim() : fallbackUid;
+}
+
+function getKeyMaterialString(preferLegacy = false, explicitUid = null) {
   const deviceId = getDeviceId();
   if (preferLegacy) return deviceId;
-  const uid = (typeof window !== 'undefined' && window.currentUser && window.currentUser.uid) ? window.currentUser.uid : '';
+  const uid = resolveActiveUid(explicitUid);
   return uid ? `${deviceId}_${uid}` : deviceId;
 }
 
-async function deriveKey(preferLegacy = false) {
+async function deriveKey(preferLegacy = false, explicitUid = null) {
   const keyMaterial = await window.crypto.subtle.importKey(
     'raw',
-    new TextEncoder().encode(getKeyMaterialString(preferLegacy)),
+    new TextEncoder().encode(getKeyMaterialString(preferLegacy, explicitUid)),
     { name: 'PBKDF2' },
     false,
     ['deriveKey']
@@ -65,8 +80,8 @@ async function deriveKey(preferLegacy = false) {
   );
 }
 
-async function encryptPayload(plaintext) {
-  const key = await deriveKey();
+async function encryptPayload(plaintext, explicitUid = null, { forceDeviceLegacy = false } = {}) {
+  const key = await deriveKey(Boolean(forceDeviceLegacy), explicitUid);
   const iv = window.crypto.getRandomValues(new Uint8Array(12));
   const ciphertext = await window.crypto.subtle.encrypt(
     { name: 'AES-GCM', iv },
@@ -79,65 +94,134 @@ async function encryptPayload(plaintext) {
   return btoa(String.fromCharCode(...packed));
 }
 
-async function decryptPayload(b64) {
+async function decryptPayload(b64, explicitUid = null) {
   const packed = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-  try {
-    const key = await deriveKey(false);
-    const decrypted = await window.crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv: packed.slice(0, 12) },
-      key,
-      packed.slice(12)
-    );
-    return new TextDecoder().decode(decrypted);
-  } catch (userKeyErr) {
-    // Fallback: try with legacy device-only key in case draft was saved before login
-    const legacyKey = await deriveKey(true);
-    const decrypted = await window.crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv: packed.slice(0, 12) },
-      legacyKey,
-      packed.slice(12)
-    );
-    return new TextDecoder().decode(decrypted);
+  const uid = resolveActiveUid(explicitUid);
+  if (uid) {
+    try {
+      const key = await deriveKey(false, uid);
+      const decrypted = await window.crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: packed.slice(0, 12) },
+        key,
+        packed.slice(12)
+      );
+      return {
+        plaintext: new TextDecoder().decode(decrypted),
+        keyScope: 'user',
+        authBoundUid: uid
+      };
+    } catch {
+      // Fallback: try with legacy device-only key in case draft was saved before login,
+      // explicitly marked 'device_legacy' so account-bound checkout restore fails closed.
+    }
   }
+  const legacyKey = await deriveKey(true, uid);
+  const decrypted = await window.crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: packed.slice(0, 12) },
+    legacyKey,
+    packed.slice(12)
+  );
+  return {
+    plaintext: new TextDecoder().decode(decrypted),
+    keyScope: 'device_legacy',
+    authBoundUid: null
+  };
 }
 
 function legacyDecode(raw) {
   try { return JSON.parse(decodeURIComponent(atob(raw))); } catch { return null; }
 }
 
-export async function loadDraft() {
+export function hasStoredEncryptedDraft() {
+  return isStorageAvailable() && Boolean(localStorage.getItem(STORAGE_KEY));
+}
+
+export async function loadDraft(explicitUid = null) {
   try {
+    await saveQueue.catch(() => {});
     if (!isStorageAvailable()) return null;
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
     let decoded = null;
+    let keyScope = 'device_legacy';
+    let authBoundUid = null;
     if (isCryptoAvailable()) {
-      try { decoded = JSON.parse(await decryptPayload(raw)); }
-      catch { decoded = legacyDecode(raw); } // backwards compat
+      try {
+        const result = await decryptPayload(raw, explicitUid);
+        decoded = JSON.parse(result.plaintext);
+        keyScope = result.keyScope;
+        authBoundUid = result.authBoundUid;
+      } catch {
+        decoded = legacyDecode(raw); // backwards compat
+        keyScope = 'device_legacy';
+        authBoundUid = null;
+      }
     } else {
       decoded = legacyDecode(raw);
+      keyScope = 'device_legacy';
+      authBoundUid = null;
     }
     if (!decoded) return null;
     if (decoded.timestamp && (Date.now() - decoded.timestamp > DRAFT_EXPIRY_MS)) {
       clearDraft(); return null;
     }
-    return decoded.data || null;
+    if (!decoded.data || typeof decoded.data !== 'object') return null;
+    const resolvedTimestamp = Number(decoded.data.updatedAtClient || decoded.timestamp || 0);
+    const resolvedVersion = Number(decoded.data.draftVersion || decoded.draftVersion || 0);
+    const draftObj = {
+      ...decoded.data,
+      updatedAtClient: resolvedTimestamp,
+      draftVersion: resolvedVersion
+    };
+    draftCryptoProvenance.set(draftObj, { keyScope, authBoundUid });
+    return draftObj;
   } catch { return null; }
 }
 
-export async function saveDraft(stateData) {
-  try {
-    if (!isStorageAvailable()) return;
-    const payload = JSON.stringify({ timestamp: Date.now(), data: stateData });
-    if (isCryptoAvailable()) {
-      localStorage.setItem(STORAGE_KEY, await encryptPayload(payload));
-    } else {
-      localStorage.setItem(STORAGE_KEY, btoa(encodeURIComponent(payload)));
-    }
-  } catch (e) { console.error('[SmartWill] Draft save error', e); }
+export async function saveDraft(stateData, explicitUid = null, { forceDeviceLegacy = false } = {}) {
+  if (!isStorageAvailable()) return;
+  const startEpoch = storageEpoch;
+  const startDeviceId = getDeviceId();
+  const savedAt = Number.isFinite(Number(stateData?.updatedAtClient)) && Number(stateData.updatedAtClient) > 0
+    ? Number(stateData.updatedAtClient)
+    : Date.now();
+  const version = Number.isFinite(Number(stateData?.draftVersion)) && Number(stateData.draftVersion) > 0
+    ? Number(stateData.draftVersion)
+    : 0;
+  const dataToPersist = forceDeviceLegacy
+    ? (() => {
+        const { userId: _omitUid, ...withoutUserId } = stateData || {};
+        return { ...withoutUserId, updatedAtClient: savedAt, draftVersion: version };
+      })()
+    : { ...stateData, updatedAtClient: savedAt, draftVersion: version };
+  const payload = JSON.stringify({
+    timestamp: Date.now(),
+    draftVersion: version,
+    data: dataToPersist
+  });
+
+  const runWrite = async () => {
+    try {
+      if (!isStorageAvailable()) return;
+      if (startEpoch !== storageEpoch || localStorage.getItem(DEVICE_ID_KEY) !== startDeviceId) {
+        return;
+      }
+      const encoded = isCryptoAvailable()
+        ? await encryptPayload(payload, explicitUid, { forceDeviceLegacy })
+        : btoa(encodeURIComponent(payload));
+      if (startEpoch !== storageEpoch || localStorage.getItem(DEVICE_ID_KEY) !== startDeviceId) {
+        return;
+      }
+      localStorage.setItem(STORAGE_KEY, encoded);
+    } catch (e) { console.error('[SmartWill] Draft save error', e); }
+  };
+
+  saveQueue = saveQueue.then(runWrite, runWrite);
+  return saveQueue;
 }
 
 export function clearDraft() {
+  storageEpoch++;
   try {
     if (!isStorageAvailable()) return;
     localStorage.removeItem(STORAGE_KEY);

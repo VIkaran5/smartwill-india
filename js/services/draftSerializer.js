@@ -160,6 +160,7 @@ export function serializeDraft(state) {
   const payload = {
     schemaVersion: CURRENT_SCHEMA_VERSION,
     draftVersion: (state.draftVersion || 0) + 1,
+    ...(typeof state.userId === 'string' && state.userId.trim() ? { userId: state.userId.trim() } : {}),
     deviceId: getDeviceId(),
     updatedAtClient: Date.now(),
     currentStep: state.currentStep || 1,

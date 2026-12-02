@@ -1,5 +1,5 @@
 /* Main App Entry Point & Bootstrap for SmartWill India */
-import { getState, initStore, isConsentGiven } from './state/store.js';
+import { getState, initStore, isConsentGiven, runWithoutMarkingLocalEdit } from './state/store.js';
 import { renderAssets } from './render/assets.js';
 import { renderBeneficiaries } from './render/beneficiaries.js';
 import { updateStepper, goToStep } from './wizard/stepper.js';
@@ -48,10 +48,12 @@ async function initApp() {
     }
 
     const state = getState();
-    populatePersonalFields(state);
-    initGoaPersonalMetadata();
-    renderAssets();
-    renderBeneficiaries();
+    runWithoutMarkingLocalEdit(() => {
+      populatePersonalFields(state);
+      initGoaPersonalMetadata();
+      renderAssets();
+      renderBeneficiaries();
+    });
 
     const dpdpBox = document.getElementById('dpdpConsentCheckbox');
     if (dpdpBox) {

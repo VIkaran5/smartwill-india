@@ -1,5 +1,5 @@
 /* UI Event Listeners & Input Bindings Module */
-import { getState, updateState, resetState, recordConsent, isConsentGiven } from '../state/store.js';
+import { getState, updateState, resetState, recordConsent, isConsentGiven, runWithoutMarkingLocalEdit } from '../state/store.js';
 import { renderAssets, addNewAsset } from '../render/assets.js';
 import { renderBeneficiaries } from '../render/beneficiaries.js';
 import { renderAllocations } from '../render/allocations.js';
@@ -18,13 +18,31 @@ import { showToast } from '../ui/toast.js';
 import { initDraftPreview, updateDraftContainer } from '../render/draftPreview.js';
 import { initCountryPicker, setSelectedCountry, getSelectedCountry } from '../ui/countryPicker.js';
 import { cleanLocalPhone, validatePhone } from '../utils/countries.js';
-import { validateGoaPersonalMetadata } from '../stage4/goaPersonalMetadata.js';
+import { validateGoaPersonalMetadata, initGoaPersonalMetadata } from '../stage4/goaPersonalMetadata.js';
 import { validateInheritanceDeclarations } from '../stage4/goaInheritanceDeclarations.js';
 import { evaluateWillLegalCompliance, markEvaluationStale } from '../services/legalCompliance.js';
 
 export function bindEvents() {
   initI18n();
   renderLanguageSelector();
+
+  window.addEventListener('smartwill_draft_rehydrated', (e) => {
+    const restored = (e && e.detail && e.detail.state) ? e.detail.state : getState();
+    runWithoutMarkingLocalEdit(() => {
+      populatePersonalFields(restored);
+      try { initGoaPersonalMetadata(); } catch (_) {}
+      renderAssets();
+      renderBeneficiaries();
+      if (document.getElementById('allocationContainer')) {
+        renderAllocations();
+      }
+      if (document.getElementById('willSummaryPreview') || document.getElementById('reviewSection') || document.getElementById('summaryAssetsList')) {
+        renderSummary();
+      }
+      updateStepper();
+    });
+  });
+
   initAuthService().catch(() => {});
   initPaymentService();
   initDraftPreview();
@@ -511,24 +529,38 @@ export function populatePersonalFields(state) {
     if (el) el.value = p[id] || '';
   });
 
+  const stage4PobEl = document.getElementById('stage4PlaceOfBirth');
+  if (stage4PobEl) stage4PobEl.value = p.pob || p.placeOfBirth || '';
+  const stage4MotherEl = document.getElementById('stage4MotherName');
+  if (stage4MotherEl) stage4MotherEl.value = p.motherName || '';
+  const stage4OccEl = document.getElementById('stage4Occupation');
+  if (stage4OccEl) stage4OccEl.value = p.occupation || '';
+  const stage4MaritalEl = document.getElementById('stage4MaritalStatus');
+  if (stage4MaritalEl) stage4MaritalEl.value = p.maritalStatus || state.familyStructure?.maritalStatus || '';
+  const stage4AgeEl = document.getElementById('stage4Age');
+  if (stage4AgeEl && p.age !== undefined && p.age !== '') stage4AgeEl.value = p.age;
+
   const phoneEl = document.getElementById('phone');
   if (phoneEl) {
     phoneEl.value = p.localPhone || (p.phone ? p.phone.replace(/^\+\d+\s*/, '') : '');
   }
 
-  // Sync Date of Birth dropdowns & Govt ID inputmode from populated state
-  const dobEl = document.getElementById('dob');
-  if (dobEl) {
-    if (p.dob) dobEl.value = p.dob;
-    setupDobPicker();
-    if (dobEl.value) {
-      dobEl.dispatchEvent(new Event('change'));
+  // Sync Date of Birth dropdowns & Govt ID inputmode from populated state without
+  // flagging synthetic initialization dispatches as interactive user edits.
+  runWithoutMarkingLocalEdit(() => {
+    const dobEl = document.getElementById('dob');
+    if (dobEl) {
+      if (p.dob) dobEl.value = p.dob;
+      setupDobPicker();
+      if (dobEl.value) {
+        dobEl.dispatchEvent(new Event('change'));
+      }
     }
-  }
-  const typeSelect = document.getElementById('govtIdType');
-  if (typeSelect) {
-    typeSelect.dispatchEvent(new Event('change'));
-  }
+    const typeSelect = document.getElementById('govtIdType');
+    if (typeSelect) {
+      typeSelect.dispatchEvent(new Event('change'));
+    }
+  });
 
   // Restore Pincode Verification State if already present
   const pinInput = document.getElementById('addressPincode');

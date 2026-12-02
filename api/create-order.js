@@ -5,6 +5,15 @@ const { calculateReferralDiscount } = require('./_lib/referral-helpers');
 
 const WILL_PRICE_INR = 299;
 const TERMINAL_ORDER_STATUSES = new Set(['PAID', 'FAILED', 'CANCELLED', 'PAYMENT_MISMATCH', 'EXPIRED']);
+const TRUSTED_PREVIEW_HOST_RE = /^smartwill-india-[a-z0-9]+(?:-[a-z0-9]+)*-smartwillindia\.vercel\.app$/i;
+
+function isTrustedPreviewHost(candidate) {
+  return typeof candidate === 'string' &&
+    candidate.length > 0 &&
+    candidate === candidate.trim() &&
+    !/[\\/:?#@\s]/.test(candidate) &&
+    TRUSTED_PREVIEW_HOST_RE.test(candidate);
+}
 
 module.exports = async function handler(req, res, testDeps = {}) {
   const hasBodyInjection = Boolean(req && req.body && typeof req.body === 'object' && 'testDeps' in req.body);
@@ -73,29 +82,45 @@ module.exports = async function handler(req, res, testDeps = {}) {
   const requestOrigin = (req.headers && req.headers.origin) || '';
   const isAndroid = requestOrigin === 'https://localhost' || requestOrigin === 'capacitor://localhost';
 
-  // Preview web checkout must return to the same deployment that created the
-  // Staging order. VERCEL_URL is platform-provided deployment metadata; never
-  // derive this URL from the caller-controlled Origin header.
+  // Preview web checkout must return to the same deployment or branch alias that
+  // created the Staging order. Only platform-provided VERCEL_URL and optional
+  // VERCEL_BRANCH_URL metadata matching the strict preview host pattern are trusted.
   let previewWebBaseUrl = null;
+  const testEnv = (effectiveTestDeps.cashfree && effectiveTestDeps.cashfree.env) || {};
   const runtimeVercelEnv = String(
-    (effectiveTestDeps.cashfree && effectiveTestDeps.cashfree.env && effectiveTestDeps.cashfree.env.VERCEL_ENV) ||
-    process.env.VERCEL_ENV || ''
+    (Object.prototype.hasOwnProperty.call(testEnv, 'VERCEL_ENV') ? testEnv.VERCEL_ENV : process.env.VERCEL_ENV) || ''
   ).trim().toLowerCase();
   if (!isAndroid && runtimeVercelEnv === 'preview') {
-    const rawVercelUrl = (effectiveTestDeps.cashfree && effectiveTestDeps.cashfree.env && effectiveTestDeps.cashfree.env.VERCEL_URL) ||
-      process.env.VERCEL_URL;
-    const validDeploymentHost = typeof rawVercelUrl === 'string' &&
-      rawVercelUrl.length > 0 &&
-      rawVercelUrl === rawVercelUrl.trim() &&
-      !/[\\/:?#@\s]/.test(rawVercelUrl) &&
-      /^smartwill-india-[a-z0-9]+(?:-[a-z0-9]+)*-smartwillindia\.vercel\.app$/i.test(rawVercelUrl);
-    if (!validDeploymentHost) {
+    const rawVercelUrl = Object.prototype.hasOwnProperty.call(testEnv, 'VERCEL_URL')
+      ? testEnv.VERCEL_URL
+      : process.env.VERCEL_URL;
+    if (!isTrustedPreviewHost(rawVercelUrl)) {
       return res.status(503).json({
         error: 'Preview checkout is unavailable because its deployment URL is not configured safely.',
         code: 'ERR_PREVIEW_RETURN_URL_INVALID'
       });
     }
-    previewWebBaseUrl = `https://${rawVercelUrl.toLowerCase()}`;
+    const rawBranchUrl = Object.prototype.hasOwnProperty.call(testEnv, 'VERCEL_BRANCH_URL')
+      ? testEnv.VERCEL_BRANCH_URL
+      : process.env.VERCEL_BRANCH_URL;
+    const hasBranchUrl = rawBranchUrl !== undefined && rawBranchUrl !== null && String(rawBranchUrl).trim() !== '';
+    if (hasBranchUrl && !isTrustedPreviewHost(rawBranchUrl)) {
+      return res.status(503).json({
+        error: 'Preview checkout is unavailable because its branch URL is not configured safely.',
+        code: 'ERR_PREVIEW_RETURN_URL_INVALID'
+      });
+    }
+    const deploymentOrigin = `https://${rawVercelUrl.toLowerCase()}`;
+    const branchOrigin = hasBranchUrl ? `https://${rawBranchUrl.toLowerCase()}` : null;
+    let normalizedRequestOrigin = '';
+    try {
+      normalizedRequestOrigin = requestOrigin ? new URL(requestOrigin).origin.toLowerCase() : '';
+    } catch {
+      normalizedRequestOrigin = '';
+    }
+    previewWebBaseUrl = (branchOrigin && normalizedRequestOrigin === branchOrigin)
+      ? branchOrigin
+      : deploymentOrigin;
   }
 
   // 6. Create New Order & Bind to Will

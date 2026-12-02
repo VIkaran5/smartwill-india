@@ -119,8 +119,8 @@ export class WizardController {
       try { renderSummary(); } catch (e) { console.error('Error rendering summary:', e); }
     }
 
-    // Persist UI step update
-    updateWizardUiState({ currentStep: targetStep });
+    // Persist UI step update (mark draft restore transitions as non-user-edit updates)
+    updateWizardUiState({ currentStep: targetStep }, eventType === TRANSITION_EVENTS.RESTORE_DRAFT);
 
     // Funnel Analytics Tracking: record step completion on forward progression and step view
     try {

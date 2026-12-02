@@ -1,5 +1,6 @@
 /* Cashfree Production Payment Gateway Service for SmartWill India */
-import { getState } from '../state/store.js';
+import { getState, rehydrateDraftForUser, flushLocalDraftSave, getDraftMetadata, bindDraftToAuthenticatedUser } from '../state/store.js';
+import { WizardController } from '../wizard/controller.js';
 import { showToast } from '../ui/toast.js';
 import { logger } from './logger.js';
 import { t } from '../i18n/index.js';
@@ -9,7 +10,45 @@ import { initAuthService } from './auth.js';
 
 let activeOrderSession = null;
 let activeOrderTimestamp = 0;
+let activeReturnRehydrateCleanup = null;
 const SESSION_MAX_AGE_MS = 15 * 60 * 1000; // 15 minutes
+
+/**
+ * Only restore Step 6 after checkout redirect when the active draft belongs to the
+ * authenticated user, actually reached checkout (Step 6), and holds populated
+ * testator, asset, beneficiary, and executor records.
+ */
+export function canRestoreCheckoutStep(state, user = null) {
+  if (!state || typeof state !== 'object') return false;
+  if (!user || typeof user.uid !== 'string' || !user.uid.trim()) return false;
+  const expectedUid = user.uid.trim();
+  // Fail closed: checkout restore requires an explicit matching account userId and
+  // rejects untrusted device-only legacy drafts lacking verified user ownership.
+  if (typeof state.userId !== 'string' || state.userId.trim() !== expectedUid) return false;
+  const meta = getDraftMetadata();
+  if (meta.ownershipProof === 'untrusted_legacy') return false;
+  if (meta.ownerBoundUid && meta.ownerBoundUid !== expectedUid) return false;
+  if (Number(state.currentStep || 1) < 6) return false;
+  const fullName = typeof state.personal?.fullName === 'string' ? state.personal.fullName.trim() : '';
+  if (!fullName) return false;
+  const hasPopulatedAsset = Array.isArray(state.assets) && state.assets.some(a => {
+    if (!a || typeof a !== 'object') return false;
+    const hasDesc = typeof a.desc === 'string' && a.desc.trim() !== '';
+    const hasVal = a.value !== undefined && a.value !== null && String(a.value).trim() !== '';
+    const hasDetails = a.details && typeof a.details === 'object' && Object.values(a.details).some(v =>
+      v !== undefined && v !== null && (typeof v !== 'string' || v.trim() !== '')
+    );
+    return hasDesc || hasVal || hasDetails;
+  });
+  if (!hasPopulatedAsset) return false;
+  const hasNamedBeneficiary = Array.isArray(state.beneficiaries) && state.beneficiaries.some(b =>
+    b && typeof b.name === 'string' && b.name.trim() !== ''
+  );
+  if (!hasNamedBeneficiary) return false;
+  const executorName = typeof state.executor?.name === 'string' ? state.executor.name.trim() : '';
+  if (!executorName) return false;
+  return true;
+}
 
 export function initPaymentService() {
   const payNowBtn = document.getElementById('payNowBtn');
@@ -48,6 +87,12 @@ export function initPaymentService() {
         showToast('warning', 'Authentication Required', 'Please sign in to your account before proceeding to payment.');
         return;
       }
+      if (!bindDraftToAuthenticatedUser(uid)) {
+        resetPayNowBtn();
+        activeOrderSession = null;
+        showToast('error', 'Draft Ownership Required', 'This draft has unverified legacy or cross-account ownership and cannot be used for checkout. Please start a fresh draft or load your cloud-saved draft.');
+        return;
+      }
 
       logger.info('Payment started');
       try {
@@ -67,6 +112,7 @@ export function initPaymentService() {
         }
 
         if (sessionData && sessionData.payment_session_id) {
+          await flushLocalDraftSave(uid).catch(() => {});
 
           // ── Android Native Path: use Capacitor Browser (Chrome Custom Tab) ──
           const nativeBridge = window.SmartWillNative;
@@ -507,8 +553,44 @@ async function waitForAuthThenCheckReturn() {
     window.history.replaceState({}, document.title, cleanUrl);
   }
 
+  if (activeReturnRehydrateCleanup) {
+    activeReturnRehydrateCleanup();
+    activeReturnRehydrateCleanup = null;
+  }
+
   const handleResolvedUser = async (user) => {
+    await rehydrateDraftForUser(user).catch(() => ({ restored: false }));
     if (orderId) {
+      let checkoutRestored = false;
+      const attemptRestoreStep6 = () => {
+        if (checkoutRestored) return true;
+        if (canRestoreCheckoutStep(getState(), user)) {
+          checkoutRestored = WizardController.restoreDraft(6) !== false;
+          return checkoutRestored;
+        }
+        return false;
+      };
+      attemptRestoreStep6();
+      if (!checkoutRestored && typeof window !== 'undefined') {
+        const onLateRehydrate = () => {
+          if (attemptRestoreStep6() && activeReturnRehydrateCleanup) {
+            activeReturnRehydrateCleanup();
+            activeReturnRehydrateCleanup = null;
+          }
+        };
+        window.addEventListener('smartwill_draft_rehydrated', onLateRehydrate);
+        const timeoutId = setTimeout(() => {
+          if (activeReturnRehydrateCleanup) {
+            activeReturnRehydrateCleanup();
+            activeReturnRehydrateCleanup = null;
+          }
+        }, 15000);
+        if (typeof timeoutId?.unref === 'function') timeoutId.unref();
+        activeReturnRehydrateCleanup = () => {
+          clearTimeout(timeoutId);
+          window.removeEventListener('smartwill_draft_rehydrated', onLateRehydrate);
+        };
+      }
       logger.info('Auth resolved — verifying return payment', { orderId });
       await verifyPaymentWithBackoff(orderId);
     } else {

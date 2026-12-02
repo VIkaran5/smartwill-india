@@ -29,6 +29,7 @@ let currentEvaluationGeneration = 0;
 let activeInFlightPromise = null;
 let activeInFlightWillId = null;
 let activeInFlightFingerprint = null;
+let activeInFlightDigest = null;
 
 /**
  * Computes a deterministic canonical fingerprint of legally relevant inputs.
@@ -62,6 +63,115 @@ export function computeEvaluationInputFingerprint(willData) {
     religion,
     gender
   });
+}
+
+const SEEDED_PLACEHOLDER_BENEFICIARY_KEYS = new Set(['id', 'name', 'relation', 'phone', 'idType', 'idDigits']);
+
+function isEmptyPlaceholderBeneficiary(item) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+  if (item.name !== undefined && item.name !== null) {
+    if (typeof item.name !== 'string' || item.name.trim() !== '') return false;
+  }
+  const relationIsDefaultOrEmpty = item.relation === undefined ||
+    item.relation === null || item.relation === '' || item.relation === 'Spouse';
+  if (!relationIsDefaultOrEmpty) return false;
+  for (const key of Object.keys(item)) {
+    const value = item[key];
+    if (value === undefined || value === null) continue;
+    if (!SEEDED_PLACEHOLDER_BENEFICIARY_KEYS.has(key)) return false;
+    if (key === 'id') {
+      if (typeof value !== 'number' && typeof value !== 'string') return false;
+      continue;
+    }
+    if (key === 'phone' || key === 'idType' || key === 'idDigits') {
+      if (typeof value !== 'string' || value.trim() !== '') return false;
+    }
+  }
+  return true;
+}
+
+function canonicalizeForDigest(value) {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return value === undefined ? null : value;
+  }
+  if (Array.isArray(value)) {
+    return value.map(item => canonicalizeForDigest(item));
+  }
+  const sorted = {};
+  for (const key of Object.keys(value).sort()) {
+    if (value[key] !== undefined) {
+      sorted[key] = canonicalizeForDigest(value[key]);
+    }
+  }
+  return sorted;
+}
+
+/**
+ * Normalizes UI wizard state into a clean API payload without mutating store state.
+ * Strips strictly empty placeholder beneficiary rows seeded at Step 1 and omits
+ * cleared optional empty-string fields rejected by strict backend Zod string bounds.
+ *
+ * @param {Object} rawWillData
+ * @returns {Object}
+ */
+export function prepareWillDataForEvaluation(rawWillData) {
+  if (!rawWillData || typeof rawWillData !== 'object' || Array.isArray(rawWillData)) {
+    return rawWillData;
+  }
+
+  const prepared = { ...rawWillData };
+
+  if (Array.isArray(rawWillData.beneficiaries)) {
+    prepared.beneficiaries = rawWillData.beneficiaries
+      .filter(item => !isEmptyPlaceholderBeneficiary(item))
+      .map(item => {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+        const next = { ...item };
+        if (next.guardian === '') delete next.guardian;
+        if (next.representsChildId === '') delete next.representsChildId;
+        return next;
+      });
+  }
+
+  if (Array.isArray(rawWillData.assets)) {
+    prepared.assets = rawWillData.assets.map(asset => {
+      if (!asset || typeof asset !== 'object' || Array.isArray(asset)) return asset;
+      const next = { ...asset };
+      if (next.titleDocType === '') delete next.titleDocType;
+      if (next.details && typeof next.details === 'object' && !Array.isArray(next.details)) {
+        const nextDetails = { ...next.details };
+        if (nextDetails.titleDocType === '') delete nextDetails.titleDocType;
+        next.details = nextDetails;
+      }
+      return next;
+    });
+  }
+
+  return prepared;
+}
+
+function computeEvaluationPayloadDigest(willData, orderId = null) {
+  if (!willData || typeof willData !== 'object') return '';
+  return JSON.stringify(canonicalizeForDigest({
+    orderId: orderId || null,
+    personal: willData.personal || null,
+    familyStructure: willData.familyStructure || null,
+    matrimonial: willData.matrimonial || null,
+    assetInventoryDeclaration: willData.assetInventoryDeclaration || null,
+    assets: willData.assets || null,
+    debts: willData.debts || null,
+    hasNoEnforceableDebtsDeclared: willData.hasNoEnforceableDebtsDeclared ?? null,
+    lifetimeGifts: willData.lifetimeGifts || null,
+    hasNoLifetimeGiftsDeclared: willData.hasNoLifetimeGiftsDeclared ?? null,
+    collations: willData.collations || null,
+    hasNoCollationsDeclared: willData.hasNoCollationsDeclared ?? null,
+    beneficiaries: willData.beneficiaries || null,
+    residuary: willData.residuary || null,
+    executor: willData.executor || null,
+    witnesses: willData.witnesses || null,
+    schemaVersion: willData.schemaVersion ?? null,
+    notes: willData.notes ?? null
+  }));
 }
 
 /**
@@ -251,17 +361,29 @@ export async function evaluateWillLegalCompliance({ willData = null, orderId = n
     || (typeof firebase !== 'undefined' && firebase.auth ? firebase.auth().currentUser : null);
 
   const targetWillId = resolveActiveWillId(effectiveWillData);
+  const preparedWillData = prepareWillDataForEvaluation(effectiveWillData);
   const requestFingerprint = computeEvaluationInputFingerprint(effectiveWillData);
+  const requestPayloadDigest = computeEvaluationPayloadDigest(preparedWillData, orderId);
 
-  // Deduplication check: only reuse in-flight promise if it matches exact willId and input fingerprint
-  if (activeInFlightPromise && activeInFlightWillId === targetWillId && activeInFlightFingerprint === requestFingerprint) {
+  // Deduplication check: only reuse in-flight promise if willId, personal fingerprint, and full payload/order match
+  if (
+    activeInFlightPromise &&
+    activeInFlightWillId === targetWillId &&
+    activeInFlightFingerprint === requestFingerprint &&
+    activeInFlightDigest === requestPayloadDigest
+  ) {
     return activeInFlightPromise;
   }
 
-  // Freshness check: if not forced and evaluation is current, check fingerprint match
-  if (!force && isEvaluationCurrent(state)) {
+  // Freshness check: when orderId is omitted and neither personal metadata nor complete payload changed, reuse cache
+  if (!force && !orderId && isEvaluationCurrent(state)) {
     const cachedFingerprint = computeEvaluationInputFingerprint(state);
-    if (cachedFingerprint === requestFingerprint) {
+    const cachedDigest = state.legalEvaluation?.payloadDigest;
+    if (
+      cachedFingerprint === requestFingerprint &&
+      cachedDigest !== undefined &&
+      cachedDigest === requestPayloadDigest
+    ) {
       return state.legalEvaluation;
     }
   }
@@ -269,6 +391,7 @@ export async function evaluateWillLegalCompliance({ willData = null, orderId = n
   const requestGeneration = ++currentEvaluationGeneration;
   activeInFlightWillId = targetWillId;
   activeInFlightFingerprint = requestFingerprint;
+  activeInFlightDigest = requestPayloadDigest;
 
   // Set pending lifecycle before backend request begins
   updateState({
@@ -305,7 +428,7 @@ export async function evaluateWillLegalCompliance({ willData = null, orderId = n
         body: JSON.stringify({
           willId: targetWillId,
           orderId,
-          willData: effectiveWillData,
+          willData: preparedWillData,
           saveBeforeEvaluate: true
         })
       });
@@ -450,6 +573,7 @@ export async function evaluateWillLegalCompliance({ willData = null, orderId = n
         authenticatedServerContext: contextToken,
         evaluatedAt: Date.now(),
         inputFingerprint: requestFingerprint,
+        payloadDigest: requestPayloadDigest,
         isStale: false
       };
 
@@ -511,6 +635,7 @@ export async function evaluateWillLegalCompliance({ willData = null, orderId = n
         activeInFlightPromise = null;
         activeInFlightWillId = null;
         activeInFlightFingerprint = null;
+        activeInFlightDigest = null;
       }
     }
   })();

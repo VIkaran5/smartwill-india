@@ -1,7 +1,7 @@
 import { resolveClientFirebaseConfig } from '../config/firebaseClientConfig.js';
 import { showToast } from '../ui/toast.js';
 import { escapeHTML } from '../utils/sanitizer.js';
-import { getState, updateState, resetState } from '../state/store.js';
+import { getState, updateState, resetState, rehydrateDraftForUser } from '../state/store.js';
 import { logger } from './logger.js';
 import { t } from '../i18n/index.js';
 let cloudSyncModule = null;
@@ -193,6 +193,7 @@ async function runInitAuthService() {
             );
           }
           if (user) {
+            rehydrateDraftForUser(user).catch(() => {});
             getCloudSync().then(m => m.initUserSync(user)).catch(() => {});
             closeAuthModal();
             syncUserWillData(user);

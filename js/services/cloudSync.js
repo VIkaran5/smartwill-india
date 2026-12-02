@@ -1,6 +1,13 @@
 /* Decoupled Cloud Draft Synchronization Service for SmartWill India */
-import { getState, updateState } from '../state/store.js';
-import { serializeDraft, hashDraft, migrateDraft } from './draftSerializer.js';
+import {
+  getState,
+  updateState,
+  isStatePristineDefault,
+  isLocalSessionDirty,
+  getDraftMetadata,
+  shouldPreferIncomingDraft
+} from '../state/store.js';
+import { serializeDraft, hashDraft, migrateDraft, getDeviceId } from './draftSerializer.js';
 import { logger } from './logger.js';
 import { showToast } from '../ui/toast.js';
 
@@ -11,40 +18,54 @@ let syncDebounceTimer = null;
 let lastSyncedHash = '';
 let isApplyingRemoteUpdate = false;
 let syncStatus = 'local'; // 'synced' | 'syncing' | 'offline' | 'failed' | 'local'
+let cloudSyncListenersAttached = false;
 
 const QUEUE_KEY = 'smartwill_sync_queue';
 
 export function initCloudSync(db) {
   firestoreDb = db;
+  lastSyncedHash = '';
+  if (syncDebounceTimer) {
+    clearTimeout(syncDebounceTimer);
+    syncDebounceTimer = null;
+  }
+  if (snapshotUnsubscribe) {
+    snapshotUnsubscribe();
+    snapshotUnsubscribe = null;
+  }
 
-  // Listen to state changes from state/store.js
-  window.addEventListener('smartwill_state_change', (e) => {
-    if (isApplyingRemoteUpdate || (e.detail && e.detail.isRemoteUpdate)) {
-      return; // Snapshot Loop Guard
-    }
-    onLocalStateChanged();
-  });
+  if (!cloudSyncListenersAttached) {
+    cloudSyncListenersAttached = true;
 
-  // Flush triggers on visibility change & unload
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') {
+    // Listen to state changes from state/store.js
+    window.addEventListener('smartwill_state_change', (e) => {
+      if (isApplyingRemoteUpdate || (e.detail && e.detail.isRemoteUpdate)) {
+        return; // Snapshot Loop Guard
+      }
+      onLocalStateChanged();
+    });
+
+    // Flush triggers on visibility change & unload
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingSync();
+      }
+    });
+
+    window.addEventListener('beforeunload', () => {
       flushPendingSync();
-    }
-  });
+    });
 
-  window.addEventListener('beforeunload', () => {
-    flushPendingSync();
-  });
+    // Offline / Online reconnect auto-flush
+    window.addEventListener('online', () => {
+      logger.info('Network connection restored. Flushing offline sync queue...');
+      flushOfflineQueue();
+    });
 
-  // Offline / Online reconnect auto-flush
-  window.addEventListener('online', () => {
-    logger.info('Network connection restored. Flushing offline sync queue...');
-    flushOfflineQueue();
-  });
-
-  window.addEventListener('offline', () => {
-    setSyncStatus('offline');
-  });
+    window.addEventListener('offline', () => {
+      setSyncStatus('offline');
+    });
+  }
 
   updateSyncBadge();
 }
@@ -68,55 +89,89 @@ export function initUserSync(user) {
   snapshotUnsubscribe = docRef.onSnapshot((doc) => {
     if (!doc.exists) return;
     const remoteData = doc.data() || {};
+    if (remoteData.userId && remoteData.userId !== user.uid) {
+      logger.warn('[CloudSync] Rejected remote draft with mismatched userId ownership');
+      return;
+    }
     const migratedRemote = migrateDraft(remoteData);
 
     const localState = getState();
-    const localSerialized = serializeDraft(localState);
+    const meta = getDraftMetadata();
 
-    const remoteTime = (remoteData.updatedAtServer && remoteData.updatedAtServer.toMillis)
+    const currentDeviceId = getDeviceId();
+    const isSameDeviceEcho = Boolean(remoteData.deviceId && remoteData.deviceId === currentDeviceId);
+    const remoteClientTime = Number(remoteData.updatedAtClient || migratedRemote?.updatedAtClient || 0);
+    const remoteServerTime = (remoteData.updatedAtServer && remoteData.updatedAtServer.toMillis)
       ? remoteData.updatedAtServer.toMillis()
-      : (remoteData.updatedAtClient || 0);
+      : 0;
+    const remoteTime = (isSameDeviceEcho && remoteClientTime > 0)
+      ? remoteClientTime
+      : (remoteServerTime || remoteClientTime);
+    const remoteVersion = Number(remoteData.draftVersion || migratedRemote?.draftVersion || 0);
 
-    const localTime = localSerialized ? (localSerialized.updatedAtClient || 0) : 0;
+    const localTime = Math.max(Number(localState?.updatedAtClient || 0), Number(meta?.updatedAtClient || 0));
+    const localVersion = Math.max(Number(localState?.draftVersion || 0), Number(meta?.draftVersion || 0));
 
-    const hasLocalData = Boolean(
-      (localState?.personal?.fullName && localState.personal.fullName.trim()) ||
-      (localState?.assets && localState.assets.length > 0) ||
-      (localState?.beneficiaries && localState.beneficiaries.length > 0)
-    );
-    const hasRemoteData = Boolean(
-      (migratedRemote?.personal?.fullName && migratedRemote.personal.fullName.trim()) ||
-      (migratedRemote?.assets && migratedRemote.assets.length > 0) ||
-      (migratedRemote?.beneficiaries && migratedRemote.beneficiaries.length > 0)
-    );
+    const hasLocalData = !isStatePristineDefault(localState);
+    const hasRemoteData = Boolean(migratedRemote) && !isStatePristineDefault(migratedRemote);
 
     // Safeguard 1: If local draft has populated user data while cloud draft is empty/blank,
     // never wipe local data with an empty cloud document — upload local draft to cloud instead!
+    // Never claim or upload an unbound legacy local draft from pre-auth device storage.
     if (hasLocalData && !hasRemoteData) {
+      if (meta?.ownershipProof === 'untrusted_legacy') {
+        logger.warn('[CloudSync] Skipped uploading unbound legacy local draft without verified user ownership');
+        return;
+      }
       logger.info('[CloudSync] Local draft has populated data but cloud draft is empty. Uploading local draft to cloud...');
       onLocalStateChanged();
       return;
     }
 
-    // Conflict Resolution: Newest Timestamp Wins (with step preservation)
-    if (remoteTime > localTime && remoteData.contentHash !== lastSyncedHash) {
+    // Conflict Resolution: Deterministic updatedAtClient + draftVersion precedence
+    const remoteWins = shouldPreferIncomingDraft(
+      { updatedAtClient: remoteTime, draftVersion: remoteVersion, hasPopulatedData: hasRemoteData },
+      { updatedAtClient: localTime, draftVersion: localVersion, isPristine: !hasLocalData },
+      { localEditsActive: isLocalSessionDirty(), incomingSource: 'remote' }
+    );
+
+    if (remoteWins && remoteData.contentHash !== lastSyncedHash) {
       logger.info('Applying newer remote draft from cloud...');
       isApplyingRemoteUpdate = true;
       try {
-        // Safeguard 2: Never downgrade currentStep if user is already at a higher wizard step locally
-        const targetStep = Math.max(Number(localState?.currentStep || 1), Number(migratedRemote.currentStep || 1));
+        // Safeguard 2: Never downgrade currentStep when local state already contains draft progress
+        const targetStep = hasLocalData
+          ? Math.max(Number(localState?.currentStep || 1), Number(migratedRemote.currentStep || 1))
+          : Number(migratedRemote.currentStep || 1);
         updateState({
+          userId: user.uid,
           currentStep: targetStep,
+          updatedAtClient: remoteTime,
+          draftVersion: remoteVersion,
           personal: migratedRemote.personal || {},
           assets: migratedRemote.assets || [],
           beneficiaries: migratedRemote.beneficiaries || [],
-          executor: migratedRemote.executor || {}
+          executor: migratedRemote.executor || {},
+          ...(migratedRemote.familyStructure ? { familyStructure: migratedRemote.familyStructure } : {}),
+          ...(Array.isArray(migratedRemote.collations) ? { collations: migratedRemote.collations } : {}),
+          ...(migratedRemote.hasNoCollationsDeclared !== undefined ? { hasNoCollationsDeclared: migratedRemote.hasNoCollationsDeclared } : {}),
+          ...(Array.isArray(migratedRemote.debts) ? { debts: migratedRemote.debts } : {}),
+          ...(migratedRemote.hasNoEnforceableDebtsDeclared !== undefined ? { hasNoEnforceableDebtsDeclared: migratedRemote.hasNoEnforceableDebtsDeclared } : {}),
+          ...(Array.isArray(migratedRemote.lifetimeGifts) ? { lifetimeGifts: migratedRemote.lifetimeGifts } : {}),
+          ...(migratedRemote.hasNoLifetimeGiftsDeclared !== undefined ? { hasNoLifetimeGiftsDeclared: migratedRemote.hasNoLifetimeGiftsDeclared } : {})
         }, true);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('smartwill_draft_rehydrated', {
+            detail: { state: getState() }
+          }));
+        }
         lastSyncedHash = migratedRemote.contentHash || hashDraft(migratedRemote);
         setSyncStatus('synced');
       } finally {
         isApplyingRemoteUpdate = false;
       }
+    } else if (hasLocalData && (localTime > remoteTime || (localTime === remoteTime && localVersion > remoteVersion))) {
+      onLocalStateChanged();
     }
   }, (err) => {
     logger.warn('Cloud Firestore sync listener note:', err.message || err);
@@ -129,14 +184,35 @@ export function initUserSync(user) {
   flushOfflineQueue();
 }
 
+function buildSerializedDraftPayload(state = getState()) {
+  const meta = getDraftMetadata();
+  if (meta?.ownershipProof === 'untrusted_legacy') {
+    return null;
+  }
+  const serialized = serializeDraft(state);
+  if (!serialized) return null;
+  if (!serialized.userId && activeUser && typeof activeUser.uid === 'string' && activeUser.uid.trim()) {
+    serialized.userId = activeUser.uid.trim();
+  }
+  if (Number(state.updatedAtClient || meta.updatedAtClient || 0) > 0) {
+    serialized.updatedAtClient = Number(state.updatedAtClient || meta.updatedAtClient);
+  }
+  if (Number(state.draftVersion || meta.draftVersion || 0) > 0) {
+    serialized.draftVersion = Number(state.draftVersion || meta.draftVersion);
+  }
+  return serialized;
+}
+
 function onLocalStateChanged() {
   if (!activeUser || !firestoreDb) {
     setSyncStatus('local');
     return;
   }
+  if (getDraftMetadata()?.ownershipProof === 'untrusted_legacy') {
+    return;
+  }
 
-  const state = getState();
-  const serialized = serializeDraft(state);
+  const serialized = buildSerializedDraftPayload(getState());
   if (!serialized) return;
 
   if (serialized.contentHash === lastSyncedHash) {
@@ -155,8 +231,7 @@ function flushPendingSync() {
   if (syncDebounceTimer) {
     clearTimeout(syncDebounceTimer);
     syncDebounceTimer = null;
-    const state = getState();
-    const serialized = serializeDraft(state);
+    const serialized = buildSerializedDraftPayload(getState());
     if (serialized && serialized.contentHash !== lastSyncedHash) {
       uploadDraftToCloud(serialized);
     }
@@ -272,12 +347,25 @@ function updateSyncBadge() {
 
 export function applyRemoteDraftUpdate(remoteData, localState = getState()) {
   if (!remoteData) return null;
+  if (remoteData.userId && activeUser?.uid && remoteData.userId !== activeUser.uid) {
+    return null;
+  }
   const migratedRemote = migrateDraft(remoteData) || remoteData;
+  const remoteTime = (remoteData.updatedAtServer && remoteData.updatedAtServer.toMillis)
+    ? remoteData.updatedAtServer.toMillis()
+    : Number(remoteData.updatedAtClient || migratedRemote?.updatedAtClient || 0);
+  const remoteVersion = Number(remoteData.draftVersion || migratedRemote?.draftVersion || 0);
+  const remoteUid = (typeof remoteData.userId === 'string' && remoteData.userId.trim())
+    ? remoteData.userId.trim()
+    : (activeUser && typeof activeUser.uid === 'string' && activeUser.uid.trim() ? activeUser.uid.trim() : '');
   isApplyingRemoteUpdate = true;
   try {
     const targetStep = Math.max(Number(localState?.currentStep || 1), Number(migratedRemote.currentStep || 1));
     updateState({
+      ...(remoteUid ? { userId: remoteUid } : {}),
       currentStep: targetStep,
+      ...(remoteTime > 0 ? { updatedAtClient: remoteTime } : {}),
+      ...(remoteVersion > 0 ? { draftVersion: remoteVersion } : {}),
       personal: migratedRemote.personal || {},
       assets: migratedRemote.assets || [],
       beneficiaries: migratedRemote.beneficiaries || [],
@@ -298,7 +386,7 @@ export function applyRemoteDraftUpdate(remoteData, localState = getState()) {
   }
 }
 
-export async function saveDraftToCloud(serialized = serializeDraft(getState())) {
+export async function saveDraftToCloud(serialized = buildSerializedDraftPayload(getState())) {
   if (!serialized) return false;
   return await uploadDraftToCloud(serialized);
 }
