@@ -9,6 +9,14 @@ const createOrderSchema = z.object({
     .min(1, 'willId must be at least 1 character')
     .max(128, 'willId too long')
     .regex(/^[a-zA-Z0-9_-]+$/, 'willId contains invalid characters'),
+  evaluationId: z.string({
+    required_error: 'Authoritative legal evaluation ID is required before checkout.',
+    invalid_type_error: 'evaluationId must be a string'
+  })
+    .trim()
+    .min(1, 'evaluationId must be at least 1 character')
+    .max(128, 'evaluationId too long')
+    .regex(/^[A-Za-z0-9_-]+$/, 'evaluationId contains invalid characters'),
   name: z.string()
     .min(2, 'Name must be at least 2 characters')
     .max(100, 'Name too long')

@@ -728,6 +728,7 @@
                 ~$12 USD &bull; ~$16 CAD &bull; Global NRI Compliant
               </div>
             </div>
+            <div id="prePaymentEligibilityBanner" class="eligibility-banner glass-card p-3 my-3 text-left hidden" role="status" aria-live="polite"></div>
             <button type="button" id="payNowBtn" class="btn btn-gold btn-lg shadow-gold">
               <i data-lucide="lock"></i> <span data-i18n="form.payBtn" id="payBtnText">Pay ₹299 & Unlock Legal Will PDF</span>
             </button>
@@ -743,8 +744,9 @@
           <div id="postPaymentState" class="post-payment-box hidden">
             <div class="payment-success-card glass-card text-center mb-4">
               <div class="success-icon"><i data-lucide="check-circle-2"></i></div>
-              <h3 data-i18n="payment.successTitle">Payment Successful!</h3>
+              <h3 id="postPaymentTitle" data-i18n="payment.successTitle">Payment Successful!</h3>
               <p class="text-muted"><span data-i18n="payment.txnId">Transaction ID:</span> <span id="txnId">TXN_SW_982347</span></p>
+              <div id="postPaymentEligibilityBanner" class="eligibility-banner glass-card p-3 my-3 text-left hidden" role="status" aria-live="polite"></div>
               <div class="mt-2 mb-3">
                 <button type="button" class="btn btn-outline btn-sm text-xs" onclick="resetPaymentState()" style="font-size: 0.78rem; padding: 4px 10px; opacity: 0.85;">
                   <i data-lucide="refresh-cw" style="width:13px;height:13px;vertical-align:middle;margin-right:4px;"></i> Pay for a New Will / Reset

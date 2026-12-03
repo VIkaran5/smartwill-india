@@ -79,6 +79,9 @@ export function renderWizardView(wizardState) {
   if (currentStepEl) {
     currentStepEl.classList.add('active');
   }
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('smartwill_step_rendered', { detail: { step: currentStep } }));
+  }
 
   // 3. Progress Bar (% width)
   const progressBar = document.getElementById('progressBar');

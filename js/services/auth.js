@@ -4,12 +4,21 @@ import { escapeHTML } from '../utils/sanitizer.js';
 import { getState, updateState, resetState, rehydrateDraftForUser } from '../state/store.js';
 import { logger } from './logger.js';
 import { t } from '../i18n/index.js';
+import { derivePaidOrderStatus } from './checkoutEligibility.js';
 let cloudSyncModule = null;
 async function getCloudSync() {
   if (!cloudSyncModule) {
     cloudSyncModule = await import('./cloudSync.js');
   }
   return cloudSyncModule;
+}
+
+let legalComplianceModule = null;
+async function getLegalCompliance() {
+  if (!legalComplianceModule) {
+    legalComplianceModule = await import('./legalCompliance.js');
+  }
+  return legalComplianceModule;
 }
 
 let referralModule = null;
@@ -460,8 +469,9 @@ export async function openDashboardModal() {
           .limit(1)
           .get();
         if (!ordersSnap.empty) {
-          paidOrder = ordersSnap.docs[0].data();
-          const orderId = paidOrder.orderId || ordersSnap.docs[0].id;
+          const orderDocData = ordersSnap.docs[0].data() || {};
+          const orderId = orderDocData.orderId || ordersSnap.docs[0].id;
+          paidOrder = { ...orderDocData, orderId };
           try {
             localStorage.setItem('sw_paid_order_' + user.uid, JSON.stringify({ orderId, ...paidOrder }));
             localStorage.setItem('sw_is_paid', '1');
@@ -486,30 +496,115 @@ export async function openDashboardModal() {
     const paidAmount = paidOrder ? (paidOrder.amount || 299) : 299;
     const isDiscounted = isPaid && paidAmount < 299;
 
+    let lcMod = null;
+    try {
+      lcMod = await getLegalCompliance();
+    } catch (lcErr) {
+      lcMod = null;
+    }
+    const localEval = state?.legalEvaluation || null;
+    const paidOrderWillId = (paidOrder && typeof paidOrder.willId === 'string' && paidOrder.willId.trim()) ? paidOrder.willId.trim() : null;
+    const paidOrderEvalId = (paidOrder && typeof paidOrder.evaluationId === 'string' && paidOrder.evaluationId.trim()) ? paidOrder.evaluationId.trim() : null;
+    const localMatchesPaidOrder = Boolean(
+      localEval &&
+      paidOrderWillId &&
+      localEval.willId === paidOrderWillId &&
+      (!paidOrderEvalId || localEval.evaluationId === paidOrderEvalId) &&
+      (!localEval.orderId || !paidOrderId || localEval.orderId === paidOrderId)
+    );
+
+    let dashboardEvalState = localMatchesPaidOrder ? state : { ...state, legalEvaluation: null };
+    let isCurrentEval = Boolean(
+      localMatchesPaidOrder &&
+      lcMod &&
+      typeof lcMod.isEvaluationCurrent === 'function' &&
+      lcMod.isEvaluationCurrent(state)
+    );
+
+    if (isPaid && firebaseDb && paidOrderWillId && paidOrderEvalId && (!localMatchesPaidOrder || !isCurrentEval)) {
+      try {
+        const evalSnap = await firebaseDb.collection('wills')
+          .doc(paidOrderWillId)
+          .collection('evaluations')
+          .doc(paidOrderEvalId)
+          .get();
+        if (evalSnap && evalSnap.exists) {
+          const remoteEval = evalSnap.data() || null;
+          if (remoteEval && remoteEval.evaluationId === paidOrderEvalId && remoteEval.willId === paidOrderWillId) {
+            dashboardEvalState = { ...state, willId: paidOrderWillId, legalEvaluation: remoteEval };
+            if (remoteEval.canGenerateWill !== true) {
+              isCurrentEval = true;
+            } else {
+              isCurrentEval = Boolean(
+                state?.willId === paidOrderWillId &&
+                lcMod &&
+                typeof lcMod.isEvaluationCurrent === 'function' &&
+                lcMod.isEvaluationCurrent(dashboardEvalState)
+              );
+            }
+          }
+        }
+      } catch (evalReadErr) {
+        logger.warn('Unable to inspect paid order evaluation record:', evalReadErr);
+      }
+    }
+    const paidStatus = isPaid ? derivePaidOrderStatus(dashboardEvalState, paidOrder, isCurrentEval) : null;
+    const safeCleanRef = escapeHTML(cleanRef);
+    const safeOrderId = escapeHTML(paidOrderId);
+    const safeEvalId = paidStatus?.evaluationId ? escapeHTML(paidStatus.evaluationId) : '';
+    const safeBlockerCode = paidStatus?.blockerCode ? escapeHTML(paidStatus.blockerCode) : '';
+
     const willTitle = p.fullName
-      ? `${escapeHTML(p.fullName)}'s ${isPaid ? 'Legal Will & Testament' : 'Draft Will'}`
-      : (isPaid ? "Official Legal Will & Testament" : "Draft Legal Will & Testament");
+      ? `${escapeHTML(p.fullName)}'s ${paidStatus?.isValidated ? 'Legal Will & Testament' : 'Will Draft'}`
+      : (paidStatus?.isValidated ? "Official Legal Will & Testament" : "Will Draft & Payment Record");
     const assetCount = (state.assets || []).length;
     const benCount = (state.beneficiaries || []).length;
     const executorName = (state.executor && state.executor.name) ? escapeHTML(state.executor.name) : 'Not Specified';
     const city = p.addressCity ? escapeHTML(p.addressCity) : 'India';
 
-    const statusBadge = isPaid
-      ? `<span class="dashboard-badge-paid">✓ Paid &amp; Legally Validated</span>`
-      : `<span class="dashboard-badge-active-draft">Active Draft</span>`;
+    let statusBadge = `<span class="dashboard-badge-active-draft">Active Draft</span>`;
+    let docCountLabel = '1 Active Draft';
+    if (isPaid && paidStatus?.status === 'VALIDATED') {
+      statusBadge = `<span class="dashboard-badge-paid">✓ Paid &amp; Legally Validated</span>`;
+      docCountLabel = '1 Official Will';
+    } else if (isPaid && paidStatus?.status === 'BLOCKED') {
+      statusBadge = `<span class="dashboard-badge-review">⚠ Paid — Legal Review Required</span>`;
+      docCountLabel = '1 Paid Will (Action Required)';
+    } else if (isPaid) {
+      statusBadge = `<span class="dashboard-badge-review">Paid — Verification Needed</span>`;
+      docCountLabel = '1 Paid Will (Verify Status)';
+    }
 
-    const docCountLabel = isPaid ? '1 Official Will' : '1 Active Draft';
-
-    const willActions = isPaid
-      ? `
+    let willActions;
+    if (isPaid && paidStatus?.status === 'VALIDATED') {
+      willActions = `
         <button type="button" class="btn btn-gold btn-sm" style="display:inline-flex; align-items:center; gap:6px; font-weight:700;" onclick="handleDashboardDownload()">
           📥 Download Official PDF Document
         </button>
         <a href="app.html" class="btn btn-outline btn-sm" style="display:inline-flex; align-items:center; gap:6px;">
           ✏️ Edit &amp; Update Will
         </a>
-      `
-      : `
+      `;
+    } else if (isPaid && paidStatus?.status === 'BLOCKED') {
+      willActions = `
+        <a href="${escapeHTML(paidStatus.supportMailto)}" class="btn btn-gold btn-sm" style="display:inline-flex; align-items:center; gap:6px; font-weight:700; text-decoration:none;">
+          ✉️ Contact Support / Request Remedy
+        </a>
+        <a href="app.html" class="btn btn-outline btn-sm" style="display:inline-flex; align-items:center; gap:6px;">
+          ✏️ Review Will Draft
+        </a>
+      `;
+    } else if (isPaid) {
+      willActions = `
+        <button type="button" class="btn btn-gold btn-sm" style="display:inline-flex; align-items:center; gap:6px; font-weight:700;" onclick="handleDashboardDownload()">
+          🔎 Verify &amp; Download Will PDF
+        </button>
+        <a href="app.html" class="btn btn-outline btn-sm" style="display:inline-flex; align-items:center; gap:6px;">
+          ✏️ Review &amp; Edit Will
+        </a>
+      `;
+    } else {
+      willActions = `
         <a href="app.html" class="btn btn-gold btn-sm" style="display:inline-flex; align-items:center; gap:6px; font-weight:600;">
           ✏️ Continue Editing Will
         </a>
@@ -517,18 +612,31 @@ export async function openDashboardModal() {
           📥 Download PDF Document
         </button>
       `;
+    }
 
     const paidMetaTags = isPaid
       ? `
-        <span class="dashboard-will-meta-tag" style="color:var(--accent-emerald); font-weight:600;">🧾 Ref: SW-${cleanRef}</span>
-        <span class="dashboard-will-meta-tag" style="color:var(--accent-emerald); font-weight:600;">💳 Paid ₹${paidAmount}</span>
+        <span class="dashboard-will-meta-tag" style="color:var(--accent-emerald); font-weight:600;">🧾 Ref: SW-${safeCleanRef}</span>
+        <span class="dashboard-will-meta-tag" style="color:var(--accent-emerald); font-weight:600;">💳 Paid ₹${escapeHTML(String(paidAmount))}</span>
+        ${paidOrderId ? `<span class="dashboard-will-meta-tag">Order: ${safeOrderId}</span>` : ''}
+        ${safeEvalId ? `<span class="dashboard-will-meta-tag">Eval: ${safeEvalId}</span>` : ''}
+        ${safeBlockerCode ? `<span class="dashboard-will-meta-tag" style="color:#f59e0b; font-weight:600;">Blocker: ${safeBlockerCode}</span>` : ''}
+      `
+      : '';
+
+    const paidStatusNotice = (isPaid && paidStatus?.status !== 'VALIDATED')
+      ? `
+        <div class="eligibility-banner ${paidStatus?.status === 'BLOCKED' ? 'eligibility-banner--blocked' : ''}" style="margin:12px 0 0; max-width:none; padding:10px 12px;">
+          <div class="eligibility-banner__title">${escapeHTML(paidStatus.title)}</div>
+          <div>${escapeHTML(paidStatus.message)}</div>
+        </div>
       `
       : '';
 
     const discountNotice = isDiscounted
       ? `
         <div class="dashboard-discount-note">
-          <span>💡 ₹${299 - paidAmount} referral discount redeemed on Order SW-${cleanRef}</span>
+          <span>💡 ₹${299 - paidAmount} referral discount redeemed on Order SW-${safeCleanRef}</span>
         </div>
       `
       : '';
@@ -578,6 +686,7 @@ export async function openDashboardModal() {
             <span class="dashboard-will-meta-tag">🛡️ Executor: ${executorName}</span>
             ${paidMetaTags}
           </div>
+          ${paidStatusNotice}
         </div>
 
         <div class="dashboard-will-actions">

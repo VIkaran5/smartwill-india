@@ -97,6 +97,9 @@ async function initApp() {
           logger.error('PDF generation failed', err);
           showToast('error', 'PDF Generation Error', err.message || 'Unable to generate PDF document. Please try again.');
         } finally {
+          if (typeof window.syncStep6EligibilityUI === 'function') {
+            Promise.resolve(window.syncStep6EligibilityUI({ runServerCheck: false })).catch(() => {});
+          }
           downloadPdfBtn.disabled = false;
           downloadPdfBtn.innerHTML = '<i data-lucide="download"></i> Download Will PDF Document';
           if (window.lucide) window.lucide.createIcons();

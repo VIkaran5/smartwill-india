@@ -205,7 +205,9 @@ module.exports = async function handler(req, res, testDeps = {}) {
       order_id: result.order_id,
       status: resolveCashfreeOrderStatus(result, isPaid),
       is_paid: isPaid,
-      amount: result.order_amount
+      amount: result.order_amount,
+      willId: existingData.willId || null,
+      evaluationId: existingData.evaluationId || null
     });
 
   } catch (error) {

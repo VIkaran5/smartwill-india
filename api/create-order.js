@@ -1,6 +1,7 @@
 const { db } = require('./_lib/firebase');
 const { handleCORS, enforcePost, getValidatedCashfreeConfig, verifyAuth, generateRequestId, checkRateLimit } = require('./_lib/middleware');
 const { validateCreateOrderPayload } = require('./_lib/validation/createOrderSchema');
+const { verifyCheckoutEligibility } = require('./_lib/validation/checkoutEligibilityValidator');
 const { calculateReferralDiscount } = require('./_lib/referral-helpers');
 
 const WILL_PRICE_INR = 299;
@@ -62,9 +63,20 @@ module.exports = async function handler(req, res, testDeps = {}) {
   // 4. Schema Validation with Zod
   const validation = validateCreateOrderPayload(req.body || {});
   if (!validation.success) {
+    const fieldErrors = validation.error.flatten().fieldErrors;
+    const missingEvaluation = Boolean(fieldErrors && fieldErrors.evaluationId);
     return res.status(400).json({
-      error: 'Validation Error: Invalid payload attributes.',
-      details: validation.error.flatten().fieldErrors
+      error: missingEvaluation
+        ? 'Authoritative legal verification is required before checkout.'
+        : 'Validation Error: Invalid payload attributes.',
+      ...(missingEvaluation ? {
+        code: 'ERR_MISSING_LEGAL_EVALUATION',
+        blockerCode: 'ERR_MISSING_LEGAL_EVALUATION',
+        canGenerateWill: false,
+        nonGoaReleaseApproved: false,
+        eligibleForCheckout: false
+      } : {}),
+      details: fieldErrors
     });
   }
 
@@ -72,7 +84,7 @@ module.exports = async function handler(req, res, testDeps = {}) {
     return res.status(503).json({ error: 'Order service temporarily unavailable. Please try again.', code: 'ERR_DB_UNAVAILABLE' });
   }
 
-  const { name: customerName, phone: customerPhone, email: bodyEmail, plan, willId } = validation.data;
+  const { name: customerName, phone: customerPhone, email: bodyEmail, plan, willId, evaluationId } = validation.data;
   const targetBasePrice = WILL_PRICE_INR; // Growth-first: flat ₹299 for all users (Domestic & NRI)
   const finalEmail = auth.email || bodyEmail || 'customer@smartwill.in';
   const requestId = generateRequestId();
@@ -121,6 +133,33 @@ module.exports = async function handler(req, res, testDeps = {}) {
     previewWebBaseUrl = (branchOrigin && normalizedRequestOrigin === branchOrigin)
       ? branchOrigin
       : deploymentOrigin;
+  }
+
+  // 5b. Fail-closed Authoritative Legal & Release Eligibility Gate (Work Package A).
+  // Never reuse pending orders, touch referral credits, or contact Cashfree unless
+  // current persisted Will + Evaluation + Gate B release governance all pass.
+  const effectiveEligibilityEnv = Object.keys(testEnv).length > 0 ? { ...process.env, ...testEnv } : process.env;
+  const eligibility = await verifyCheckoutEligibility({
+    db: effectiveDb,
+    auth,
+    willId: cleanWillId,
+    evaluationId,
+    env: effectiveEligibilityEnv,
+    releaseGovernanceConfig: effectiveTestDeps.releaseGovernanceConfig
+  });
+  if (!eligibility || eligibility.eligible !== true) {
+    console.warn(`[Checkout Eligibility Blocked] requestId=${requestId}, uid=${auth.uid}, willId=${cleanWillId}, evaluationId=${evaluationId}, code=${eligibility?.code}`);
+    return res.status(eligibility?.httpStatus || 403).json({
+      error: eligibility?.error || 'Will is not eligible for checkout.',
+      code: eligibility?.code || 'ERR_CANNOT_GENERATE_WILL',
+      blockerCode: eligibility?.blockerCode || eligibility?.code || 'ERR_CANNOT_GENERATE_WILL',
+      reasonCode: eligibility?.reasonCode || null,
+      canGenerateWill: eligibility?.canGenerateWill === true,
+      nonGoaReleaseApproved: eligibility?.nonGoaReleaseApproved === true,
+      eligibleForCheckout: false,
+      jurisdictionStatus: eligibility?.jurisdictionStatus || null,
+      ...(eligibility?.details !== undefined ? { details: eligibility.details } : {})
+    });
   }
 
   // 6. Create New Order & Bind to Will
@@ -188,7 +227,9 @@ module.exports = async function handler(req, res, testDeps = {}) {
               payment_session_id: order.cashfreeSessionId,
               order_id: doc.id,
               reused: true,
-              cfMode
+              cfMode,
+              eligibleForCheckout: true,
+              evaluationId: order.evaluationId || eligibility.evaluationId
             });
           }
           return res.status(409).json({
@@ -208,6 +249,7 @@ module.exports = async function handler(req, res, testDeps = {}) {
       : Date.now();
     const orderRef = effectiveDb.collection('orders').doc(orderId);
     const creditRef = effectiveDb.collection('referralCredits').doc(auth.uid);
+    const evalRef = effectiveDb.collection('wills').doc(cleanWillId).collection('evaluations').doc(eligibility.evaluationId);
     // Web checkout idempotency is independent of referral-credit availability.
     // A SHA-256 key avoids unsafe Firestore document-ID characters and keeps
     // the reservation deterministic for this authenticated user + Will.
@@ -221,14 +263,30 @@ module.exports = async function handler(req, res, testDeps = {}) {
     let creditRedeemed = 0;
     let expectedAmount = targetBasePrice;
 
-    // Atomically reserve the one available referral-credit redemption and
-    // persist the corresponding order. Firestore retries this callback on
-    // conflicting concurrent reservations, so only one order can own the
-    // creditPendingOrderId marker.
+    // Atomically reserve the one available referral-credit redemption, bind the
+    // authoritative evaluation to this orderId, and persist the order. Firestore
+    // retries this callback on conflicting concurrent reservations, so only one
+    // order can own creditPendingOrderId or bind a given evaluationId.
     try {
       const reservationResult = await effectiveDb.runTransaction(async (t) => {
         const creditDoc = await t.get(creditRef);
+        const evalDoc = await t.get(evalRef);
         const creditData = creditDoc.exists ? (creditDoc.data() || {}) : {};
+
+        if (!evalDoc || !evalDoc.exists) {
+          return { kind: 'evaluation_not_found' };
+        }
+        const txEvalData = evalDoc.data() || {};
+        if (txEvalData.evaluationId !== eligibility.evaluationId ||
+            txEvalData.userId !== auth.uid ||
+            txEvalData.willId !== cleanWillId) {
+          return { kind: 'evaluation_owner_mismatch' };
+        }
+        if (txEvalData.orderId !== undefined &&
+            txEvalData.orderId !== null &&
+            String(txEvalData.orderId).trim() !== '') {
+          return { kind: 'evaluation_already_bound', boundOrderId: String(txEvalData.orderId).trim() };
+        }
 
         // First serialize web checkouts for the exact user + Will. This lock
         // exists even when referral credit is zero or below the redemption
@@ -256,7 +314,8 @@ module.exports = async function handler(req, res, testDeps = {}) {
                   return {
                     kind: 'reused',
                     orderId: pendingOrderId,
-                    paymentSessionId: pendingOrder.cashfreeSessionId
+                    paymentSessionId: pendingOrder.cashfreeSessionId,
+                    evaluationId: pendingOrder.evaluationId || null
                   };
                 }
                 return { kind: 'initializing', orderId: pendingOrderId };
@@ -298,7 +357,8 @@ module.exports = async function handler(req, res, testDeps = {}) {
                 return {
                   kind: 'reused',
                   orderId: currentReservationId,
-                  paymentSessionId: reservedOrder.cashfreeSessionId
+                  paymentSessionId: reservedOrder.cashfreeSessionId,
+                  evaluationId: reservedOrder.evaluationId || null
                 };
               }
               return { kind: 'initializing', orderId: currentReservationId };
@@ -334,6 +394,8 @@ module.exports = async function handler(req, res, testDeps = {}) {
           orderId,
           uid: auth.uid,
           willId: cleanWillId,
+          evaluationId: eligibility.evaluationId,
+          jurisdictionStatus: eligibility.jurisdictionStatus,
           email: finalEmail,
           amount: attemptExpectedAmount,
           expectedAmount: attemptExpectedAmount,
@@ -344,6 +406,11 @@ module.exports = async function handler(req, res, testDeps = {}) {
           status: 'PENDING',
           createdAt: serverTimestamp,
           cashfreeSessionId: null
+        });
+
+        t.update(evalRef, {
+          orderId,
+          orderBoundAt: serverTimestamp
         });
 
         if (attemptCreditRedeemed > 0 || clearStaleReservation) {
@@ -370,13 +437,48 @@ module.exports = async function handler(req, res, testDeps = {}) {
         };
       });
 
+      if (reservationResult.kind === 'evaluation_already_bound') {
+        createdOrderId = null;
+        return res.status(409).json({
+          error: 'This legal evaluation is already bound to another order. Please re-verify your Will before starting a new payment.',
+          code: 'ERR_EVALUATION_ALREADY_BOUND_TO_ORDER',
+          blockerCode: 'ERR_EVALUATION_ALREADY_BOUND_TO_ORDER',
+          canGenerateWill: false,
+          nonGoaReleaseApproved: false,
+          eligibleForCheckout: false
+        });
+      }
+      if (reservationResult.kind === 'evaluation_owner_mismatch') {
+        createdOrderId = null;
+        return res.status(403).json({
+          error: 'Legal evaluation record does not match your account or target Will.',
+          code: 'ERR_EVALUATION_OWNER_MISMATCH',
+          blockerCode: 'ERR_EVALUATION_OWNER_MISMATCH',
+          canGenerateWill: false,
+          nonGoaReleaseApproved: false,
+          eligibleForCheckout: false
+        });
+      }
+      if (reservationResult.kind === 'evaluation_not_found') {
+        createdOrderId = null;
+        return res.status(409).json({
+          error: 'Authoritative legal evaluation record was not found. Please re-verify your Will before payment.',
+          code: 'ERR_EVALUATION_NOT_FOUND',
+          blockerCode: 'ERR_EVALUATION_NOT_FOUND',
+          canGenerateWill: false,
+          nonGoaReleaseApproved: false,
+          eligibleForCheckout: false
+        });
+      }
       if (reservationResult.kind === 'reused') {
         createdOrderId = null;
         return res.status(200).json({
           payment_session_id: reservationResult.paymentSessionId,
           order_id: reservationResult.orderId,
           reused: true,
-          cfMode
+          cfMode,
+          eligibleForCheckout: true,
+          evaluationId: reservationResult.evaluationId || eligibility.evaluationId
         });
       }
       if (reservationResult.kind === 'initializing') {
@@ -452,7 +554,7 @@ module.exports = async function handler(req, res, testDeps = {}) {
     cashfreeOrderCreated = true;
     const cfResult = await cfResponse.json();
 
-    console.log(`[Order Created] requestId=${requestId}, uid=${auth.uid}, orderId=${orderId}, willId=${cleanWillId}, expectedAmount=${expectedAmount}, creditRedeemed=${creditRedeemed}, referredBy=${referredBy}`);
+    console.log(`[Order Created] requestId=${requestId}, uid=${auth.uid}, orderId=${orderId}, willId=${cleanWillId}, evaluationId=${eligibility.evaluationId}, expectedAmount=${expectedAmount}, creditRedeemed=${creditRedeemed}, referredBy=${referredBy}`);
 
     // Update pending order with confirmed Cashfree session ID
     await effectiveDb.collection('orders').doc(orderId).update({
@@ -462,7 +564,9 @@ module.exports = async function handler(req, res, testDeps = {}) {
     return res.status(200).json({
       payment_session_id: cfResult.payment_session_id,
       order_id: cfResult.order_id,
-      cfMode
+      cfMode,
+      eligibleForCheckout: true,
+      evaluationId: eligibility.evaluationId
     });
   } catch (error) {
     if (createdOrderId && !cashfreeRequestStarted) {
@@ -499,6 +603,12 @@ async function releaseFailedOrderReservation(db, admin, orderId, payerUid, reaso
         .digest('hex');
       orderReservationDoc = await t.get(db.collection('orderReservations').doc(reservationId));
     }
+    let evalRef = null;
+    let evalDoc = null;
+    if (order.willId && order.evaluationId) {
+      evalRef = db.collection('wills').doc(order.willId).collection('evaluations').doc(order.evaluationId);
+      evalDoc = await t.get(evalRef);
+    }
     if (order.status !== 'PENDING') return;
     t.update(orderRef, {
       status: 'FAILED',
@@ -513,6 +623,13 @@ async function releaseFailedOrderReservation(db, admin, orderId, payerUid, reaso
       t.delete(db.collection('orderReservations').doc(
         require('crypto').createHash('sha256').update(`${payerUid}\0${order.willId}`).digest('hex')
       ));
+    }
+    if (evalRef && evalDoc && evalDoc.exists && (evalDoc.data() || {}).orderId === orderId) {
+      t.update(evalRef, {
+        orderId: null,
+        lastFailedOrderId: orderId,
+        orderReleasedAt: admin.firestore.FieldValue.serverTimestamp()
+      });
     }
   });
 }

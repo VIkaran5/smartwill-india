@@ -2,15 +2,27 @@
 import { getState, rehydrateDraftForUser, flushLocalDraftSave, getDraftMetadata, bindDraftToAuthenticatedUser } from '../state/store.js';
 import { WizardController } from '../wizard/controller.js';
 import { showToast } from '../ui/toast.js';
+import { escapeHTML } from '../utils/sanitizer.js';
 import { logger } from './logger.js';
 import { t } from '../i18n/index.js';
 import { WILL_PRICE_INR } from '../config/constants.js';
 import { trackBeginCheckout } from './analytics.js';
 import { initAuthService } from './auth.js';
+import { assessCheckoutEligibility, derivePaidOrderStatus, buildSupportMailto } from './checkoutEligibility.js';
+
+let legalComplianceModule = null;
+async function getLegalComplianceService() {
+  if (!legalComplianceModule) {
+    legalComplianceModule = await import('./legalCompliance.js');
+  }
+  return legalComplianceModule;
+}
 
 let activeOrderSession = null;
 let activeOrderTimestamp = 0;
 let activeReturnRehydrateCleanup = null;
+let lastPrePaymentAssessment = null;
+let activeStep6EligibilityCheck = null;
 const SESSION_MAX_AGE_MS = 15 * 60 * 1000; // 15 minutes
 
 /**
@@ -50,6 +62,272 @@ export function canRestoreCheckoutStep(state, user = null) {
   return true;
 }
 
+function renderEligibilityBannerElement(bannerEl, { assessment, evaluation = null, willId = null, isPostPayment = false } = {}) {
+  if (!bannerEl) return;
+  if (!assessment) {
+    bannerEl.classList.add('hidden');
+    bannerEl.innerHTML = '';
+    return;
+  }
+
+  const isEligible = Boolean(assessment.eligibleForCheckout);
+  const evalId = assessment.evaluationId || evaluation?.evaluationId || null;
+  const effectiveWillId = willId || evaluation?.willId || null;
+  const orderId = assessment.orderId || null;
+  const blockerCode = assessment.blockerCode || null;
+
+  if (isEligible && !isPostPayment) {
+    bannerEl.classList.remove('hidden', 'eligibility-banner--blocked');
+    bannerEl.classList.add('eligibility-banner--verified');
+    bannerEl.innerHTML = `
+      <div class="eligibility-banner__title">✓ Legal Eligibility Verified</div>
+      <div>Your Will passed statutory compliance checks and is eligible for checkout &amp; PDF generation.</div>
+      ${evalId ? `<div class="eligibility-banner__meta"><span class="eligibility-banner__chip">Eval: ${escapeHTML(evalId)}</span></div>` : ''}
+    `;
+    return;
+  }
+
+  if (isEligible && isPostPayment) {
+    bannerEl.classList.add('hidden');
+    bannerEl.classList.remove('eligibility-banner--blocked', 'eligibility-banner--verified');
+    bannerEl.innerHTML = '';
+    return;
+  }
+
+  bannerEl.classList.remove('hidden', 'eligibility-banner--verified');
+  bannerEl.classList.add('eligibility-banner--blocked');
+  const blockersList = Array.isArray(assessment.blockers) && assessment.blockers.length > 0
+    ? `<ul style="margin:6px 0 0 18px; padding:0;">${assessment.blockers.slice(0, 4).map((b) => `<li>${escapeHTML(b)}</li>`).join('')}</ul>`
+    : '';
+  const chips = [
+    orderId ? `<span class="eligibility-banner__chip">Order: ${escapeHTML(orderId)}</span>` : '',
+    effectiveWillId ? `<span class="eligibility-banner__chip">Will: ${escapeHTML(effectiveWillId)}</span>` : '',
+    evalId ? `<span class="eligibility-banner__chip">Eval: ${escapeHTML(evalId)}</span>` : '',
+    blockerCode ? `<span class="eligibility-banner__chip">${escapeHTML(blockerCode)}</span>` : ''
+  ].filter(Boolean).join('');
+
+  bannerEl.innerHTML = `
+    <div class="eligibility-banner__title">${escapeHTML(assessment.title || 'Legal Review Required')}</div>
+    <div>${escapeHTML(assessment.message || 'Unresolved legal compliance requirements block Will generation.')}</div>
+    ${blockersList}
+    ${assessment.actionHint ? `<div class="mt-2 text-xs text-muted">${escapeHTML(assessment.actionHint)}</div>` : ''}
+    ${chips ? `<div class="eligibility-banner__meta">${chips}</div>` : ''}
+    <div class="eligibility-banner__actions">
+      ${!isPostPayment ? `<button type="button" id="recheckEligibilityBtn" class="btn btn-outline btn-sm">Re-check Eligibility</button>` : ''}
+      ${!isPostPayment ? `<button type="button" id="reviewDraftStep1Btn" class="btn btn-outline btn-sm">Review Draft Details</button>` : ''}
+      ${assessment.supportMailto ? `<a href="${escapeHTML(assessment.supportMailto)}" class="btn btn-outline btn-sm" style="text-decoration:none;">Email Support / Review</a>` : ''}
+    </div>
+  `;
+
+  if (!isPostPayment) {
+    const recheckBtn = bannerEl.querySelector('#recheckEligibilityBtn');
+    if (recheckBtn) {
+      recheckBtn.addEventListener('click', () => {
+        syncStep6EligibilityUI({ runServerCheck: true, force: true }).catch(() => {});
+      });
+    }
+    const reviewBtn = bannerEl.querySelector('#reviewDraftStep1Btn');
+    if (reviewBtn) {
+      reviewBtn.addEventListener('click', () => {
+        WizardController.goToStep(1);
+      });
+    }
+  }
+}
+
+function lockPayNowForBlockedEligibility(assessment) {
+  const payNowBtn = document.getElementById('payNowBtn');
+  if (!payNowBtn) return;
+  payNowBtn.disabled = true;
+  payNowBtn.dataset.eligibilityBlocked = 'true';
+  if (assessment?.blockerCode) {
+    payNowBtn.dataset.blockerCode = assessment.blockerCode;
+  }
+  payNowBtn.innerHTML = `<i data-lucide="alert-triangle"></i> <span>Checkout Paused — Legal Review Required</span>`;
+  if (window.lucide) window.lucide.createIcons();
+}
+
+export function renderPostPaymentEligibilityBanner(orderId = null, isCurrentOverride = null) {
+  const state = getState();
+  const resolvedOrderId = orderId ||
+    state?.paidOrderId ||
+    (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('sw_session_paid_order') : null) ||
+    (typeof localStorage !== 'undefined' ? localStorage.getItem('sw_last_paid_order_id') : null) ||
+    null;
+
+  let paidOrderMeta = resolvedOrderId ? { orderId: resolvedOrderId } : null;
+  const uid = (typeof window !== 'undefined' && window.currentUser) ? window.currentUser.uid : null;
+  if (uid && typeof localStorage !== 'undefined') {
+    try {
+      const cachedRaw = localStorage.getItem('sw_paid_order_' + uid);
+      if (cachedRaw) {
+        const cached = JSON.parse(cachedRaw);
+        if (cached && (!resolvedOrderId || !cached.orderId || cached.orderId === resolvedOrderId)) {
+          paidOrderMeta = {
+            ...cached,
+            orderId: resolvedOrderId || cached.orderId || null
+          };
+        }
+      }
+    } catch (e) {}
+  }
+  if (activeOrderSession && (!resolvedOrderId || activeOrderSession.order_id === resolvedOrderId)) {
+    paidOrderMeta = {
+      ...(paidOrderMeta || {}),
+      orderId: resolvedOrderId || activeOrderSession.order_id || null,
+      willId: paidOrderMeta?.willId || activeOrderSession.willId || null,
+      evaluationId: paidOrderMeta?.evaluationId || activeOrderSession.evaluationId || null
+    };
+  }
+
+  const isCurrent = typeof isCurrentOverride === 'boolean'
+    ? isCurrentOverride
+    : Boolean(
+        state?.legalEvaluation &&
+        state?.legalEvaluation?.isStale !== true &&
+        (state?.legalEvaluationLifecycle?.status === 'completed' || state?.legalEvaluationLifecycle?.status === 'evaluated') &&
+        Boolean(state?.legalEvaluation?.payloadDigest || state?.legalEvaluation?.snapshotHash)
+      );
+  const paidStatus = derivePaidOrderStatus(state, paidOrderMeta, isCurrent);
+
+  const postTitleEl = document.getElementById('postPaymentTitle') || document.querySelector('#postPaymentState h3');
+  if (postTitleEl) {
+    postTitleEl.textContent = paidStatus.title;
+  }
+
+  const bannerEl = document.getElementById('postPaymentEligibilityBanner');
+  if (paidStatus.status === 'VALIDATED') {
+    renderEligibilityBannerElement(bannerEl, {
+      assessment: { eligibleForCheckout: true },
+      isPostPayment: true
+    });
+  } else {
+    renderEligibilityBannerElement(bannerEl, {
+      assessment: {
+        eligibleForCheckout: false,
+        title: paidStatus.title,
+        message: paidStatus.message,
+        actionHint: 'No repeat payment is needed. Email support with your Order ID and Evaluation ID above.',
+        orderId: paidStatus.orderId,
+        evaluationId: paidStatus.evaluationId,
+        blockerCode: paidStatus.blockerCode || 'ERR_LEGAL_VERIFICATION_NEEDED',
+        supportMailto: paidStatus.supportMailto,
+        blockers: []
+      },
+      willId: paidStatus.willId,
+      isPostPayment: true
+    });
+  }
+  return paidStatus;
+}
+
+export async function syncStep6EligibilityUI({ runServerCheck = false, force = false } = {}) {
+  if (typeof document === 'undefined') return null;
+  const step6El = document.getElementById('step6');
+  if (!step6El && !document.getElementById('payNowBtn') && !document.getElementById('postPaymentState')) {
+    return null;
+  }
+
+  if (window.isPaymentUnlocked) {
+    return renderPostPaymentEligibilityBanner();
+  }
+
+  const state = getState();
+  const uid = (typeof window.currentUser !== 'undefined' && window.currentUser) ? window.currentUser.uid : null;
+  const currentWillId = state?.willId ||
+    (typeof localStorage !== 'undefined' ? localStorage.getItem('sw_current_will_id') : null) ||
+    (uid ? `will-${uid}` : null);
+  const preBanner = document.getElementById('prePaymentEligibilityBanner');
+
+  let lc = null;
+  try {
+    lc = await getLegalComplianceService();
+  } catch (lcErr) {
+    lc = null;
+  }
+
+  const isCurrent = Boolean(lc && typeof lc.isEvaluationCurrent === 'function' && lc.isEvaluationCurrent(state));
+  let evalPayload = state?.legalEvaluation || null;
+
+  if (runServerCheck && uid && (force || !evalPayload || !isCurrent || evalPayload.isProvisional === true)) {
+    const canCallToken = typeof window.currentUser?.getIdToken === 'function';
+    if (canCallToken) {
+      if (!activeStep6EligibilityCheck || force) {
+        activeStep6EligibilityCheck = (async () => {
+          try {
+            return await lc.evaluateWillLegalCompliance({ willData: getState(), force });
+          } catch (err) {
+            logger.warn('[Step 6 Eligibility Check] Non-blocking pre-check did not complete:', err?.message || err);
+            return null;
+          } finally {
+            activeStep6EligibilityCheck = null;
+          }
+        })();
+      }
+      const freshEval = await activeStep6EligibilityCheck;
+      if (freshEval) {
+        evalPayload = freshEval;
+      }
+    }
+  }
+
+  if (!evalPayload) {
+    if (preBanner) {
+      preBanner.classList.add('hidden');
+      preBanner.innerHTML = '';
+    }
+    resetPayNowBtn();
+    lastPrePaymentAssessment = null;
+    return null;
+  }
+
+  const latestIsCurrent = Boolean(lc && typeof lc.isEvaluationCurrent === 'function' && lc.isEvaluationCurrent(getState()));
+  if (!latestIsCurrent && !force && !runServerCheck) {
+    if (preBanner) {
+      preBanner.classList.add('hidden');
+      preBanner.innerHTML = '';
+    }
+    resetPayNowBtn();
+    lastPrePaymentAssessment = null;
+    return null;
+  }
+
+  const assessment = assessCheckoutEligibility(evalPayload, { willId: evalPayload.willId || currentWillId });
+  lastPrePaymentAssessment = assessment;
+  renderEligibilityBannerElement(preBanner, {
+    assessment,
+    evaluation: evalPayload,
+    willId: evalPayload.willId || currentWillId,
+    isPostPayment: false
+  });
+  if (assessment.eligibleForCheckout) {
+    resetPayNowBtn();
+  } else {
+    lockPayNowForBlockedEligibility(assessment);
+  }
+  return assessment;
+}
+
+let boundStepRenderedListener = null;
+let boundDraftRehydratedListener = null;
+
+function handleStepRenderedForEligibility(e) {
+  if (Number(e?.detail?.step) === 6) {
+    const searchParams = (typeof window !== 'undefined' && window.location && window.location.search)
+      ? new URLSearchParams(window.location.search)
+      : null;
+    const hasReturnOrderParam = Boolean(searchParams && (searchParams.get('order_id') || searchParams.get('download') === '1'));
+    syncStep6EligibilityUI({ runServerCheck: !hasReturnOrderParam && !window.isPaymentUnlocked }).catch(() => {});
+  }
+}
+
+function handleDraftRehydratedForEligibility() {
+  const step = Number(getState()?.currentStep || 1);
+  if (step === 6) {
+    syncStep6EligibilityUI({ runServerCheck: false }).catch(() => {});
+  }
+}
+
 export function initPaymentService() {
   const payNowBtn = document.getElementById('payNowBtn');
   // Bug #3 Fix: Defer checkReturnPayment until Firebase Auth has resolved.
@@ -58,6 +336,23 @@ export function initPaymentService() {
   waitForAuthThenCheckReturn().catch((err) => {
     logger.warn('[Payment] Return payment check skipped:', err && (err.message || err));
   });
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    if (boundStepRenderedListener) {
+      window.removeEventListener('smartwill_step_rendered', boundStepRenderedListener);
+    }
+    if (boundDraftRehydratedListener) {
+      window.removeEventListener('smartwill_draft_rehydrated', boundDraftRehydratedListener);
+    }
+    boundStepRenderedListener = handleStepRenderedForEligibility;
+    boundDraftRehydratedListener = handleDraftRehydratedForEligibility;
+    window.addEventListener('smartwill_step_rendered', boundStepRenderedListener);
+    window.addEventListener('smartwill_draft_rehydrated', boundDraftRehydratedListener);
+  }
+
+  if (Number(getState()?.currentStep || 1) === 6 || document.getElementById('step6')?.classList?.contains('active')) {
+    syncStep6EligibilityUI({ runServerCheck: false }).catch(() => {});
+  }
 
   if (payNowBtn) {
     payNowBtn.addEventListener('click', async () => {
@@ -94,21 +389,83 @@ export function initPaymentService() {
         return;
       }
 
+      const fallbackWillId = state?.willId ||
+        (typeof localStorage !== 'undefined' ? localStorage.getItem('sw_current_will_id') : null) ||
+        (uid ? ('will-' + uid) : null);
+      const preBanner = document.getElementById('prePaymentEligibilityBanner');
+
+      // Work Package A: Authoritative fail-closed legal + release eligibility gate BEFORE /api/create-order.
+      payNowBtn.innerHTML = `<i data-lucide="loader-2" class="spin"></i> Verifying Legal Eligibility...`;
+      if (window.lucide) window.lucide.createIcons();
+
+      let evalResult = null;
+      try {
+        const lc = await getLegalComplianceService();
+        evalResult = await lc.evaluateWillLegalCompliance({ willData: state, force: true });
+      } catch (evalErr) {
+        logger.error('Pre-payment legal evaluation failed closed:', evalErr);
+        activeOrderSession = null;
+        const failAssessment = assessCheckoutEligibility(null, { willId: fallbackWillId });
+        if (evalErr && typeof evalErr.message === 'string' && evalErr.message.trim()) {
+          failAssessment.message = evalErr.message.trim();
+        }
+        renderEligibilityBannerElement(preBanner, {
+          assessment: failAssessment,
+          willId: fallbackWillId,
+          isPostPayment: false
+        });
+        resetPayNowBtn();
+        showToast('error', failAssessment.title, failAssessment.message);
+        return;
+      }
+
+      const currentWillId = evalResult?.willId || fallbackWillId;
+      const eligibility = assessCheckoutEligibility(evalResult, { willId: currentWillId });
+      lastPrePaymentAssessment = eligibility;
+      renderEligibilityBannerElement(preBanner, {
+        assessment: eligibility,
+        evaluation: evalResult,
+        willId: currentWillId,
+        isPostPayment: false
+      });
+
+      if (!eligibility.eligibleForCheckout) {
+        logger.warn('Pre-payment gate blocked checkout:', {
+          willId: currentWillId,
+          evaluationId: eligibility.evaluationId,
+          blockerCode: eligibility.blockerCode
+        });
+        activeOrderSession = null;
+        lockPayNowForBlockedEligibility(eligibility);
+        showToast('error', eligibility.title, eligibility.message);
+        return;
+      }
+
       logger.info('Payment started');
       try {
         trackBeginCheckout(orderPrice);
       } catch (analyticsErr) {}
 
       try {
-        let sessionData = getValidActiveSession();
-
-        if (!sessionData) {
-          const currentWillId = (typeof localStorage !== 'undefined' ? localStorage.getItem('sw_current_will_id') : null) || (uid ? ('will-' + uid) : null);
-          sessionData = await createCashfreeOrderSession(customerName, customerEmail, customerPhone, uid, plan, currentWillId);
-          if (sessionData && sessionData.payment_session_id) {
-            activeOrderSession = sessionData;
-            activeOrderTimestamp = Date.now();
-          }
+        // Always hit /api/create-order after live legal verification so server-side
+        // Gate B revocation/re-checks and Pending-order idempotency run authoritatively.
+        const sessionData = await createCashfreeOrderSession(
+          customerName,
+          customerEmail,
+          customerPhone,
+          uid,
+          plan,
+          currentWillId,
+          eligibility.evaluationId
+        );
+        if (sessionData && sessionData.payment_session_id) {
+          activeOrderSession = {
+            ...sessionData,
+            willId: currentWillId,
+            evaluationId: sessionData.evaluationId || eligibility.evaluationId,
+            snapshotHash: evalResult?.snapshotHash || null
+          };
+          activeOrderTimestamp = Date.now();
         }
 
         if (sessionData && sessionData.payment_session_id) {
@@ -197,9 +554,35 @@ export function initPaymentService() {
           });
 
         } else {
-          resetPayNowBtn();
+          activeOrderSession = null;
+          const serverBlockerCode = sessionData && (sessionData.blockerCode || sessionData.code);
           const errMsg = (sessionData && sessionData.error) ? sessionData.error : 'Could not initialize Cashfree checkout.';
-          showToast('error', 'Payment Gateway Error', errMsg);
+          if (serverBlockerCode && sessionData?.eligibleForCheckout === false) {
+            const blockedAssessment = {
+              eligibleForCheckout: false,
+              blockerCode: serverBlockerCode,
+              evaluationId: eligibility?.evaluationId || null,
+              title: 'Checkout Paused — Compliance Verification Required',
+              message: errMsg,
+              actionHint: 'Resolve the compliance requirement or contact support before payment.',
+              supportMailto: buildSupportMailto({
+                willId: currentWillId,
+                evaluationId: eligibility?.evaluationId || null,
+                blockerCode: serverBlockerCode
+              }),
+              blockers: []
+            };
+            renderEligibilityBannerElement(preBanner, {
+              assessment: blockedAssessment,
+              willId: currentWillId,
+              isPostPayment: false
+            });
+            lockPayNowForBlockedEligibility(blockedAssessment);
+            showToast('error', blockedAssessment.title, errMsg);
+          } else {
+            resetPayNowBtn();
+            showToast('error', 'Payment Gateway Error', errMsg);
+          }
         }
       } catch (err) {
         logger.error('Cashfree checkout connection error', err);
@@ -222,6 +605,8 @@ export function resetPayNowBtn() {
   const payNowBtn = document.getElementById('payNowBtn');
   if (payNowBtn) {
     payNowBtn.disabled = false;
+    delete payNowBtn.dataset.eligibilityBlocked;
+    delete payNowBtn.dataset.blockerCode;
     const isNri = (typeof window !== 'undefined' && (sessionStorage.getItem('sw_nri_plan') === 'true' || new URLSearchParams(window.location.search).get('plan') === 'nri'));
     const btnText = isNri ? 'Pay ₹299 & Unlock NRI Legal Will PDF' : t('form.payBtn');
     payNowBtn.innerHTML = `<i data-lucide="lock"></i> <span data-i18n="form.payBtn">${btnText}</span>`;
@@ -251,14 +636,26 @@ function getApiBaseUrl() {
   return '';
 }
 
-export async function createCashfreeOrderSession(name, email, phone, uid, plan = 'standard', willId = null) {
+export async function createCashfreeOrderSession(name, email, phone, uid, plan = 'standard', willId = null, evaluationId = null) {
   const effectiveWillId = willId || (typeof localStorage !== 'undefined' ? localStorage.getItem('sw_current_will_id') : null) || (uid ? ('will-' + uid) : null);
+  const resolvedEvalId = (typeof evaluationId === 'string' && evaluationId.trim())
+    ? evaluationId.trim()
+    : (getState()?.legalEvaluation?.evaluationId || null);
   try {
     const headers = await getAuthHeaders();
+    const requestBody = {
+      name,
+      email,
+      phone,
+      uid,
+      plan,
+      willId: effectiveWillId,
+      ...(resolvedEvalId ? { evaluationId: resolvedEvalId } : {})
+    };
     const apiRes = await fetch(`${getApiBaseUrl()}/api/create-order`, {
       method: 'POST',
       headers: headers,
-      body: JSON.stringify({ name, email, phone, uid, plan, willId: effectiveWillId })
+      body: JSON.stringify(requestBody)
     });
 
     const rawText = await apiRes.text();
@@ -274,7 +671,16 @@ export async function createCashfreeOrderSession(name, email, phone, uid, plan =
       return data;
     } else {
       logger.error('Create-order API error', data);
-      return { error: data.error || 'Serverless function error' };
+      return {
+        error: data.error || 'Serverless function error',
+        code: data.code || null,
+        blockerCode: data.blockerCode || null,
+        reasonCode: data.reasonCode || null,
+        canGenerateWill: data.canGenerateWill === true,
+        nonGoaReleaseApproved: data.nonGoaReleaseApproved === true,
+        eligibleForCheckout: data.eligibleForCheckout === true,
+        jurisdictionStatus: data.jurisdictionStatus || null
+      };
     }
   } catch (e) {
     // Show exact error name + message so we can diagnose on Android
@@ -313,7 +719,10 @@ export async function verifyPaymentWithBackoff(orderId) {
 
       if (res.ok && data.is_paid) {
         logger.info('Payment verified');
-        unlockPostPaymentUI(orderId);
+        unlockPostPaymentUI(orderId, false, {
+          willId: data.willId || null,
+          evaluationId: data.evaluationId || null
+        });
         return true;
       } else if (attempt === delays.length - 1) {
         showToast('error', 'Payment Pending / Unverified', data.error || 'Payment status could not be confirmed. Please contact support.');
@@ -331,7 +740,7 @@ export async function verifyPaymentWithBackoff(orderId) {
   return false;
 }
 
-export function unlockPostPaymentUI(orderId, isSilent = false) {
+export function unlockPostPaymentUI(orderId, isSilent = false, orderMeta = null) {
   const prePaymentState = document.getElementById('prePaymentState');
   const postPaymentState = document.getElementById('postPaymentState');
   const txnIdEl = document.getElementById('txnId');
@@ -352,13 +761,40 @@ export function unlockPostPaymentUI(orderId, isSilent = false) {
       sessionStorage.setItem('sw_session_paid_order', orderId);
       localStorage.setItem('sw_last_paid_order_id', orderId);
       if (window.currentUser && window.currentUser.uid) {
-        localStorage.setItem('sw_paid_order_' + window.currentUser.uid, JSON.stringify({ orderId, status: 'PAID' }));
+        const cacheKey = 'sw_paid_order_' + window.currentUser.uid;
+        let existingCached = null;
+        try {
+          const existingRaw = localStorage.getItem(cacheKey);
+          if (existingRaw) {
+            const parsed = JSON.parse(existingRaw);
+            if (parsed && (!parsed.orderId || parsed.orderId === orderId)) {
+              existingCached = parsed;
+            }
+          }
+        } catch (e) {}
+        const sessionMatch = (activeOrderSession && activeOrderSession.order_id === orderId) ? activeOrderSession : null;
+        const resolvedWillId = orderMeta?.willId || existingCached?.willId || sessionMatch?.willId || null;
+        const resolvedEvalId = orderMeta?.evaluationId || existingCached?.evaluationId || sessionMatch?.evaluationId || null;
+        localStorage.setItem(cacheKey, JSON.stringify({
+          ...(existingCached || {}),
+          orderId,
+          status: 'PAID',
+          ...(resolvedWillId ? { willId: resolvedWillId } : {}),
+          ...(resolvedEvalId ? { evaluationId: resolvedEvalId } : {})
+        }));
       }
     } catch (e) {}
   }
-  logger.info('PDF unlocked');
+  const postStatus = renderPostPaymentEligibilityBanner(orderId);
+  logger.info('Post-payment UI updated', { orderId: orderId || null, status: postStatus?.status || 'UNKNOWN' });
   if (!isSilent) {
-    showToast('success', 'Payment Successful! 🎉', 'You have unlocked your official Will document. Download your PDF below.');
+    if (postStatus?.status === 'VALIDATED') {
+      showToast('success', 'Payment Successful! 🎉', 'You have unlocked your official Will document. Download your PDF below.');
+    } else if (postStatus?.status === 'BLOCKED') {
+      showToast('warning', 'Payment Recorded — Review Required', 'Your payment was recorded, but legal verification is required before download. Please do not pay again.');
+    } else {
+      showToast('success', 'Payment Recorded! 🎉', 'Click Download Will PDF below to run final statutory verification and download your Will.');
+    }
 
     // GA4 E-Commerce Purchase Conversion Event
     try {
@@ -653,10 +1089,18 @@ export async function checkPendingPaymentOnResume() {
  */
 export function resetPaymentState() {
   window.isPaymentUnlocked = false;
+  activeOrderSession = null;
+  activeOrderTimestamp = 0;
+  lastPrePaymentAssessment = null;
   const prePaymentState = document.getElementById('prePaymentState');
   const postPaymentState = document.getElementById('postPaymentState');
+  const postBanner = document.getElementById('postPaymentEligibilityBanner');
   if (prePaymentState) prePaymentState.classList.remove('hidden');
   if (postPaymentState) postPaymentState.classList.add('hidden');
+  if (postBanner) {
+    postBanner.classList.add('hidden');
+    postBanner.innerHTML = '';
+  }
 
   try {
     sessionStorage.removeItem('sw_session_paid_order');
@@ -669,6 +1113,7 @@ export function resetPaymentState() {
   } catch (e) {}
 
   resetPayNowBtn();
+  syncStep6EligibilityUI({ runServerCheck: false }).catch(() => {});
   showToast('info', 'Payment State Reset', 'You can now proceed to pay for a new Will.');
 }
 
@@ -679,3 +1124,4 @@ window.checkPendingPaymentOnResume = checkPendingPaymentOnResume;
 window.checkExistingPaidOrder = checkExistingPaidOrder;
 window.resetPaymentState = resetPaymentState;
 window.unlockPostPaymentUI = unlockPostPaymentUI;
+window.syncStep6EligibilityUI = syncStep6EligibilityUI;

@@ -9,10 +9,78 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
+const crypto = require('node:crypto');
 const { getValidatedCashfreeConfig } = require('../../api/_lib/middleware.js');
+const { canonicalizeWillSnapshot } = require('../../functions/willSnapshotSerializer.cjs');
 const createOrderHandler = require('../../api/create-order.js');
 const resolveCashfreeCheckoutMode = createOrderHandler.resolveCashfreeCheckoutMode;
 const verifyPaymentHandler = require('../../api/verify-payment.js');
+
+function buildEligibleCheckoutFixture(uid, willId, evaluationId = 'eval_valid_routing_001') {
+  const willData = {
+    userId: uid,
+    willId,
+    personal: {
+      fullName: 'António Fernandes',
+      gender: 'MALE',
+      dob: '1955-04-12',
+      religion: 'CHRISTIAN',
+      pob: 'Panaji, Goa',
+      maritalStatus: 'SINGLE'
+    },
+    familyStructure: { maritalStatus: 'SINGLE', children: [] },
+    assets: [{
+      id: 'ast-1',
+      type: 'Bank Account / FD',
+      desc: 'SBI Panaji Savings Account',
+      ownershipPercentage: 100,
+      ownershipType: 'SOLE_OWNERSHIP',
+      value: 1000000,
+      allocations: [{ beneficiaryId: 'ben-1', percentage: 100 }]
+    }],
+    debts: [],
+    hasNoEnforceableDebtsDeclared: true,
+    lifetimeGifts: [],
+    hasNoLifetimeGiftsDeclared: true,
+    collations: [],
+    hasNoCollationsDeclared: true,
+    beneficiaries: [{ id: 'ben-1', name: 'Maria Fernandes', relation: 'Sister' }],
+    executor: { name: 'Advocate Silva' },
+    witnesses: [{ name: 'Witness One' }, { name: 'Witness Two' }]
+  };
+  const canonical = canonicalizeWillSnapshot(willData);
+  const snapshotHash = crypto.createHash('sha256').update(canonical, 'utf8').digest('hex');
+  const evalData = {
+    evaluationId,
+    userId: uid,
+    willId,
+    orderId: null,
+    snapshotHash,
+    isProvisional: false,
+    canGenerateWill: true,
+    jurisdictionStatus: 'GOA_APPLICABLE',
+    jurisdiction: { status: 'GOA_APPLICABLE', blockers: [] },
+    personalLaw: { regime: 'GOA_CIVIL_CODE', requiresLegalReview: false, blockers: [] },
+    audit: { isExecutionReady: true, blockers: [] },
+    inheritanceCalculation: {
+      status: 'COMPLIANT',
+      mathematicalStatus: 'COMPLIANT',
+      requiresCounselVerification: false,
+      matrimonialDetermination: {
+        authority: 'SERVER_AUTHORITATIVE',
+        status: 'VERIFIED',
+        determinationId: 'det_routing_test_001',
+        verifiedAt: '2026-12-02T12:00:00.000Z',
+        evidenceRefs: [{ evidenceId: 'ev_routing_001', verificationId: 'ver_routing_001' }]
+      },
+      itemizedAssets: [
+        { id: 'ast-1', legalClass: 'INDIVIDUAL_SOLE_OWNERSHIP', testatorPercentage: 100, testatorValue: 1000000 }
+      ]
+    },
+    releaseGate: { nonGoaEnglishReleaseApproved: true, scope: 'GOA_SECTION_333_NOT_GATED' }
+  };
+  return { willData, evalData, evaluationId };
+}
 
 describe('G4-09 — Fail-Closed Cashfree SDK Mode Resolution', () => {
   it('maps validated Production configuration to Production SDK mode', () => {
@@ -406,6 +474,7 @@ describe('Review 50 — Actual Cashfree Environment Routing & Handlers', () => {
         update: vi.fn().mockResolvedValue({})
       };
 
+      const { willData, evalData, evaluationId } = buildEligibleCheckoutFixture('user_joseph_123', 'valid-will-id');
       const mockDb = {
         collection: vi.fn((col) => {
           if (col === 'orders') {
@@ -419,8 +488,16 @@ describe('Review 50 — Actual Cashfree Environment Routing & Handlers', () => {
               doc: vi.fn(() => ({
                 get: vi.fn().mockResolvedValue({
                   exists: true,
-                  data: () => ({ uid: 'user_joseph_123', fullName: "Dr. Joseph Patrick D'Souza-Fernandes" })
-                })
+                  data: () => JSON.parse(JSON.stringify(willData))
+                }),
+                collection: vi.fn(() => ({
+                  doc: vi.fn(() => ({
+                    get: vi.fn().mockResolvedValue({
+                      exists: true,
+                      data: () => JSON.parse(JSON.stringify(evalData))
+                    })
+                  }))
+                }))
               }))
             };
           }
@@ -432,10 +509,9 @@ describe('Review 50 — Actual Cashfree Environment Routing & Handlers', () => {
         }),
         runTransaction: vi.fn(async (fn) => {
           const mockTx = {
-            get: vi.fn().mockResolvedValue({
-              exists: false,
-              data: () => ({})
-            }),
+            get: vi.fn(async (ref) => (ref && typeof ref.get === 'function'
+              ? ref.get()
+              : { exists: false, data: () => ({}) })),
             update: vi.fn(),
             set: vi.fn()
           };
@@ -446,7 +522,7 @@ describe('Review 50 — Actual Cashfree Environment Routing & Handlers', () => {
       const req = {
         method: 'POST',
         headers: { origin: 'https://smartwill-preview.vercel.app' },
-        body: { willId: 'valid-will-id', name: 'Dr. Joseph Fernandes', phone: '9876543210' }
+        body: { willId: 'valid-will-id', evaluationId, name: 'Dr. Joseph Fernandes', phone: '9876543210' }
       };
       const res = makeMockRes();
 
@@ -486,7 +562,7 @@ describe('Review 50 — Actual Cashfree Environment Routing & Handlers', () => {
       const req = {
         method: 'POST',
         headers: { origin: 'https://preview.attacker.example' },
-        body: { willId: 'valid-will-id', name: 'Dr. Joseph Fernandes', phone: '9876543210' }
+        body: { willId: 'valid-will-id', evaluationId: 'eval_valid_routing_001', name: 'Dr. Joseph Fernandes', phone: '9876543210' }
       };
       const res = makeMockRes();
 
@@ -532,17 +608,37 @@ describe('Review 50 — Actual Cashfree Environment Routing & Handlers', () => {
         };
       });
       const mockDocRef = { set: vi.fn().mockResolvedValue({}), update: vi.fn().mockResolvedValue({}) };
+      const { willData, evalData, evaluationId } = buildEligibleCheckoutFixture('user_branch_123', 'valid-will-id');
       const mockDb = {
-        collection: vi.fn((col) => col === 'orders'
-          ? { doc: vi.fn(() => mockDocRef), where: vi.fn(() => makeChainableQuery()) }
-          : { doc: vi.fn(() => ({ get: vi.fn().mockResolvedValue({ exists: false }) })) }),
-        runTransaction: vi.fn(async (fn) => fn({ get: vi.fn().mockResolvedValue({ exists: false, data: () => ({}) }), update: vi.fn(), set: vi.fn() }))
+        collection: vi.fn((col) => {
+          if (col === 'orders') {
+            return { doc: vi.fn(() => mockDocRef), where: vi.fn(() => makeChainableQuery()) };
+          }
+          if (col === 'wills') {
+            return {
+              doc: vi.fn(() => ({
+                get: vi.fn().mockResolvedValue({ exists: true, data: () => JSON.parse(JSON.stringify(willData)) }),
+                collection: vi.fn(() => ({
+                  doc: vi.fn(() => ({
+                    get: vi.fn().mockResolvedValue({ exists: true, data: () => JSON.parse(JSON.stringify(evalData)) })
+                  }))
+                }))
+              }))
+            };
+          }
+          return { doc: vi.fn(() => ({ get: vi.fn().mockResolvedValue({ exists: false }) })) };
+        }),
+        runTransaction: vi.fn(async (fn) => fn({
+          get: vi.fn(async (ref) => (ref && typeof ref.get === 'function' ? ref.get() : { exists: false, data: () => ({}) })),
+          update: vi.fn(),
+          set: vi.fn()
+        }))
       };
 
       const req = {
         method: 'POST',
         headers: { origin: 'https://smartwill-india-git-feature-wp44-preview-215869-smartwillindia.vercel.app' },
-        body: { willId: 'valid-will-id', name: 'Kiran Reddy', phone: '9848012345' }
+        body: { willId: 'valid-will-id', evaluationId, name: 'Kiran Reddy', phone: '9848012345' }
       };
       const res = makeMockRes();
 
@@ -589,17 +685,37 @@ describe('Review 50 — Actual Cashfree Environment Routing & Handlers', () => {
         };
       });
       const mockDocRef = { set: vi.fn().mockResolvedValue({}), update: vi.fn().mockResolvedValue({}) };
+      const { willData, evalData, evaluationId } = buildEligibleCheckoutFixture('user_branch_456', 'valid-will-id');
       const mockDb = {
-        collection: vi.fn((col) => col === 'orders'
-          ? { doc: vi.fn(() => mockDocRef), where: vi.fn(() => makeChainableQuery()) }
-          : { doc: vi.fn(() => ({ get: vi.fn().mockResolvedValue({ exists: false }) })) }),
-        runTransaction: vi.fn(async (fn) => fn({ get: vi.fn().mockResolvedValue({ exists: false, data: () => ({}) }), update: vi.fn(), set: vi.fn() }))
+        collection: vi.fn((col) => {
+          if (col === 'orders') {
+            return { doc: vi.fn(() => mockDocRef), where: vi.fn(() => makeChainableQuery()) };
+          }
+          if (col === 'wills') {
+            return {
+              doc: vi.fn(() => ({
+                get: vi.fn().mockResolvedValue({ exists: true, data: () => JSON.parse(JSON.stringify(willData)) }),
+                collection: vi.fn(() => ({
+                  doc: vi.fn(() => ({
+                    get: vi.fn().mockResolvedValue({ exists: true, data: () => JSON.parse(JSON.stringify(evalData)) })
+                  }))
+                }))
+              }))
+            };
+          }
+          return { doc: vi.fn(() => ({ get: vi.fn().mockResolvedValue({ exists: false }) })) };
+        }),
+        runTransaction: vi.fn(async (fn) => fn({
+          get: vi.fn(async (ref) => (ref && typeof ref.get === 'function' ? ref.get() : { exists: false, data: () => ({}) })),
+          update: vi.fn(),
+          set: vi.fn()
+        }))
       };
 
       const req = {
         method: 'POST',
         headers: { origin: 'https://attacker.example' },
-        body: { willId: 'valid-will-id', name: 'Kiran Reddy', phone: '9848012345' }
+        body: { willId: 'valid-will-id', evaluationId, name: 'Kiran Reddy', phone: '9848012345' }
       };
       const res = makeMockRes();
 
@@ -636,7 +752,7 @@ describe('Review 50 — Actual Cashfree Environment Routing & Handlers', () => {
       const req = {
         method: 'POST',
         headers: { origin: 'https://smartwill-india-9nwdhqnqm-smartwillindia.vercel.app' },
-        body: { willId: 'valid-will-id', name: 'Kiran Reddy', phone: '9848012345' }
+        body: { willId: 'valid-will-id', evaluationId: 'eval_valid_routing_001', name: 'Kiran Reddy', phone: '9848012345' }
       };
       const res = makeMockRes();
 
@@ -690,6 +806,7 @@ describe('Review 50 — Actual Cashfree Environment Routing & Handlers', () => {
         update: vi.fn().mockResolvedValue({})
       };
 
+      const { willData, evalData, evaluationId } = buildEligibleCheckoutFixture('user_joseph_prod', 'valid-will-id');
       const mockDb = {
         collection: vi.fn((col) => {
           if (col === 'orders') {
@@ -703,8 +820,16 @@ describe('Review 50 — Actual Cashfree Environment Routing & Handlers', () => {
               doc: vi.fn(() => ({
                 get: vi.fn().mockResolvedValue({
                   exists: true,
-                  data: () => ({ uid: 'user_joseph_prod', fullName: 'Dr. Joseph Fernandes' })
-                })
+                  data: () => JSON.parse(JSON.stringify(willData))
+                }),
+                collection: vi.fn(() => ({
+                  doc: vi.fn(() => ({
+                    get: vi.fn().mockResolvedValue({
+                      exists: true,
+                      data: () => JSON.parse(JSON.stringify(evalData))
+                    })
+                  }))
+                }))
               }))
             };
           }
@@ -716,10 +841,9 @@ describe('Review 50 — Actual Cashfree Environment Routing & Handlers', () => {
         }),
         runTransaction: vi.fn(async (fn) => {
           const mockTx = {
-            get: vi.fn().mockResolvedValue({
-              exists: false,
-              data: () => ({})
-            }),
+            get: vi.fn(async (ref) => (ref && typeof ref.get === 'function'
+              ? ref.get()
+              : { exists: false, data: () => ({}) })),
             update: vi.fn(),
             set: vi.fn()
           };
@@ -730,7 +854,7 @@ describe('Review 50 — Actual Cashfree Environment Routing & Handlers', () => {
       const req = {
         method: 'POST',
         headers: { origin: 'https://www.smartwillindia.in' },
-        body: { willId: 'valid-will-id', name: 'Dr. Joseph Fernandes', phone: '9876543210' }
+        body: { willId: 'valid-will-id', evaluationId, name: 'Dr. Joseph Fernandes', phone: '9876543210' }
       };
       const res = makeMockRes();
 
@@ -962,6 +1086,7 @@ describe('Review 50 — Actual Cashfree Environment Routing & Handlers', () => {
         set: vi.fn().mockResolvedValue({}),
         update: vi.fn().mockResolvedValue({})
       };
+      const { willData, evalData } = buildEligibleCheckoutFixture('user_reuse_test', 'valid-will-id');
       return {
         collection: vi.fn((col) => {
           if (col === 'orders') {
@@ -982,8 +1107,16 @@ describe('Review 50 — Actual Cashfree Environment Routing & Handlers', () => {
               doc: vi.fn(() => ({
                 get: vi.fn().mockResolvedValue({
                   exists: true,
-                  data: () => ({ uid: 'user_reuse_test', fullName: 'Dr. Joseph Fernandes' })
-                })
+                  data: () => JSON.parse(JSON.stringify(willData))
+                }),
+                collection: vi.fn(() => ({
+                  doc: vi.fn(() => ({
+                    get: vi.fn().mockResolvedValue({
+                      exists: true,
+                      data: () => JSON.parse(JSON.stringify(evalData))
+                    })
+                  }))
+                }))
               }))
             };
           }
@@ -1035,7 +1168,7 @@ describe('Review 50 — Actual Cashfree Environment Routing & Handlers', () => {
       const req = {
         method: 'POST',
         headers: { origin: 'https://smartwill-preview.vercel.app' },
-        body: { willId: 'valid-will-id', name: 'Dr. Joseph Fernandes', phone: '9876543210' }
+        body: { willId: 'valid-will-id', evaluationId: 'eval_valid_routing_001', name: 'Dr. Joseph Fernandes', phone: '9876543210' }
       };
       const res = makeMockRes();
 
@@ -1082,7 +1215,7 @@ describe('Review 50 — Actual Cashfree Environment Routing & Handlers', () => {
       const req = {
         method: 'POST',
         headers: { origin: 'https://www.smartwillindia.in' },
-        body: { willId: 'valid-will-id', name: 'Dr. Joseph Fernandes', phone: '9876543210' }
+        body: { willId: 'valid-will-id', evaluationId: 'eval_valid_routing_001', name: 'Dr. Joseph Fernandes', phone: '9876543210' }
       };
       const res = makeMockRes();
 
@@ -1126,7 +1259,7 @@ describe('Review 50 — Actual Cashfree Environment Routing & Handlers', () => {
       const req = {
         method: 'POST',
         headers: { origin: 'https://smartwill-preview.vercel.app' },
-        body: { willId: 'valid-will-id', name: 'Dr. Joseph Fernandes', phone: '9876543210' }
+        body: { willId: 'valid-will-id', evaluationId: 'eval_valid_routing_001', name: 'Dr. Joseph Fernandes', phone: '9876543210' }
       };
       const res = makeMockRes();
 
@@ -1171,7 +1304,7 @@ describe('Review 50 — Actual Cashfree Environment Routing & Handlers', () => {
       const req = {
         method: 'POST',
         headers: { origin: 'https://www.smartwillindia.in' },
-        body: { willId: 'valid-will-id', name: 'Dr. Joseph Fernandes', phone: '9876543210' }
+        body: { willId: 'valid-will-id', evaluationId: 'eval_valid_routing_001', name: 'Dr. Joseph Fernandes', phone: '9876543210' }
       };
       const res = makeMockRes();
 

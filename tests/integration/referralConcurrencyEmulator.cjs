@@ -10,6 +10,8 @@ process.env.NODE_ENV = 'test';
 const fs = require('node:fs');
 const path = require('node:path');
 const admin = require('firebase-admin');
+const crypto = require('node:crypto');
+const { canonicalizeWillSnapshot } = require('../../functions/willSnapshotSerializer.cjs');
 
 if (!process.env.FIRESTORE_EMULATOR_HOST) {
   throw new Error('FIRESTORE_EMULATOR_HOST is required; refusing to run against production.');
@@ -53,11 +55,83 @@ function createTransactionBarrier(baseDb, expectedTransactions = 2) {
   };
 }
 
+let emulatorEvalCounter = 0;
+
+async function ensureEligibleWillAndEval(uid, willId, evaluationId = null) {
+  const resolvedEvalId = evaluationId || `eval_${willId}_${++emulatorEvalCounter}`;
+  const willData = {
+    userId: uid,
+    willId,
+    personal: {
+      fullName: 'Referral Test User',
+      gender: 'MALE',
+      dob: '1955-04-12',
+      religion: 'CHRISTIAN',
+      pob: 'Panaji, Goa',
+      maritalStatus: 'SINGLE'
+    },
+    familyStructure: { maritalStatus: 'SINGLE', children: [] },
+    assets: [{
+      id: 'ast-1',
+      type: 'Bank Account / FD',
+      desc: 'SBI Panaji Savings Account',
+      ownershipPercentage: 100,
+      ownershipType: 'SOLE_OWNERSHIP',
+      value: 1000000,
+      allocations: [{ beneficiaryId: 'ben-1', percentage: 100 }]
+    }],
+    debts: [],
+    hasNoEnforceableDebtsDeclared: true,
+    lifetimeGifts: [],
+    hasNoLifetimeGiftsDeclared: true,
+    collations: [],
+    hasNoCollationsDeclared: true,
+    beneficiaries: [{ id: 'ben-1', name: 'Maria Fernandes', relation: 'Sister' }],
+    executor: { name: 'Advocate Silva' },
+    witnesses: [{ name: 'Witness One' }, { name: 'Witness Two' }]
+  };
+  const canonical = canonicalizeWillSnapshot(willData);
+  const snapshotHash = crypto.createHash('sha256').update(canonical, 'utf8').digest('hex');
+  const evalData = {
+    evaluationId: resolvedEvalId,
+    userId: uid,
+    willId,
+    orderId: null,
+    snapshotHash,
+    isProvisional: false,
+    canGenerateWill: true,
+    jurisdictionStatus: 'GOA_APPLICABLE',
+    jurisdiction: { status: 'GOA_APPLICABLE', blockers: [] },
+    personalLaw: { regime: 'GOA_CIVIL_CODE', requiresLegalReview: false, blockers: [] },
+    audit: { isExecutionReady: true, blockers: [] },
+    inheritanceCalculation: {
+      status: 'COMPLIANT',
+      mathematicalStatus: 'COMPLIANT',
+      requiresCounselVerification: false,
+      matrimonialDetermination: {
+        authority: 'SERVER_AUTHORITATIVE',
+        status: 'VERIFIED',
+        determinationId: `det_${willId}`,
+        verifiedAt: '2026-12-02T12:00:00.000Z',
+        evidenceRefs: [{ evidenceId: `ev_${willId}`, verificationId: `ver_${willId}` }]
+      },
+      itemizedAssets: [
+        { id: 'ast-1', legalClass: 'INDIVIDUAL_SOLE_OWNERSHIP', testatorPercentage: 100, testatorValue: 1000000 }
+      ]
+    },
+    releaseGate: { nonGoaEnglishReleaseApproved: true, scope: 'GOA_SECTION_333_NOT_GATED' }
+  };
+  await db.collection('wills').doc(willId).set(willData);
+  await db.collection('wills').doc(willId).collection('evaluations').doc(resolvedEvalId).set(evalData);
+  return resolvedEvalId;
+}
+
 async function reset(uid) {
   // Delete only this suite's uniquely named test user's records. Never wipe
   // unrelated data from a developer's shared local Firestore Emulator.
   const ordersSnap = await db.collection('orders').where('uid', '==', uid).get();
   const reservationsSnap = await db.collection('orderReservations').where('uid', '==', uid).get();
+  const willsSnap = await db.collection('wills').where('userId', '==', uid).get();
   const batch = db.batch();
   for (const orderDoc of ordersSnap.docs) {
     batch.delete(orderDoc.ref);
@@ -66,16 +140,23 @@ async function reset(uid) {
     batch.delete(db.collection('auditLogs').doc(`credit_reservation_${orderDoc.id}`));
   }
   for (const reservationDoc of reservationsSnap.docs) batch.delete(reservationDoc.ref);
+  for (const willDoc of willsSnap.docs) {
+    const evalsSnap = await willDoc.ref.collection('evaluations').get();
+    for (const evalDoc of evalsSnap.docs) batch.delete(evalDoc.ref);
+    batch.delete(willDoc.ref);
+  }
   batch.delete(db.collection('users').doc(uid));
   batch.delete(db.collection('referralCredits').doc(uid));
   await batch.commit();
 }
 
 async function createOrder(uid, willId, cashfreeBehavior = 'success', tracker = null, dbOverride = db) {
+  const evaluationId = await ensureEligibleWillAndEval(uid, willId);
   const req = makeReq({
     name: 'Referral Test User',
     phone: '9876543210',
-    willId
+    willId,
+    evaluationId
   });
   const res = makeRes();
   await createOrderHandler(req, res, {
@@ -98,7 +179,7 @@ async function createOrder(uid, willId, cashfreeBehavior = 'success', tracker = 
       };
     }
   });
-  return { res, orderId: res.body?.order_id };
+  return { res, orderId: res.body?.order_id, evaluationId };
 }
 
 async function settleOrder(uid, orderId) {
@@ -144,6 +225,25 @@ async function main() {
   assert.equal(b.res.statusCode, 200);
   const orderA = (await db.collection('orders').doc(a.orderId).get()).data();
   const orderB = (await db.collection('orders').doc(b.orderId).get()).data();
+  const boundEvalA = (await db.collection('wills').doc('will-race-A').collection('evaluations').doc(a.evaluationId).get()).data();
+  const boundEvalB = (await db.collection('wills').doc('will-race-B').collection('evaluations').doc(b.evaluationId).get()).data();
+  assert.equal(boundEvalA.orderId, a.orderId, 'order A must bind evaluation A.orderId in Firestore');
+  assert.equal(boundEvalB.orderId, b.orderId, 'order B must bind evaluation B.orderId in Firestore');
+
+  // Replaying already-bound evaluation A must fail closed with 409 ERR_EVALUATION_ALREADY_BOUND_TO_ORDER (0 Cashfree calls)
+  let replayCfCalls = 0;
+  const replayReq = makeReq({ name: 'Referral Test User', phone: '9876543210', willId: 'will-race-A', evaluationId: a.evaluationId });
+  const replayRes = makeRes();
+  await createOrderHandler(replayReq, replayRes, {
+    db,
+    skipRateLimit: true,
+    verifyAuth: async () => ({ uid, email: `${uid}@example.test` }),
+    cashfree: { appId: 'TEST_emulator-app', secretKey: 'emulator-secret' },
+    fetch: async () => { replayCfCalls++; return { ok: true, json: async () => ({}) }; }
+  });
+  assert.equal(replayRes.statusCode, 409, 'replaying bound evaluationId must return HTTP 409');
+  assert.equal(replayRes.body?.code, 'ERR_EVALUATION_ALREADY_BOUND_TO_ORDER');
+  assert.equal(replayCfCalls, 0, 'bound evaluation replay must not call Cashfree');
   assert.equal(orderA.creditRedeemed + orderB.creditRedeemed, 50, 'only one order may reserve ₹50');
   assert.equal([orderA.expectedAmount, orderB.expectedAmount].sort((x, y) => x - y).join(','), '249,299');
   const creditAfterCreate = (await db.collection('referralCredits').doc(uid).get()).data();
@@ -211,6 +311,8 @@ async function main() {
   assert.equal(released.creditPendingOrderId, null);
   const failedReservationDocs = await db.collection('orderReservations').where('uid', '==', failUid).get();
   assert.equal(failedReservationDocs.size, 0, 'definitive Cashfree rejection must release the user-Will reservation');
+  const releasedEval = (await db.collection('wills').doc('will-gateway-fail').collection('evaluations').doc(failed.evaluationId).get()).data();
+  assert.equal(releasedEval.orderId, null, 'definitive Cashfree 4xx rejection must release evaluation.orderId for retry');
   console.log('PASS TEST 3: Cashfree initialization failure releases only its own reservations');
 
   // TEST 4: Settlement refuses a credit reservation owned by another order.
