@@ -26,25 +26,223 @@ import { classifyGoaJurisdiction, JURISDICTION_STATUS } from '../legal/goaJurisd
 
 export let activeDraftLang = 'en';
 
+function buildExecutorKycLine(name, relation, father, age, address, fallbackRelation, labels) {
+  const relText = relation || fallbackRelation;
+  const parts = [`${name}${relText ? ` (${relText})` : ''}`];
+  if (father) parts.push(`${labels.parentPrefix} ${father}`);
+  if (age) parts.push(`${labels.agePrefix} ${age} ${labels.ageSuffix}`.trim());
+  if (address) parts.push(`${labels.addressPrefix} ${address}`);
+  return parts.join(', ');
+}
+
+/**
+ * Validates an allocation row array against named beneficiaries and returns
+ * ordered normalized items only when positive shares sum to 100% (±0.01).
+ */
+function validateAllocationRows(rows, beneficiaries) {
+  const namedBens = Array.isArray(beneficiaries)
+    ? beneficiaries.filter(b => b && b.name && String(b.name).trim())
+    : [];
+  if (namedBens.length === 0 || !Array.isArray(rows) || rows.length === 0) return null;
+
+  const benById = new Map();
+  const benOrderById = new Map();
+  namedBens.forEach((b, index) => {
+    if (b.id !== undefined && b.id !== null && String(b.id) !== '') {
+      const key = String(b.id);
+      benById.set(key, b);
+      benOrderById.set(key, index);
+    }
+  });
+
+  const seen = new Set();
+  const items = [];
+  let total = 0;
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') return null;
+    const benId = String(row.beneficiaryId ?? '');
+    const ben = benById.get(benId);
+    const pct = Number(row.percentage);
+    if (!ben || seen.has(benId) || !Number.isFinite(pct) || pct <= 0 || pct > 100) {
+      return null;
+    }
+    seen.add(benId);
+    total += pct;
+    items.push({ beneficiary: ben, percentage: pct });
+  }
+  if (Math.abs(total - 100) > 0.01) return null;
+  items.sort((a, b) => (benOrderById.get(String(a.beneficiary.id)) ?? 0) - (benOrderById.get(String(b.beneficiary.id)) ?? 0));
+  return items;
+}
+
+/**
+ * Resolves explicit residuary allocations strictly from `willData.residuary.allocations`.
+ * Returns null whenever no valid explicit 100% residuary instruction exists so the
+ * preview never infers equal shares or sole-beneficiary devolution.
+ */
+function resolveExplicitResiduaryAllocations(residuary, beneficiaries) {
+  if (!residuary || !Array.isArray(residuary.allocations)) return null;
+  const items = validateAllocationRows(residuary.allocations, beneficiaries);
+  return items ? { source: 'RESIDUARY', items } : null;
+}
+
+/**
+ * Resolves an unambiguous securities distribution ratio strictly from asset-level
+ * securities holdings. Never falls back to residuary allocations or guesses splits.
+ */
+function resolveSecuritiesDistributionRatio(assets, beneficiaries) {
+  const securitiesRegex = /\b(demat|share|shares|stock|stocks|equity|equities|mutual\s*fund|bond|debenture|securities|etf|nsdl|cdsl)\b/i;
+  const securitiesAssets = (Array.isArray(assets) ? assets : []).filter(a => {
+    const typeText = String(a?.type || '');
+    const descText = String(a?.desc || '');
+    return securitiesRegex.test(typeText) || securitiesRegex.test(descText);
+  });
+  if (securitiesAssets.length === 0) return null;
+
+  const firstItems = validateAllocationRows(securitiesAssets[0]?.allocations, beneficiaries);
+  if (!firstItems) return null;
+
+  const sigOf = (items) => items
+    .map(item => `${String(item.beneficiary.id)}:${item.percentage}`)
+    .sort()
+    .join('|');
+  const firstSig = sigOf(firstItems);
+
+  for (let i = 1; i < securitiesAssets.length; i += 1) {
+    const nextItems = validateAllocationRows(securitiesAssets[i]?.allocations, beneficiaries);
+    if (!nextItems || sigOf(nextItems) !== firstSig) return null;
+  }
+
+  return {
+    items: firstItems,
+    ratioStr: firstItems.map(item => item.percentage).join(':')
+  };
+}
+
+function hasGoaOrDamanIndicators(p = {}) {
+  const rawAddr = `${p.addressLine1 || ''} ${p.addressLine2 || ''} ${p.addressCity || ''} ${p.addressState || ''}`.toLowerCase();
+  const rawPob = `${p.pob || ''} ${p.placeOfBirth || ''}`.toLowerCase();
+  const geoKeywords = ['goa', 'margao', 'panaji', 'vasco', 'mapusa', 'daman', 'diu'];
+  const hasGeoMention = geoKeywords.some(k => rawAddr.includes(k) || rawPob.includes(k));
+  return hasGeoMention || Boolean(
+    p.hasGoaAncestryClaim ||
+    p.hasGoaProperty ||
+    p.isDamanOrDiuConnection ||
+    p.pre1961PortugueseRegime === true ||
+    p.parentsPortugueseRegime !== undefined ||
+    p.parentsCivilCode1867 !== undefined ||
+    p.parentsRestOfIndiaGoverned !== undefined ||
+    p.statutoryElectionClauseD ||
+    p.statutoryElectionGoa ||
+    p.tenYearResidencyClaim ||
+    p.marriageToGoanClaim ||
+    p.isAdopted ||
+    p.clauseAEvidence || p.clauseBEvidence || p.clauseCEvidence ||
+    p.clauseDEvidence || p.clauseEEvidence || p.clauseFEvidence || p.clauseGEvidence ||
+    p.pre1961Evidence || p.parentsCivilCodeEvidence || p.parentsRestOfIndiaEvidence ||
+    p.adoptionEvidence || p.foundlingEvidence || p.citizenshipEvidence ||
+    p.postingEvidence || p.electionEvidence || p.permanentResidenceEvidence ||
+    (p.jurisdictionEvidence && Object.keys(p.jurisdictionEvidence).length > 0)
+  );
+}
+
+function resolveExplicitTrustees(trusteeData) {
+  if (!trusteeData || typeof trusteeData !== 'object') {
+    return { primary: '', alternate: '' };
+  }
+  const primary = escapeHTML(String(trusteeData.primaryName || trusteeData.primary || trusteeData.name || '')).trim();
+  const alternate = escapeHTML(String(trusteeData.alternateName || trusteeData.alternate || '')).trim();
+  return { primary, alternate };
+}
+
+function renderGoaDisabledPreviewNotice(jur, lang, safeFullName) {
+  const isUndetermined = jur?.status === JURISDICTION_STATUS.GOA_STATUS_UNDETERMINED;
+  const clauseText = escapeHTML(jur?.statutoryClause || 'Goa Act 23 of 2016 (Section 1(4))');
+  const regionalBanner = renderDeferredRegionalBanner(lang);
+  const localizedHeading = isUndetermined
+    ? (lang === 'te'
+      ? 'గోవా న్యాయపరిధి ధృవీకరణ అవసరం — ప్రివ్యూ నిలిపివేయబడింది'
+      : lang === 'hi'
+        ? 'गोवा क्षेत्राधिकार सत्यापन आवश्यक — पूर्वावलोकन अक्षम'
+        : 'GOA JURISDICTION VERIFICATION REQUIRED — PREVIEW DISABLED')
+    : (lang === 'te'
+      ? 'గోవా వారసత్వ చట్టం ప్రివ్యూ పరిమితి గమనిక (Preview Disabled)'
+      : lang === 'hi'
+        ? 'गोवा उत्तराधिकार अधिनियम पूर्वावलोकन सीमा सूचना (Preview Disabled)'
+        : 'GOA STATUTORY WILL PREVIEW NOT YET AVAILABLE');
+  const localizedDetail = isUndetermined
+    ? (lang === 'te'
+      ? 'గోవా చిరునామా లేదా సూచికలు గుర్తించబడినప్పటికీ వర్తించే చట్టం ఇంకా ధృవీకరించబడలేదు. ధృవీకరించబడని భారతీయ వారసత్వ చట్టం 1925 నమూనాను చూపకుండా ఉండేందుకు ప్రివ్యూ నిలిపివేయబడింది. తుది విల్ రూపకల్పన న్యాయపరిధి ధృవీకరణ పూర్తయ్యే వరకు నిలిపివేయబడుతుంది.'
+      : lang === 'hi'
+        ? 'गोवा पता या संकेतक पाए गए हैं, किंतु लागू उत्तराधिकार कानून अभी सत्यापित नहीं है। असत्यापित भारतीय उत्तराधिकार अधिनियम 1925 का प्रारूप न दिखाने के लिए पूर्वावलोकन अक्षम किया गया है। क्षेत्राधिकार सत्यापन पूर्ण होने तक अंतिम वसीयत निर्माण अवरुद्ध रहेगा।'
+        : 'Goa address or statutory indicators were detected, and the governing succession regime has not yet been authoritatively verified. Client-side non-Goa Will preview is disabled so an unverified Indian Succession Act, 1925 draft is not displayed; Final Will generation remains blocked until jurisdiction verification completes.')
+    : (lang === 'te'
+      ? 'భారతీయ వారసత్వ చట్టం 1925 నమూనా ప్రివ్యూ గోవా ఎస్టేట్‌లకు నిలిపివేయబడింది, తద్వారా తప్పనిసరి లెజిటైమ్, కొలేషన్ లేదా వైవాహిక ఆస్తి నియమాలపై తప్పుదోవ పట్టించే సమాచారం కనిపించదు. వర్తించే పత్రం మరియు అమలు అవసరాలు అధికారిక న్యాయ మూల్యాంకనం మరియు చట్టబద్ధమైన ధృవీకరణకు లోబడి ఉంటాయి.'
+      : lang === 'hi'
+        ? 'भारतीय उत्तराधिकार अधिनियम 1925 का प्रारूप पूर्वावलोकन गोवा संपत्तियों के लिए अक्षम किया गया है ताकि वैधानिक लेजिटाइम, कोलेशन या वैधानिक नियमों के बारे में कोई भ्रामक जानकारी न दिखे। लागू दस्तावेज़ और निष्पादन आवश्यकताएँ आधिकारिक विधिक मूल्यांकन और सत्यापन के अधीन हैं।'
+        : 'The client-side Indian Succession Act, 1925 draft preview is disabled for Goa estates so it cannot misrepresent forced legitime, collation, matrimonial community-property rules, or Goa statutory requirements. The applicable instrument and execution requirements remain subject to authoritative legal evaluation and verification.');
+  const advisoryBanner = isUndetermined
+    ? `
+      <div class="statutory-advisory-banner" style="background: #fef2f2; border: 1.5px solid #dc2626; color: #991b1b; padding: 12pt 14pt; border-radius: 6px; margin-bottom: 12pt; font-size: 9pt; line-height: 1.55;">
+        <strong>STATUTORY ADVISORY &mdash; JURISDICTION VERIFICATION REQUIRED (PREVIEW DISABLED):</strong> Goa address or indicators detected. Under <em>Jose Paulo Coutinho v. Maria Luiza Valentina Pereira</em> (2019 20 SCC 85), official statutory evidence verification is mandatory to establish whether Goa Act 23 of 2016 or the Indian Succession Act, 1925 governs. Non-Goa draft preview is suppressed until verification; Final Will generation remains blocked until verified.
+      </div>`
+    : `
+      <div class="statutory-advisory-banner" style="background: #fffbeb; border: 1.5px solid #d97706; color: #92400e; padding: 12pt 14pt; border-radius: 6px; margin-bottom: 12pt; font-size: 9pt; line-height: 1.55;">
+        <strong>GOA STATUTORY REGIME NOTICE (Goa Act 23 of 2016):</strong> Indicators under the Goa Succession, Special Notaries and Inventory Proceeding Act, 2012 (${clauseText}) were detected. Client-side preview is disabled; whether a Section 333 Open Will deed or another statutory instrument applies, along with forced legitime, collation, matrimonial-regime, and execution requirements, remain subject to authoritative legal evaluation and verification.
+      </div>`;
+  const testatorLine = safeFullName ? `<p style="margin: 6pt 0 0 0;"><strong>Testator:</strong> ${safeFullName}</p>` : '';
+
+  return `
+    ${regionalBanner}
+    <div class="legal-paper-preview goa-preview-disabled">
+      ${advisoryBanner}
+      <div class="goa-preview-limitation-notice" style="background: #f8fafc; border: 1px solid #cbd5e1; color: #1e293b; padding: 14pt; border-radius: 6px; font-size: 9.2pt; line-height: 1.6;">
+        <h3 style="margin: 0 0 6pt 0; font-size: 11pt; color: ${isUndetermined ? '#991b1b' : '#92400e'};">${localizedHeading}</h3>
+        <p style="margin: 0;">${localizedDetail}</p>
+        ${testatorLine}
+      </div>
+    </div>
+  `;
+}
+
+function renderDeferredRegionalBanner(lang) {
+  if (lang === 'te') {
+    return `
+      <div class="statutory-advisory-banner regional-pdf-deferred-banner" style="background: #fff7ed; border: 1.5px solid #ea580c; color: #9a3412; padding: 9pt 12pt; border-radius: 6px; margin-bottom: 12pt; font-size: 8.5pt; line-height: 1.5;">
+        <strong>PREVIEW ONLY &mdash; TELUGU PDF GENERATION DEFERRED (సమీక్ష ప్రివ్యూ మాత్రమే):</strong> Official paid PDF generation in Telugu is currently unavailable and temporarily deferred. Step 6 downloads are currently enabled in <strong>Legal English</strong> only.
+      </div>
+    `;
+  }
+  if (lang === 'hi') {
+    return `
+      <div class="statutory-advisory-banner regional-pdf-deferred-banner" style="background: #fff7ed; border: 1.5px solid #ea580c; color: #9a3412; padding: 9pt 12pt; border-radius: 6px; margin-bottom: 12pt; font-size: 8.5pt; line-height: 1.5;">
+        <strong>PREVIEW ONLY &mdash; HINDI PDF GENERATION DEFERRED (केवल समीक्षा पूर्वावलोकन):</strong> Official paid PDF generation in Hindi is currently unavailable and temporarily deferred. Step 6 downloads are currently enabled in <strong>Legal English</strong> only.
+      </div>
+    `;
+  }
+  return '';
+}
+
 /**
  * Generates the complete legal draft HTML based on requested language and current state
  */
 export function renderDraftContent(willData, lang = 'en') {
-  const p = willData.personal || {};
+  const safeWillData = (willData && typeof willData === 'object') ? willData : {};
+  const p = safeWillData.personal || {};
   const fullAddress = buildCleanAddress(p);
   const safeFullName = escapeHTML(p.fullName || '').trim();
   const idStr = (p.govtIdType && p.govtIdDigits) ? `${escapeHTML(p.govtIdType)} Ending in XXXX-${escapeHTML(p.govtIdDigits)}` : '';
-  const execName = escapeHTML((willData.executor && willData.executor.name) || '').trim();
-  const execRel = escapeHTML((willData.executor && willData.executor.relation) || '').trim();
-  const execFather = escapeHTML((willData.executor && willData.executor.fatherName) || '').trim();
-  const execAddress = escapeHTML((willData.executor && willData.executor.address) || '').trim();
-  const execAge = escapeHTML(String((willData.executor && willData.executor.age) || '')).trim();
+  const execName = escapeHTML((safeWillData.executor && safeWillData.executor.name) || '').trim();
+  const execRel = escapeHTML((safeWillData.executor && safeWillData.executor.relation) || '').trim();
+  const execFather = escapeHTML((safeWillData.executor && safeWillData.executor.fatherName) || '').trim();
+  const execAddress = escapeHTML((safeWillData.executor && safeWillData.executor.address) || '').trim();
+  const execAge = escapeHTML(String((safeWillData.executor && safeWillData.executor.age) || '')).trim();
 
-  const altExecName = escapeHTML((willData.executor && willData.executor.alternateName) || '').trim();
-  const altExecRel = escapeHTML((willData.executor && willData.executor.alternateRelation) || '').trim();
-  const altExecFather = escapeHTML((willData.executor && willData.executor.altFatherName) || '').trim();
-  const altExecAddress = escapeHTML((willData.executor && willData.executor.altAddress) || '').trim();
-  const altExecAge = escapeHTML(String((willData.executor && willData.executor.altAge) || '')).trim();
+  const altExecName = escapeHTML((safeWillData.executor && safeWillData.executor.alternateName) || '').trim();
+  const altExecRel = escapeHTML((safeWillData.executor && safeWillData.executor.alternateRelation) || '').trim();
+  const altExecFather = escapeHTML((safeWillData.executor && safeWillData.executor.altFatherName) || '').trim();
+  const altExecAddress = escapeHTML((safeWillData.executor && safeWillData.executor.altAddress) || '').trim();
+  const altExecAge = escapeHTML(String((safeWillData.executor && safeWillData.executor.altAge) || '')).trim();
 
   const execDetails = {
     father: execFather,
@@ -55,45 +253,43 @@ export function renderDraftContent(willData, lang = 'en') {
     altAge: altExecAge
   };
 
-  const assets = Array.isArray(willData.assets) ? willData.assets : [];
-  const beneficiaries = Array.isArray(willData.beneficiaries) ? willData.beneficiaries : [];
+  const assets = Array.isArray(safeWillData.assets) ? safeWillData.assets : [];
+  const beneficiaries = Array.isArray(safeWillData.beneficiaries) ? safeWillData.beneficiaries : [];
+  const residuary = (safeWillData.residuary && typeof safeWillData.residuary === 'object') ? safeWillData.residuary : null;
+  const trustees = resolveExplicitTrustees(safeWillData.trustees || safeWillData.trustee);
   const now = new Date();
   const currentDate = now.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' });
 
   // Statutory Jurisdiction Awareness (Jose Paulo Coutinho v. Maria Luiza Valentina Pereira, 2019 20 SCC 85)
-  const jur = classifyGoaJurisdiction(p, p.authenticatedServerContext || willData.authenticatedServerContext);
-  let statutoryBanner = '';
-  if (jur.status === JURISDICTION_STATUS.GOA_STATUS_UNDETERMINED) {
-    statutoryBanner = `
-      <div class="statutory-advisory-banner" style="background: #fef2f2; border: 1.5px solid #dc2626; color: #991b1b; padding: 10pt 14pt; border-radius: 6px; margin-bottom: 14pt; font-size: 8.5pt; line-height: 1.5;">
-        <strong>STATUTORY ADVISORY &mdash; JURISDICTION VERIFICATION REQUIRED:</strong> Goa address or indicators detected. Under <em>Jose Paulo Coutinho v. Maria Luiza Valentina Pereira</em> (2019 20 SCC 85), official statutory evidence verification is mandatory to establish whether Goa Act 23 of 2016 or the Indian Succession Act, 1925 governs. Final Will generation remains blocked until verified.
-      </div>
-    `;
-  } else if (jur.status === JURISDICTION_STATUS.GOA_APPLICABLE || jur.status === JURISDICTION_STATUS.GOA_ACT_APPLICABLE) {
-    statutoryBanner = `
-      <div class="statutory-advisory-banner" style="background: #fffbeb; border: 1.5px solid #d97706; color: #92400e; padding: 10pt 14pt; border-radius: 6px; margin-bottom: 14pt; font-size: 8.5pt; line-height: 1.5;">
-        <strong>GOA STATUTORY REGIME NOTICE (Goa Act 23 of 2016):</strong> This estate is governed under the Goa Succession, Special Notaries and Inventory Proceeding Act, 2012. The final instrument will be generated as a Section 333 Open Will deed formatted for Special Notary presentation in Margao/Panaji with statutory forced legitime and collation schedules.
-      </div>
-    `;
+  const jur = classifyGoaJurisdiction(p, p.authenticatedServerContext || safeWillData.authenticatedServerContext);
+  const goaIndicated = hasGoaOrDamanIndicators(p);
+  if (
+    jur.status === JURISDICTION_STATUS.GOA_APPLICABLE ||
+    jur.status === JURISDICTION_STATUS.GOA_ACT_APPLICABLE ||
+    (jur.status === JURISDICTION_STATUS.GOA_STATUS_UNDETERMINED && goaIndicated)
+  ) {
+    return renderGoaDisabledPreviewNotice(jur, lang, safeFullName);
   }
+
+  const regionalBanner = renderDeferredRegionalBanner(lang);
 
   let draftHtml = '';
   if (lang === 'te') {
-    draftHtml = renderTeluguDraft(p, safeFullName, fullAddress, idStr, execName, execRel, altExecName, altExecRel, assets, beneficiaries, currentDate, execDetails);
+    draftHtml = renderTeluguDraft(p, safeFullName, fullAddress, idStr, execName, execRel, altExecName, altExecRel, assets, beneficiaries, residuary, currentDate, execDetails, trustees);
   } else if (lang === 'hi') {
-    draftHtml = renderHindiDraft(p, safeFullName, fullAddress, idStr, execName, execRel, altExecName, altExecRel, assets, beneficiaries, currentDate, execDetails);
+    draftHtml = renderHindiDraft(p, safeFullName, fullAddress, idStr, execName, execRel, altExecName, altExecRel, assets, beneficiaries, residuary, currentDate, execDetails, trustees);
   } else {
-    draftHtml = renderEnglishDraft(p, safeFullName, fullAddress, idStr, execName, execRel, altExecName, altExecRel, assets, beneficiaries, currentDate, execDetails);
+    draftHtml = renderEnglishDraft(p, safeFullName, fullAddress, idStr, execName, execRel, altExecName, altExecRel, assets, beneficiaries, residuary, currentDate, execDetails, trustees);
   }
 
-  return statutoryBanner ? (statutoryBanner + draftHtml) : draftHtml;
+  return regionalBanner + draftHtml;
 }
 
 /**
  * 🇬🇧 English Legal Draft Template (Indian Succession Act, 1925)
  */
-function renderEnglishDraft(p, safeFullName, fullAddress, idStr, execName, execRel, altExecName, altExecRel, assets, beneficiaries, currentDate, execDetails = {}) {
-  const executionPlace = escapeHTML(p.addressCity || 'Hyderabad');
+function renderEnglishDraft(p, safeFullName, fullAddress, idStr, execName, execRel, altExecName, altExecRel, assets, beneficiaries, residuary, currentDate, execDetails = {}, trustees = {}) {
+  const executionPlace = escapeHTML((p.addressCity || '').trim()) || '[Place Not Specified]';
 
   // Dynamic Family & Beneficiary Analysis
   const spouse = beneficiaries.find(b => b && b.relation && b.relation.toLowerCase().includes('spouse'));
@@ -142,27 +338,16 @@ function renderEnglishDraft(p, safeFullName, fullAddress, idStr, execName, execR
     }
   }
 
-  // Calculate default securities / residuary ratio string
-  let ratioStr = '34:33:33';
-  const assetWithAllocs = assets.find(a => Array.isArray(a.allocations) && a.allocations.length >= beneficiaries.length);
-  if (assetWithAllocs && assetWithAllocs.allocations.length > 0) {
-    const parts = beneficiaries.map(b => {
-      const al = assetWithAllocs.allocations.find(x => x.beneficiaryId === b.id);
-      return al ? al.percentage : null;
-    });
-    if (parts.every(pr => pr !== null)) {
-      ratioStr = parts.join(':');
-    }
-  } else if (beneficiaries.length === 3 && hasSpouseAndChildren && children.length === 2) {
-    ratioStr = '34:33:33';
-  } else if (beneficiaries.length > 0) {
-    ratioStr = beneficiaries.map(() => Math.round(100 / beneficiaries.length)).join(':');
-  }
+  // Explicit residuary allocation and separate unambiguous securities-asset ratio resolution
+  const resolvedResiduary = resolveExplicitResiduaryAllocations(residuary, beneficiaries);
+  const resolvedSecurities = resolveSecuritiesDistributionRatio(assets, beneficiaries);
+  const securitiesRatioStr = resolvedSecurities ? resolvedSecurities.ratioStr : '';
 
-  const religionLower = (p.religion || 'Hindu').toLowerCase();
-  const isMuslim = religionLower.includes('muslim');
-  const isChristianParsi = religionLower.includes('christian') || religionLower.includes('parsi') || religionLower.includes('jewish') || religionLower.includes('other');
-  const isHinduGroup = !isMuslim && !isChristianParsi;
+  const declaredReligion = (p.religion || '').trim();
+  const religionLower = declaredReligion.toLowerCase();
+  const isMuslim = Boolean(declaredReligion) && religionLower.includes('muslim');
+  const isChristianParsi = Boolean(declaredReligion) && (religionLower.includes('christian') || religionLower.includes('parsi') || religionLower.includes('jewish') || religionLower.includes('other'));
+  const isHinduGroup = Boolean(declaredReligion) && !isMuslim && !isChristianParsi;
 
   const crestStatute = isMuslim
     ? 'GOVERNED BY THE INDIAN SUCCESSION ACT, 1925 &amp; MUSLIM PERSONAL LAW (SHARIAT)'
@@ -203,14 +388,14 @@ function renderEnglishDraft(p, safeFullName, fullAddress, idStr, execName, execR
       <div class="paper-preamble">
         <p>
           ${(() => {
-          const parentage = (p.fatherName && p.fatherName.trim()) 
-            ? `, ${p.gender === 'Female' ? 'daughter/wife of' : 'son of'} ${escapeHTML(p.fatherName.trim())}` 
-            : (safeFullName.toLowerCase().includes('ramesh') ? ', son of Late Shri Kailash Sharma' : '');
-          return `I, <strong>${(safeFullName || 'TESTATOR').toUpperCase()}</strong>${parentage}${idStr ? ' [Identity Document: ' + idStr + ']' : ''},`;
+          const parentage = (p.fatherName && p.fatherName.trim())
+            ? `, ${p.gender === 'Female' ? 'daughter/wife of' : 'son of'} ${escapeHTML(p.fatherName.trim())}`
+            : '';
+          return `I, <strong>${(safeFullName || '[TESTATOR NAME NOT SPECIFIED]').toUpperCase()}</strong>${parentage}${idStr ? ' [Identity Document: ' + idStr + ']' : ''},`;
         })()}
           residing at <strong>${escapeHTML(fullAddress)}</strong>,
           born on <strong>${escapeHTML(formatIndianDob(p.dob))}</strong>,
-          professing <strong>${escapeHTML(p.religion || 'Hindu')}</strong> faith,
+          professing <strong>${escapeHTML(declaredReligion || '[Personal Law Not Specified]')}</strong> faith,
           being of sound disposing mind, memory, and understanding, having read over and fully understood the contents hereof in a language known to me and having approved the same, and acting of my own free choice, volition, and without any coercion, undue influence, fraud, or misrepresentation from any person whatsoever,
           do hereby make, publish, and declare this writing to be my <strong>Last Will and Testament</strong>, executed at <strong>${executionPlace}</strong>, India.
         </p>
@@ -245,22 +430,10 @@ function renderEnglishDraft(p, safeFullName, fullAddress, idStr, execName, execR
   `;
 
   if (execName) {
-    const isRameshSuresh = execName.toLowerCase().includes('suresh') && safeFullName.toLowerCase().includes('ramesh');
-    const execParentage = execDetails.father ? `, S/o ${execDetails.father}` : '';
-    const execAgeStr = execDetails.age ? `, aged about ${execDetails.age} years` : '';
-    const execAddrStr = execDetails.address ? `, residing at ${execDetails.address}` : '';
-    const execKYC = (isRameshSuresh && !execDetails.address)
-      ? `${execName} (Brother), S/o Late Shri Kailash Sharma, aged about 52 years, residing at Flat 201, Srinivasa Towers, Street No. 3, Habsiguda, Hyderabad, Telangana 500007`
-      : `${execName}${execRel ? ` (${execRel})` : ' (Legal Representative)'}${execParentage}${execAgeStr}${execAddrStr}`;
-
-    const isRameshRajesh = altExecName.toLowerCase().includes('rajesh') && safeFullName.toLowerCase().includes('ramesh');
-    const altExecParentage = execDetails.altFather ? `, S/o ${execDetails.altFather}` : '';
-    const altExecAgeStr = execDetails.altAge ? `, aged about ${execDetails.altAge} years` : '';
-    const altExecAddrStr = execDetails.altAddress ? `, residing at ${execDetails.altAddress}` : '';
+    const enLabels = { parentPrefix: 'C/o', agePrefix: 'aged about', ageSuffix: 'years', addressPrefix: 'residing at' };
+    const execKYC = buildExecutorKycLine(execName, execRel, execDetails.father, execDetails.age, execDetails.address, 'Legal Representative', enLabels);
     const altExecKYC = altExecName
-      ? ((isRameshRajesh && !execDetails.altAddress)
-          ? `${altExecName} (Close Friend / Advisor), S/o Shri R.P. Kumar, aged about 49 years, residing at House No. 12-5-84/2, Vijayapuri Colony, Tarnaka, Secunderabad, Telangana 500017`
-          : `${altExecName}${altExecRel ? ` (${altExecRel})` : ''}${altExecParentage}${altExecAgeStr}${altExecAddrStr}`)
+      ? buildExecutorKycLine(altExecName, altExecRel, execDetails.altFather, execDetails.altAge, execDetails.altAddress, '', enLabels)
       : '';
 
     html += `
@@ -278,7 +451,7 @@ function renderEnglishDraft(p, safeFullName, fullAddress, idStr, execName, execR
             <li>• <strong>(b) Representation & Mutation:</strong> Represent my estate before all Banks, Depository Participants, Asset Management Companies, Sub-Registrars, Housing Societies, and Revenue Authorities, and execute all necessary transfer deeds, mutation applications, discharges, and conveyance instruments;</li>
             <li>• <strong>(c) Statutory Debt Settlement Priority:</strong> Discharge and pay all legitimate liabilities, funeral costs, and administrative charges strictly in the statutory order of priority mandated by the Indian Succession Act, 1925: first, funeral and death-bed expenses (Section 320); second, expenses of obtaining probate or letters of administration, including the costs of necessary judicial proceedings for administering the estate (Section 321); third, wages due for services rendered within three months preceding my demise to any labourer, artisan, or domestic servant, and thereafter all other enforceable debts in the order of their respective statutory priorities (Section 322); fourth, all remaining enforceable debts and liabilities paid equally and rateably among creditors of equal priority, subject to the preceding statutory provisions (Section 323); and pursuant to Section 325, all such enforceable debts and liabilities shall be paid prior to the payment or distribution of any legacy or bequest under this Will, payable first out of the residuary estate or available unencumbered liquid funds, with the legal rights of secured creditors preserved;</li>
             <li>• <strong>(d) Statutory Tax Obligations:</strong> Comply with all applicable income-tax and other statutory tax laws as in force for the relevant period — including the Income-tax Act, 1961 (governing Assessment Year 2026-27 and all prior assessment years) and the Income-tax Act, 2025 (in force from 1 April 2026, governing Tax Year 2026-27 and subsequent tax years) — prepare and file my final returns, discharge all outstanding and applicable tax liabilities and tax-compliance obligations of the deceased and estate (including capital gains arising from estate transactions);</li>
-            <li>• <strong>(e) Realisation &amp; Conveyances:</strong> Execute all formal conveyances and transfer instruments to vest title in the designated beneficiaries in accordance with this Will; distribute securities in kind where practicable (valued at the closing market price on a single common distribution date for all beneficiaries or, where trading is suspended or no reliable market quote is available, at fair value determined by an independent qualified valuer possessing appropriate statutory registration); sell non-divisible or fractional holdings at the prevailing market price on the date of realisation and distribute the net sale proceeds in the ratio ${ratioStr}; where whole-unit securities cannot be divided precisely in the ratio ${ratioStr}, the Executor shall make a cash-balancing payment from available estate liquid funds remaining after full discharge of statutory debts, taxes, and administration expenses under Clauses IV(c) and IV(d) (or, where estate liquid funds are insufficient, sell sufficient securities to equalise the shares) so that each beneficiary's aggregate entitlement is as close as practicable to their specified proportional share, with a final consolidated allocation statement and supporting broker/valuation statements provided to all beneficiaries for inspection at least fifteen (15) calendar days prior to final executor assent and transfer of securities (during which any beneficiary may submit written arithmetic or valuation objections for documented determination by the Executor; and in the event of an unresolved valuation disagreement, the matter shall be referred to an independent registered valuer registered with the Insolvency and Bankruptcy Board of India (IBBI) in the asset class of Securities or Financial Assets, or an independent qualified professional possessing appropriate statutory authority under the applicable regulatory framework, whose written determination shall be final and binding for internal estate accounting purposes save in case of fraud, conflict of interest, manifest arithmetic error, procedural unfairness, or order of a competent court, or resolved by application to a court of competent jurisdiction, including by application to the High Court under Section 302 of the Indian Succession Act, 1925 where probate or letters of administration have been granted), reconciling the aggregate value of all securities transferred and balancing cash paid to verify strict adherence to the specified ${ratioStr} proportions; and realise, sell, or lease assets strictly where necessary to discharge enforceable estate debts or statutory liabilities; provided that, notwithstanding the foregoing general restriction, the Executor shall have express authority and is hereby directed to realise and liquidate the entire net estate including immovable property to the full extent required by the Ultimate Charitable Fallback provision of this Will (Section 307(2)(i), Indian Succession Act, 1925);</li>
+            <li>• <strong>(e) Realisation &amp; Conveyances:</strong> Execute all formal conveyances and transfer instruments to vest title in the designated beneficiaries in accordance with this Will; distribute securities in kind where practicable (valued at the closing market price on a single common distribution date for all beneficiaries or, where trading is suspended or no reliable market quote is available, at fair value determined by an independent qualified valuer possessing appropriate statutory registration); ${securitiesRatioStr ? `sell non-divisible or fractional holdings at the prevailing market price on the date of realisation and distribute the net sale proceeds in the asset ratio ${securitiesRatioStr}; where whole-unit securities cannot be divided precisely in the ratio ${securitiesRatioStr}, the Executor shall make a cash-balancing payment from available estate liquid funds remaining after full discharge of statutory debts, taxes, and administration expenses under Clauses IV(c) and IV(d) (or, where estate liquid funds are insufficient, sell sufficient securities to equalise the shares) so that each beneficiary's aggregate entitlement is as close as practicable to their specified proportional share, with a final consolidated allocation statement and supporting broker/valuation statements provided to all beneficiaries for inspection at least fifteen (15) calendar days prior to final executor assent and transfer of securities (during which any beneficiary may submit written arithmetic or valuation objections for documented determination by the Executor; and in the event of an unresolved valuation disagreement, the matter shall be referred to an independent registered valuer registered with the Insolvency and Bankruptcy Board of India (IBBI) in the asset class of Securities or Financial Assets, or an independent qualified professional possessing appropriate statutory authority under the applicable regulatory framework, whose written determination shall be final and binding for internal estate accounting purposes save in case of fraud, conflict of interest, manifest arithmetic error, procedural unfairness, or order of a competent court, or resolved by application to a court of competent jurisdiction, including by application to the High Court under Section 302 of the Indian Succession Act, 1925 where probate or letters of administration have been granted), reconciling the aggregate value of all securities transferred and balancing cash paid to verify strict adherence to the specified ${securitiesRatioStr} asset proportions` : `where securities proceeds are realised, distribute or hold such proceeds strictly in accordance with the explicit asset-level allocations recorded in Section V for each respective holding (without applying any presumed proportional or balancing split where unambiguous asset-level ratios have not been established)`}; and realise, sell, or lease assets strictly where necessary to discharge enforceable estate debts or statutory liabilities; provided that, notwithstanding the foregoing general restriction, the Executor shall have express authority and is hereby directed to realise and liquidate the entire net estate including immovable property to the full extent required by the Ultimate Charitable Fallback provision of this Will (Section 307(2)(i), Indian Succession Act, 1925);</li>
             <li>• <strong>(f) Compromise of Claims:</strong> Compound, compromise, abandon, or submit to arbitration all debts, claims, or accounts relating to my estate, and appoint legal advocates or attorneys for any of the aforesaid purposes; provided that the executor acts honestly and prudently in the best interests of the estate, maintains proper written records, and does not compromise or abandon substantial claims without recorded reasons;</li>
             <li>• <strong>(g) Expense Reimbursement:</strong> Be reimbursed from the estate for all actual and reasonable out-of-pocket legal, travel, and administrative expenses properly incurred in the discharge of duties, without personal profit or remuneration;</li>
             <li>• <strong>(h) Encumbrance Liability:</strong> Any specific property bequeathed subject to an existing mortgage, charge, or loan shall pass to the respective beneficiary subject to such liability in proportion to their shares, without personal recourse against other beneficiaries, unless covered and discharged by an active loan-protection or mortgage-redemption insurance policy. This internal allocation between beneficiaries shall not in any manner prejudice, impair, or limit any lender's contractual rights, mortgage security, charge, or statutory remedies against the property or the estate;</li>
@@ -348,29 +521,33 @@ function renderEnglishDraft(p, safeFullName, fullAddress, idStr, execName, execR
       const hasSpousalProtection = isResidentialDwelling && hasSpouse && !isSpouseSole100 && (nonSpouseAllocs.length > 0 || hasChildren);
       if (hasSpousalProtection) globalHasSpousalResidence = true;
 
-      // Dynamic repair shares breakdown
-      let repairsBreakdown = `${ratioStr} by the co-owners`;
-      if (propAllocs.length > 0) {
-        repairsBreakdown = propAllocs.map(al => {
-          const b = beneficiaries.find(x => x.id === al.beneficiaryId);
-          const shortName = b ? b.name.split(' ')[0] : 'co-owner';
-          return `${al.percentage}% by ${shortName}`;
-        }).join(', ');
-      }
+      const validatedPropAllocs = validateAllocationRows(propAllocs, beneficiaries);
+      const propRatioStr = validatedPropAllocs ? validatedPropAllocs.map(item => item.percentage).join(':') : '';
 
-      // Dynamic non-spouse remainder bequests text
+      // Dynamic repair shares breakdown strictly from validated property-level allocations
+      const repairsBreakdown = validatedPropAllocs
+        ? validatedPropAllocs.map(item => {
+            const shortName = escapeHTML(String(item.beneficiary.name).trim().split(/\s+/)[0] || 'co-owner');
+            return `${item.percentage}% by ${shortName}`;
+          }).join(', ')
+        : 'property ownership shares not established in this preview and requiring verification before execution';
+
+      // Dynamic non-spouse remainder bequests text strictly from validated property allocations
+      const validatedNonSpouseAllocs = validatedPropAllocs
+        ? validatedPropAllocs.filter(item => !item.beneficiary.relation || !item.beneficiary.relation.toLowerCase().includes('spouse'))
+        : [];
       let nonSpouseBequestsText = `remainder shares to ${childrenListStr}`;
-      if (nonSpouseAllocs.length === 2 && nonSpouseAllocs[0].percentage === nonSpouseAllocs[1].percentage) {
-        const b1 = beneficiaries.find(x => x.id === nonSpouseAllocs[0].beneficiaryId);
-        const b2 = beneficiaries.find(x => x.id === nonSpouseAllocs[1].beneficiaryId);
-        const rel1 = b1 && b1.relation ? `my ${escapeHTML(b1.relation).toLowerCase()} ` : '';
-        const rel2 = b2 && b2.relation ? `my ${escapeHTML(b2.relation).toLowerCase()} ` : '';
-        nonSpouseBequestsText = `undivided ${nonSpouseAllocs[0].percentage}% shares to ${rel1}${b1 ? escapeHTML(b1.name) : 'child'} and ${rel2}${b2 ? escapeHTML(b2.name) : 'child'}`;
-      } else if (nonSpouseAllocs.length > 0) {
-        nonSpouseBequestsText = nonSpouseAllocs.map(al => {
-          const b = beneficiaries.find(x => x.id === al.beneficiaryId);
-          const relStr = b && b.relation ? `my ${escapeHTML(b.relation).toLowerCase()} ` : '';
-          return `undivided ${al.percentage}% shares to ${relStr}${b ? escapeHTML(b.name) : 'co-owner'}`;
+      if (validatedNonSpouseAllocs.length === 2 && validatedNonSpouseAllocs[0].percentage === validatedNonSpouseAllocs[1].percentage) {
+        const b1 = validatedNonSpouseAllocs[0].beneficiary;
+        const b2 = validatedNonSpouseAllocs[1].beneficiary;
+        const rel1 = b1.relation ? `my ${escapeHTML(b1.relation).toLowerCase()} ` : '';
+        const rel2 = b2.relation ? `my ${escapeHTML(b2.relation).toLowerCase()} ` : '';
+        nonSpouseBequestsText = `undivided ${validatedNonSpouseAllocs[0].percentage}% shares to ${rel1}${escapeHTML(b1.name)} and ${rel2}${escapeHTML(b2.name)}`;
+      } else if (validatedNonSpouseAllocs.length > 0) {
+        nonSpouseBequestsText = validatedNonSpouseAllocs.map(item => {
+          const b = item.beneficiary;
+          const relStr = b.relation ? `my ${escapeHTML(b.relation).toLowerCase()} ` : '';
+          return `undivided ${item.percentage}% shares to ${relStr}${escapeHTML(b.name)}`;
         }).join(' and ');
       }
 
@@ -387,8 +564,8 @@ function renderEnglishDraft(p, safeFullName, fullAddress, idStr, execName, execR
               • <strong>(i) Undisturbed Possession:</strong> ${spouseName} shall have the peaceful, undisturbed right to reside in, occupy, and use the said residential flat along with such family members as she desires during her natural lifetime, free from any eviction, interference, or demand for occupational charges or rent by the co-owners or any person claiming under them.<br>
               • <strong>(ii) Legal Character, Assent &amp; Protection of Lifetime Residence:</strong> During ${spouseName}'s natural lifetime, neither ${childrenNeitherNorStr}, nor any person claiming through or under them, shall be entitled to seek physical partition, separate possession, or division of the flat. This protection constitutes an express testamentary personal life right of residence and occupation burdening and encumbering the remainder shares, and any sale, transfer, mortgage, or alienation of an undivided remainder share by any co-owner or successor shall be strictly subject to, encumbered by, and subordinate to ${spouseName}'s lifetime right of residence. My Executor, upon transmitting the property, is directed to execute and register a formal Deed of Assent specifically incorporating and recording ${spouseName}'s lifetime residence right, and to cause notice thereof to be noted in the records of the housing society and municipal tax authorities (without such administrative notations purporting independently to create proprietary rights). Pursuant to Section 325 of the Indian Succession Act, 1925, this testamentary bequest remains subject to the prior discharge of enforceable estate debts and liabilities out of the general assets as provided herein.<br>
               <div class="page-gap-marker" style="border-top: 1pt dashed #cbd5e1; border-bottom: 1pt dashed #cbd5e1; font-weight: bold; font-style: normal; letter-spacing: 1.5px; color: #475569; margin: 8pt 0 4pt 0;">[ &mdash;&mdash;&mdash;&mdash; Continued on Page 4 for Residential Outgoings &amp; Succession Terms &mdash;&mdash;&mdash;&mdash; ]</div>
-              <p class="protective-subclause" style="page-break-before: always; break-before: page; margin-top: 6pt;">• <strong>(iii) Outgoings &amp; Domestic Utilities:</strong> Routine domestic utility bills (electricity, water, gas, internet) shall be borne directly by the occupant; routine society maintenance charges and municipal property taxes shall be paid out of my residuary estate during the first three (3) years following my demise (provided that if the residuary estate is exhausted before the expiry of that three-year period, the co-owners shall contribute such charges proportionately in the ratio ${ratioStr} from the date of exhaustion), and thereafter permanently shared by the co-owners in proportion to their ownership shares (${ratioStr}); while major structural and capital repairs shall be borne by the co-owners in proportion to their shares (${repairsBreakdown}).<br>
-              • <strong>(iv) Voluntary Sale &amp; Substitute Accommodation Guarantee:</strong> In the event that the flat is sold during her lifetime with ${spouseName}'s express prior written consent, the net sale proceeds shall be applied first and foremost to acquire a substitute residential flat of equivalent or better standard (defined as: located within the same city, of comparable or greater carpet area, in a structurally sound residential building with comparable amenities and accessibility, and valued at not less than the net sale price of the entire original flat (less reasonable and documented transaction costs and enforceable estate debts discharged from the proceeds)) in which ${spouseName} shall hold an identical lifelong right of residence and the substitute flat shall be held on the same terms (including the same succession, divesting, anti-alienation, and outgoings provisions) as the original flat under this Will, with remainder ownership vested in the co-owners in the proportions ${ratioStr}, and only the surplus sale proceeds, if any, shall be distributed among the co-owners in proportion to their shares; provided that the original flat shall not be sold unless a substitute flat satisfying the foregoing standard has been secured or an equivalent financial provision for ${spouseName}'s lifetime accommodation has been agreed and documented in writing; any shortfall between the net sale proceeds and the cost of acquiring the substitute accommodation shall be borne by the co-owners in proportion to their remainder ownership shares (${ratioStr}); and provided further that ${spouseName} may, by express registered deed, waive this residential requirement in exchange for an agreed financial provision supported by an independent valuation.<br>
+              <p class="protective-subclause" style="page-break-before: always; break-before: page; margin-top: 6pt;">• <strong>(iii) Outgoings &amp; Domestic Utilities:</strong> Routine domestic utility bills (electricity, water, gas, internet) shall be borne directly by the occupant; routine society maintenance charges and municipal property taxes shall be paid out of my residuary estate during the first three (3) years following my demise (provided that if the residuary estate is exhausted before the expiry of that three-year period, the co-owners shall contribute such charges ${propRatioStr ? `proportionately in the ratio ${propRatioStr}` : 'in proportions based on property ownership shares not established in this preview and requiring verification before execution'} from the date of exhaustion), and thereafter permanently shared by the co-owners in proportion to ${propRatioStr ? `their ownership shares (${propRatioStr})` : 'property ownership shares not established in this preview and requiring verification before execution'}; while major structural and capital repairs shall be borne by the co-owners in proportion to their shares (${repairsBreakdown}).<br>
+              • <strong>(iv) Voluntary Sale &amp; Substitute Accommodation Guarantee:</strong> In the event that the flat is sold during her lifetime with ${spouseName}'s express prior written consent, the net sale proceeds shall be applied first and foremost to acquire a substitute residential flat of equivalent or better standard (defined as: located within the same city, of comparable or greater carpet area, in a structurally sound residential building with comparable amenities and accessibility, and valued at not less than the net sale price of the entire original flat (less reasonable and documented transaction costs and enforceable estate debts discharged from the proceeds)) in which ${spouseName} shall hold an identical lifelong right of residence and the substitute flat shall be held on the same terms (including the same succession, divesting, anti-alienation, and outgoings provisions) as the original flat under this Will, with remainder ownership vested in the co-owners ${propRatioStr ? `in the proportions ${propRatioStr}` : '(remainder ownership shares not established in this preview and requiring verification before execution)'}, and only the surplus sale proceeds, if any, shall be distributed among the co-owners in proportion to ${propRatioStr ? 'their shares' : 'property ownership shares verified before execution'}; provided that the original flat shall not be sold unless a substitute flat satisfying the foregoing standard has been secured or an equivalent financial provision for ${spouseName}'s lifetime accommodation has been agreed and documented in writing; any shortfall between the net sale proceeds and the cost of acquiring the substitute accommodation shall be borne by the co-owners in proportion to ${propRatioStr ? `their remainder ownership shares (${propRatioStr})` : 'property ownership shares not established in this preview and requiring verification before execution'}; and provided further that ${spouseName} may, by express registered deed, waive this residential requirement in exchange for an agreed financial provision supported by an independent valuation.<br>
               • <strong>(v) Vesting of Remainder Interest (Section 119 ISA):</strong> The remainder ownership shares of ${childrenListStr} vest, subject to divesting in the circumstances set out below, in each child immediately upon my demise under Section 119 of the Indian Succession Act, 1925, but their right to physical partition or separate unencumbered possession is postponed until the demise of ${spouseName} or her voluntary surrender of her residence right by registered deed. For the purposes of this clause, the expression "predeceases ${spouseName}" means dying before the earlier of: (a) ${spouseName}'s death; and (b) the effective date of her registered voluntary surrender of her personal right of residence. A child's death after the effective date of such voluntary surrender shall not trigger the divesting provisions of this clause. If either named child predeceases ${spouseName} (as so defined) having survived me by thirty (30) consecutive calendar days, their vested remainder interest shall divest and devolve in the following order of priority: FIRST, upon their surviving lineal descendants per stirpes, to the exclusion of spouses and collateral heirs from taking as substitute legatees under this testamentary gift-over mechanism (and a child conceived before the deceased child's death and born alive thereafter shall qualify as a lineal descendant under this Will, provided such child survives for thirty (30) consecutive days from the date of birth); SECOND, if such deceased child leaves no surviving lineal descendants, the divested share shall pass to the other named child under this Will (${childrenOrListStr}, as the case may be) if that other named child is then living, or, if that other named child is also deceased, to that other named child's own surviving lineal descendants per stirpes. Any share of ${propShortName} received by a surviving named child under this second tier shall itself remain subject to the same divesting conditions of this Clause (v) as originally applicable, until the expiry of ${spouseName}'s life right of residence; THIRD, if both named children have predeceased ${spouseName} (as defined above) and neither has any surviving lineal descendants, the divested remainder shares of both children shall pass to ${spouseName.toUpperCase()} absolutely and unconditionally as her own separate property.<br>
               • <strong>(v-A) Non-Recursive Vesting of Descendant Interests:</strong> Any share devolving upon lineal descendants under the first tier or the descendant limb of the second tier of this Clause (v) shall vest in such descendants absolutely and unconditionally as a vested remainder, subject only to ${spouseName}'s subsisting lifetime residence right, and shall not be subject to further divesting or reallocation under this clause upon their subsequent demise. For the avoidance of doubt, spouses and collateral heirs of a deceased child shall be excluded only from receiving any testamentary substitution or gift-over directly under this Will; and nothing herein shall restrict or prejudice the subsequent devolution, under applicable general succession law, of any share that has already vested absolutely in a beneficiary before their death.</p>
               <p class="protective-subclause" style="margin-top: 6pt;">• <strong>(vi) Predecease Contingency:</strong> If my spouse ${spouseName} predeceases me or does not survive me by thirty (30) days, this personal life right of residence shall never arise, and the undivided shares of the children shall vest and be enjoyed immediately and unencumbered.</p>
@@ -451,8 +628,8 @@ function renderEnglishDraft(p, safeFullName, fullAddress, idStr, execName, execR
         <div class="draft-subclause-box">
           <strong>TESTAMENTARY TRUST &amp; MINORITY PROTECTION:</strong><br>
           Where any beneficiary's entitlement under this Will vests or becomes distributable while such beneficiary is below eighteen (18) years of age, the relevant property and shares shall be held and administered under this testamentary trust until the beneficiary attains majority:<br>
-          • <strong>(a) Appointment of Testamentary Trustee:</strong> Their share shall be held in trust by ${hasSpouse ? `my spouse, <strong>${spouseName.toUpperCase()}</strong>, as Primary Testamentary Trustee (and Natural Guardian ${guardianStatuteA})` : `my Executor, <strong>${(execName || 'the Executor of my estate').toUpperCase()}</strong>, as Primary Testamentary Trustee`}.<br>
-          • <strong>(b) Successor Trustees:</strong> In the event that ${hasSpouse ? `${spouseName} predeceases me, dies during the administration of the trust, resigns, or becomes incapable of acting, ` : `the Primary Trustee is unable or unwilling to act, `}${execName ? `${hasSpouse ? (execRel ? `my ${escapeHTML(execRel).toLowerCase()} ` : '') : ''}<strong>${execName.toUpperCase()}</strong> shall act as Substitute Testamentary Trustee; and failing him` : `an Alternate Trustee appointed hereunder shall act as Substitute Testamentary Trustee; and failing them`}, a Trustee appointed by a Court of competent jurisdiction under the Indian Trusts Act, 1882 shall act as Successor Trustee.<br>
+          • <strong>(a) Appointment of Testamentary Trustee:</strong> ${trustees.primary ? `Their share shall be held in trust by my expressly designated Primary Testamentary Trustee, <strong>${trustees.primary.toUpperCase()}</strong>.` : `<strong>[TESTAMENTARY TRUSTEE NOT SPECIFIED]:</strong> Complete Primary Testamentary Trustee details and express trustee appointments must be supplied by the testator and legally verified before final execution (executor or beneficiary appointments do not by themselves establish testamentary trusteeship).`}<br>
+          • <strong>(b) Successor Trustees:</strong> ${trustees.alternate ? `If the Primary Trustee predeceases me, resigns, or becomes incapable of acting, <strong>${trustees.alternate.toUpperCase()}</strong> shall act as Alternate Testamentary Trustee; failing whom, any successor trusteeship requires a separate express appointment and legal verification under applicable law.` : `<strong>[ALTERNATE TRUSTEE NOT SPECIFIED]:</strong> Any alternate testamentary trustee appointment must be expressly designated by the testator and legally verified before final execution.`}<br>
           • <strong>(c) Administration &amp; Statutory Protection:</strong> The Trustee shall hold and administer the minor's property without remuneration, keeping separate trust bank accounts and annual books of account. The Trustee shall have power: (i) to invest liquid funds prudently in scheduled bank fixed deposits or central/state government securities; (ii) in respect of any undivided share in immovable property or securities, to hold, manage, and vote such share and receive rental or dividend income, provided that, where the Trustee is acting in the capacity of natural guardian ${guardianStatuteC}; and where the Trustee (whether the Primary or any Successor Trustee) is acting solely in the capacity of testamentary trustee and not as natural guardian, their actions shall be governed by the terms of this Will, applicable trust law under the Indian Trusts Act, 1882, and any court directions or permissions required by law; and (iii) to apply the net income and, if strictly necessary for the minor's benefit, reasonable portions of the corpus exclusively for the minor's education, healthcare, maintenance, and welfare.<br>
           • <strong>(d) Termination &amp; Vesting at Majority:</strong> Upon the minor attaining the age of eighteen (18) years, the entire remaining trust property, together with all accumulated income and interest (less documented minor-related expenses), shall be transferred and delivered to such beneficiary absolutely.
         </div>
@@ -481,35 +658,16 @@ function renderEnglishDraft(p, safeFullName, fullAddress, idStr, execName, execR
         <h4 class="clause-title"><span class="clause-tag">SECTION VII</span> RESIDUARY ESTATE CLAUSE</h4>
         <p>
           ${(() => {
-            const bens = beneficiaries.filter(b => b && b.name);
-            if (bens.length === 1) {
-              const b = bens[0];
-              return `Any other real, personal, movable, or immovable property, bank accounts, investments, jewellery, digital assets, vehicles, insurance proceeds, or claims whatsoever belonging to me at the time of my death not specifically mentioned herein shall devolve entirely and absolutely upon my sole designated beneficiary, <strong>${escapeHTML(b.name)}</strong> (${escapeHTML(b.relation || 'Beneficiary')}), subject to the anti-lapse provision above.`;
-            } else if (bens.length > 1) {
-              // Check primary allocations across beneficiaries
-              const primaryAllocMap = {};
-              let totalAlloc = 0;
-              assets.forEach(a => {
-                if (Array.isArray(a.allocations)) {
-                  a.allocations.forEach(al => {
-                    if (primaryAllocMap[al.beneficiaryId] === undefined && al.percentage) {
-                      primaryAllocMap[al.beneficiaryId] = al.percentage;
-                      totalAlloc += al.percentage;
-                    }
-                  });
-                }
-              });
-
-              const hasAllocPerBen = bens.every(b => primaryAllocMap[b.id] !== undefined);
-              if (hasAllocPerBen && totalAlloc === 100) {
-                const parts = bens.map(b => `<strong>${escapeHTML(b.name)}</strong> (${escapeHTML(b.relation || 'Beneficiary')}) &mdash; ${primaryAllocMap[b.id]}% absolute share`).join(', ');
-                return `Any other real, personal, movable, or immovable property, bank accounts, investments, jewellery, digital assets, vehicles, insurance proceeds, or claims whatsoever belonging to me at the time of my death not specifically mentioned herein shall devolve and be divided among my designated beneficiaries in the specified proportions: ${parts}, subject to the anti-lapse provision above.`;
-              }
-
-              const benList = bens.map(b => `<strong>${escapeHTML(b.name)}</strong> (${escapeHTML(b.relation || '')})`).join(', ');
-              return `Any other real, personal, movable, or immovable property, bank accounts, investments, jewellery, digital assets, vehicles, insurance proceeds, or claims whatsoever belonging to me at the time of my death not specifically mentioned herein shall be divided equally among my designated beneficiaries: ${benList}, subject to the anti-lapse provision above.`;
+            if (resolvedResiduary && resolvedResiduary.items.length === 1) {
+              const single = resolvedResiduary.items[0];
+              const b = single.beneficiary;
+              return `Any other real, personal, movable, or immovable property, bank accounts, investments, jewellery, digital assets, vehicles, insurance proceeds, or claims whatsoever belonging to me at the time of my death not specifically mentioned herein shall devolve upon my designated residuary beneficiary, <strong>${escapeHTML(b.name)}</strong> (${escapeHTML(b.relation || 'Beneficiary')}) &mdash; ${single.percentage}% absolute share, in accordance with my explicit residuary instruction and subject to the anti-lapse provision above.`;
             }
-            return `Any other real, personal, movable, or immovable property, bank accounts, investments, jewellery, digital assets, vehicles, insurance proceeds, or claims whatsoever belonging to me at the time of my death not specifically mentioned herein shall be divided equally among my designated beneficiaries surviving me, or in their absence, to my nearest surviving legal heirs under law.`;
+            if (resolvedResiduary && resolvedResiduary.items.length > 1) {
+              const parts = resolvedResiduary.items.map(item => `<strong>${escapeHTML(item.beneficiary.name)}</strong> (${escapeHTML(item.beneficiary.relation || 'Beneficiary')}) &mdash; ${item.percentage}% absolute share`).join(', ');
+              return `Any other real, personal, movable, or immovable property, bank accounts, investments, jewellery, digital assets, vehicles, insurance proceeds, or claims whatsoever belonging to me at the time of my death not specifically mentioned herein shall devolve and be divided among my designated beneficiaries in the explicitly specified residuary proportions: ${parts}, subject to the anti-lapse provision above.`;
+            }
+            return `<strong>[RESIDUARY DISTRIBUTION NOT SPECIFIED]:</strong> No valid explicit residuary estate allocation has been specified by the testator. Before execution or final Will generation, the testator's explicit residuary instructions (totaling 100%) are required to govern how any remaining or unlisted movable and immovable property shall be distributed.`;
           })()}
         </p>
       </div>
@@ -574,8 +732,10 @@ function renderEnglishDraft(p, safeFullName, fullAddress, idStr, execName, execR
   return html;
 }
 
-function renderTeluguDraft(p, safeFullName, fullAddress, idStr, execName, execRel, altExecName, altExecRel, assets, beneficiaries, currentDate) {
-  const executionPlace = escapeHTML(p.addressCity || 'హైదరాబాద్');
+function renderTeluguDraft(p, safeFullName, fullAddress, idStr, execName, execRel, altExecName, altExecRel, assets, beneficiaries, residuary, currentDate, execDetails = {}, trustees = {}) {
+  const executionPlace = escapeHTML((p.addressCity || '').trim()) || '[నగరం పేర్కొనబడలేదు]';
+  const resolvedResiduary = resolveExplicitResiduaryAllocations(residuary, beneficiaries);
+  const declaredReligion = (p.religion || '').trim();
   const spouse = beneficiaries.find(b => b && b.relation && b.relation.toLowerCase().includes('spouse'));
   const spouseName = spouse ? escapeHTML(spouse.name).trim() : '';
   const execNameStr = execName || 'నా ఎగ్జిక్యూటర్';
@@ -584,12 +744,12 @@ function renderTeluguDraft(p, safeFullName, fullAddress, idStr, execName, execRe
     <div class="legal-paper-preview">
       <div class="legal-paper-crest">
         <div class="crest-title">కడపటి ఇష్టపూర్వక మరణ శాసన పత్రము</div>
-        <div class="crest-statute">భారతీయ వారసత్వ చట్టం 1925 &amp; హిందూ వారసత్వ చట్టం 1956 కి లోబడి తయారుచేయబడినది</div>
+        <div class="crest-statute">భారతీయ వారసత్వ చట్టం 1925 కి లోబడి తయారుచేయబడిన ముసాయిదా ప్రివ్యూ</div>
       </div>
 
       <div class="paper-header text-center">
         <h2 class="doc-title">కడపటి ఇష్టపూర్వక మరణ శాసన పత్రము (LAST WILL)</h2>
-        <p class="doc-subtitle">(భారతీయ వారసత్వ చట్టం 1925 ప్రకారం రూపొందించబడిన విధిబద్ధ పత్రము)</p>
+        <p class="doc-subtitle">(భారతీయ వారసత్వ చట్టం 1925 ప్రకారం రూపొందించబడిన ముసాయిదా ప్రివ్యూ)</p>
       </div>
 
       <div class="paper-preamble">
@@ -597,12 +757,12 @@ function renderTeluguDraft(p, safeFullName, fullAddress, idStr, execName, execRe
           ${(() => {
           const parentage = (p.fatherName && p.fatherName.trim())
             ? `, ${p.gender === 'Female' ? 'కుమార్తె/భార్య' : 'కుమారుడనైన'} ${escapeHTML(p.fatherName.trim())}`
-            : (safeFullName.toLowerCase().includes('ramesh') ? ', దివంగత శ్రీ కైలాష్ శర్మ కుమారుడనైన' : '');
+            : '';
           return `నేను, <strong>${safeFullName || '____________________ (శాసనకర్త)'}</strong>${parentage}${idStr ? ' [గుర్తింపు పత్రం: ' + idStr + ']' : ''},`;
         })()}
           నివాసము: <strong>${escapeHTML(fullAddress)}</strong>,
           పుట్టిన తేది: <strong>${escapeHTML(formatIndianDob(p.dob))}</strong>,
-          మతము: <strong>${escapeHTML(p.religion || 'హిందూ')}</strong>,
+          మతము: <strong>${escapeHTML(declaredReligion || '[పేర్కొనబడలేదు]')}</strong>,
           సంపూర్ణ మానసిక ఆరోగ్య స్పృహతో, వివేచనతో, మరియు ఎవరి బలవంతం, మోసం లేదా ప్రలోభం లేకుండా, ఈ పత్రములోని విషయాలను పూర్తిగా చదివి అర్థం చేసుకుని, నా స్వచ్ఛంద ఆమోదంతో <strong>${executionPlace}</strong> నగరంలో ఈ క్రింది విధంగా నా కడపటి విల్ (మరణ శాసనము) వ్రాయించి ఆమోదిస్తున్నాను.
         </p>
       </div>
@@ -634,12 +794,11 @@ function renderTeluguDraft(p, safeFullName, fullAddress, idStr, execName, execRe
   `;
 
   if (execName) {
-    const execKYC = (execName.toLowerCase().includes('suresh'))
-      ? `${execName} (సోదరుడు), దివంగత శ్రీ కైలాష్ శర్మ కుమారుడు, నివాసం: హైదరాబాద్, తెలంగాణ`
-      : `${execName} (${execRel || 'బంధువు / ప్రతినిధి'})`;
-    const altExecKYC = (altExecName.toLowerCase().includes('rajesh'))
-      ? `${altExecName} (ఆప్త మిత్రుడు), శ్రీ ఆర్.పి. కుమార్ కుమారుడు, నివాసం: సికింద్రాబాద్, తెలంగాణ`
-      : `${altExecName} (${altExecRel || 'బంధువు / ప్రతినిధి'})`;
+    const teLabels = { parentPrefix: 'తండ్రి/సంరక్షకులు:', agePrefix: 'వయస్సు సుమారు', ageSuffix: 'సంవత్సరాలు', addressPrefix: 'నివాసము:' };
+    const execKYC = buildExecutorKycLine(execName, execRel, execDetails.father, execDetails.age, execDetails.address, 'బంధువు / ప్రతినిధి', teLabels);
+    const altExecKYC = altExecName
+      ? buildExecutorKycLine(altExecName, altExecRel, execDetails.altFather, execDetails.altAge, execDetails.altAddress, 'బంధువు / ప్రతినిధి', teLabels)
+      : '';
 
     html += `
           నా తదనంతరం నా ఈ విల్ ప్రకారం నా ఆస్తులను కేటాయించడానికి మరియు పంపిణీ చేయడానికి <strong>${execKYC}</strong> గారిని నా విల్ ఎగ్జిక్యూటర్‌గా నియమిస్తున్నాను.
@@ -725,8 +884,8 @@ function renderTeluguDraft(p, safeFullName, fullAddress, idStr, execName, execRe
         <div class="draft-subclause-box">
           <strong>మైనర్ల సంరక్షణ & టెస్ట్మెంటరీ ట్రస్ట్ నిబంధన (Minority Protection Trust):</strong><br>
           ఈ విల్ ద్వారా వాటా పొందే లబ్ధిదారులలో ఎవరైనా నా మరణ సమయానికి మైనర్ (18 సంవత్సరాల లోపు) అయి ఉంటే:<br>
-          • <strong>(ఎ) ప్రాథమిక ట్రస్టీ:</strong> వారి వాటా ${spouseName ? `నా భార్య/భర్త <strong>${spouseName}</strong> సహజ సంరక్షకులుగా మరియు ` : ''}ప్రాథమిక ట్రస్టీగా ట్రస్ట్‌లో ఉంచవలెను.<br>
-          • <strong>(బి) ప్రత్యామ్నాయ ట్రస్టీ:</strong> వారు అసమర్థులైన పక్షంలో, నా ఎగ్జిక్యూటర్ <strong>${execNameStr}</strong> ప్రత్యామ్నాయ ట్రస్టీగా వ్యవహరించవలెను.<br>
+          • <strong>(ఎ) ప్రాథమిక ట్రస్టీ:</strong> ${trustees.primary ? `వారి వాటా నాచే స్పష్టంగా నియమించబడిన ప్రాథమిక ట్రస్టీ <strong>${trustees.primary}</strong> గారి ఆధ్వర్యంలో ట్రస్ట్‌లో ఉంచబడుతుంది.` : `<strong>[ట్రస్టీ నియామకం పేర్కొనబడలేదు]:</strong> మైనర్ వాటాను నిర్వహించేందుకు ప్రాథమిక ట్రస్టీ యొక్క పూర్తి వివరాలు మరియు స్పష్టమైన నియామకాన్ని శాసనకర్త విడిగా అందించి చట్టపరంగా ధృవీకరించాలి (ఎగ్జిక్యూటర్ లేదా లబ్ధిదారుని పేరు నుండి ట్రస్టీ నియామకం అంచనా వేయబడదు).`}<br>
+          • <strong>(బి) ప్రత్యామ్నాయ ట్రస్టీ:</strong> ${trustees.alternate ? `వారు అసమర్థులైన పక్షంలో, నాచే స్పష్టంగా నియమించబడిన <strong>${trustees.alternate}</strong> ప్రత్యామ్నాయ ట్రస్టీగా వ్యవహరించవలెను.` : `<strong>[ప్రత్యామ్నాయ ట్రస్టీ పేర్కొనబడలేదు]:</strong> ప్రత్యామ్నాయ ట్రస్టీ నియామకాన్ని శాసనకర్త స్పష్టంగా నమోదు చేసి తుది అమలుకు ముందు చట్టపరంగా ధృవీకరించాలి.`}<br>
           • <strong>(సి) అధికారాలు:</strong> ట్రస్టీ ఎటువంటి పారితోషికం లేకుండా మైనర్ వాటాను సురక్షిత బ్యాంక్ ఫిక్స్‌డ్ డిపాజిట్లలో ఉంచి, ఆ ఆదాయాన్ని కేవలం మైనర్ విద్య, వైద్యం, సంక్షేమం కొరకు మాత్రమే వినియోగించవలెను. మైనర్‌కు 18 సంవత్సరాలు నిండిన వెంటనే పూర్తి నిల్వను వారికి అందజేయవలెను.
         </div>
     `;
@@ -746,15 +905,16 @@ function renderTeluguDraft(p, safeFullName, fullAddress, idStr, execName, execRe
         <h4 class="clause-title"><span class="clause-tag">SECTION VII</span> మిగిలిన ఆస్తుల నిబంధన (RESIDUARY ESTATE)</h4>
         <p>
           ${(() => {
-            const bens = beneficiaries.filter(b => b && b.name);
-            if (bens.length === 1) {
-              const b = bens[0];
-              return `ఈ విల్‌లో ప్రత్యేకంగా పేర్కొనబడని నా ఇతర బ్యాంక్ నిల్వలు, స్థిర, చర ఆస్తులు లేదా హక్కులు ఏవైనా నా మరణానంతరం మిగిలి ఉంటే, అవి పూర్తిగా నా ఏకైక లబ్ధిదారుడు/రాలు అయిన <strong>${escapeHTML(b.name)}</strong> (${escapeHTML(b.relation || 'లబ్ధిదారుడు')}) గారికి మాత్రమే సంపూర్ణంగా చెందుతాయి.`;
-            } else if (bens.length > 1) {
-              const benList = bens.map(b => `<strong>${escapeHTML(b.name)}</strong> (${escapeHTML(b.relation || '')})`).join(', ');
-              return `ఈ విల్‌లో ప్రత్యేకంగా పేర్కొనబడని నా ఇతర బ్యాంక్ నిల్వలు, స్థిర, చర ఆస్తులు లేదా హక్కులు ఏవైనా నా మరణానంతరం మిగిలి ఉంటే, అవి నా లబ్ధిదారులైన ${benList} అందరికీ సమాన నిష్పత్తిలో చెందుతాయి.`;
+            if (resolvedResiduary && resolvedResiduary.items.length === 1) {
+              const single = resolvedResiduary.items[0];
+              const b = single.beneficiary;
+              return `ఈ విల్‌లో ప్రత్యేకంగా పేర్కొనబడని నా ఇతర బ్యాంక్ నిల్వలు, స్థిర, చర ఆస్తులు లేదా హక్కులు ఏవైనా నా మరణానంతరం మిగిలి ఉంటే, అవి నా స్పష్టమైన అవశిష్ట ఆస్తి సూచన ప్రకారం <strong>${escapeHTML(b.name)}</strong> (${escapeHTML(b.relation || 'లబ్ధిదారుడు')}) గారికి &mdash; ${single.percentage}% వాటాగా చెందుతాయి.`;
             }
-            return `ఈ విల్‌లో ప్రత్యేకంగా పేర్కొనబడని నా ఇతర బ్యాంక్ నిల్వలు, స్థిర, చర ఆస్తులు లేదా హక్కులు ఏవైనా నా మరణానంతరం మిగిలి ఉంటే, అవి నా లబ్ధిదారులందరికీ సమాన వాటాలుగా చెందవలెను.`;
+            if (resolvedResiduary && resolvedResiduary.items.length > 1) {
+              const parts = resolvedResiduary.items.map(item => `<strong>${escapeHTML(item.beneficiary.name)}</strong> (${escapeHTML(item.beneficiary.relation || '')}) &mdash; ${item.percentage}% వాటా`).join(', ');
+              return `ఈ విల్‌లో ప్రత్యేకంగా పేర్కొనబడని నా ఇతర బ్యాంక్ నిల్వలు, స్థిర, చర ఆస్తులు లేదా హక్కులు ఏవైనా నా మరణానంతరం మిగిలి ఉంటే, అవి నా స్పష్టమైన అవశిష్ట ఆస్తి సూచన ప్రకారం ఈ నిష్పత్తిలో చెందుతాయి: ${parts}.`;
+            }
+            return `<strong>[అవశిష్ట ఆస్తి పంపిణీ పేర్కొనబడలేదు]:</strong> మిగిలిన లేదా ప్రత్యేకంగా పేర్కొనని ఆస్తుల పంపిణీకి సంబంధించిన చెల్లుబాటు అయ్యే స్పష్టమైన అవశిష్ట ఆస్తి కేటాయింపును శాసనకర్త ఇంకా పేర్కొనలేదు. తుది విల్ రూపకల్పన లేదా అమలుకు ముందు శాసనకర్త యొక్క స్పష్టమైన సూచనలు (మొత్తం 100%) అవసరం.`;
           })()}
         </p>
       </div>
@@ -827,22 +987,23 @@ function renderTeluguDraft(p, safeFullName, fullAddress, idStr, execName, execRe
   return html;
 }
 
-function renderHindiDraft(p, safeFullName, fullAddress, idStr, execName, execRel, altExecName, altExecRel, assets, beneficiaries, currentDate) {
-  const executionPlace = escapeHTML(p.addressCity || 'हैदराबाद');
+function renderHindiDraft(p, safeFullName, fullAddress, idStr, execName, execRel, altExecName, altExecRel, assets, beneficiaries, residuary, currentDate, execDetails = {}, trustees = {}) {
+  const executionPlace = escapeHTML((p.addressCity || '').trim()) || '[निष्पादन स्थान निर्दिष्ट नहीं]';
+  const resolvedResiduary = resolveExplicitResiduaryAllocations(residuary, beneficiaries);
+  const declaredReligion = (p.religion || '').trim();
   const spouse = beneficiaries.find(b => b && b.relation && b.relation.toLowerCase().includes('spouse'));
   const spouseName = spouse ? escapeHTML(spouse.name).trim() : '';
-  const execNameStr = execName || 'मेरे निष्पादक';
 
   let html = `
     <div class="legal-paper-preview">
       <div class="legal-paper-crest">
         <div class="crest-title">अंतिम इच्छा पत्र / वसीयतनामा</div>
-        <div class="crest-statute">भारतीय उत्तराधिकार अधिनियम 1925 एवं हिंदू उत्तराधिकार अधिनियम 1956 के अंतर्गत</div>
+        <div class="crest-statute">भारतीय उत्तराधिकार अधिनियम 1925 के अंतर्गत ड्राफ्ट पूर्वावलोकन</div>
       </div>
 
       <div class="paper-header text-center">
         <h2 class="doc-title">अंतिम इच्छा पत्र / वसीयतनामा (LAST WILL)</h2>
-        <p class="doc-subtitle">(भारतीय उत्तराधिकार अधिनियम 1925 के अंतर्गत तैयार विधिक प्रारूप)</p>
+        <p class="doc-subtitle">(भारतीय उत्तराधिकार अधिनियम 1925 के अंतर्गत तैयार पूर्वावलोकन प्रारूप)</p>
       </div>
 
       <div class="paper-preamble">
@@ -850,12 +1011,12 @@ function renderHindiDraft(p, safeFullName, fullAddress, idStr, execName, execRel
           ${(() => {
             const parentage = (p.fatherName && p.fatherName.trim())
               ? `, ${p.gender === 'Female' ? 'पुत्री/पत्नी' : 'पुत्र'} ${escapeHTML(p.fatherName.trim())}`
-              : (safeFullName.toLowerCase().includes('ramesh') ? ', स्वर्गीय श्री कैलाश शर्मा के पुत्र' : '');
+              : '';
             return `मैं, <strong>${safeFullName || '____________________ (वसीयतकर्ता)'}</strong>${parentage}${idStr ? ' [पहचान पत्र: ' + idStr + ']' : ''},`;
           })()}
           निवासी: <strong>${escapeHTML(fullAddress)}</strong>,
           जन्म तिथि: <strong>${escapeHTML(formatIndianDob(p.dob))}</strong>,
-          धर्म: <strong>${escapeHTML(p.religion || 'हिंदू')}</strong>,
+          धर्म: <strong>${escapeHTML(declaredReligion || '[निर्दिष्ट नहीं]')}</strong>,
           स्थान: <strong>${executionPlace}</strong>,
           पूर्ण स्वस्थ चित्त, स्मरण शक्ति एवं स्वेच्छा से, बिना किसी दबाव, कपट, प्रलोभन अथवा अनुचित प्रभाव के, इस दस्तावेज़ की सभी शर्तों को भली-भांति पढ़कर व समझकर, इसे अपनी <strong>अंतिम वसीयत (LAST WILL & TESTAMENT)</strong> के रूप में निष्पादित एवं घोषित करता/करती हूँ।
         </p>
@@ -888,12 +1049,11 @@ function renderHindiDraft(p, safeFullName, fullAddress, idStr, execName, execRel
   `;
 
   if (execName) {
-    const execKYC = (execName.toLowerCase().includes('suresh'))
-      ? `${execName} (भाई), स्वर्गीय श्री कैलाश शर्मा के पुत्र, उम्र लगभग 52 वर्ष, निवासी: हैदराबाद, तेलंगाना`
-      : `${execName} (${execRel || 'कानूनी प्रतिनिधि'})`;
-    const altExecKYC = (altExecName.toLowerCase().includes('rajesh'))
-      ? `${altExecName} (आप्त मित्र), श्री आर.पी. कुमार के पुत्र, उम्र लगभग 49 वर्ष, निवासी: सिकंदराबाद, तेलंगाना`
-      : `${altExecName} (${altExecRel || 'कानूनी प्रतिनिधि'})`;
+    const hiLabels = { parentPrefix: 'पिता/अभिभावक:', agePrefix: 'उम्र लगभग', ageSuffix: 'वर्ष', addressPrefix: 'निवासी:' };
+    const execKYC = buildExecutorKycLine(execName, execRel, execDetails.father, execDetails.age, execDetails.address, 'कानूनी प्रतिनिधि', hiLabels);
+    const altExecKYC = altExecName
+      ? buildExecutorKycLine(altExecName, altExecRel, execDetails.altFather, execDetails.altAge, execDetails.altAddress, 'कानूनी प्रतिनिधि', hiLabels)
+      : '';
 
     html += `
           मेरे उपरांत मेरी संपत्तियों का वितरण इस वसीयत के अनुसार कराने हेतु मैं <strong>${execKYC}</strong> को अपना निष्पादक (Executor) नियुक्त करता/करती हूँ।
@@ -980,8 +1140,8 @@ function renderHindiDraft(p, safeFullName, fullAddress, idStr, execName, execRel
         <div class="draft-subclause-box">
           <strong>नाबालिग उत्तराधिकारी संरक्षण एवं टेस्टामेंटरी ट्रस्ट (Minority Protection Trust):</strong><br>
           यदि कोई उत्तराधिकारी मेरी मृत्यु के समय नाबालिग (18 वर्ष से कम) है:<br>
-          • <strong>(क) प्राथमिक ट्रस्टी:</strong> उनका हिस्सा मेरी धर्मपत्नी <strong>श्रीमती सुनीता शर्मा</strong> को प्राकृतिक संरक्षक एवं प्राथमिक टेस्टामेंटरी ट्रस्टी के रूप में ट्रस्ट में सौंपा जाएगा।<br>
-          • <strong>(ख) स्थानापन्न ट्रस्टी:</strong> यदि वे असमर्थ हों, तो मेरे निष्पादक <strong>सुरेश शर्मा</strong> स्थानापन्न ट्रस्टी के रूप में कार्य करेंगे।<br>
+          • <strong>(क) प्राथमिक ट्रस्टी:</strong> ${trustees.primary ? `उनका हिस्सा मेरे द्वारा स्पष्ट रूप से नामित प्राथमिक टेस्टामेंटरी ट्रस्टी <strong>${trustees.primary}</strong> को ट्रस्ट में सौंपा जाएगा।` : `<strong>[ट्रस्टी नियुक्ति निर्दिष्ट नहीं है]:</strong> नाबालिग के हिस्से के प्रबंधन हेतु प्राथमिक ट्रस्टी का पूर्ण विवरण एवं स्पष्ट नियुक्ति वसीयतकर्ता द्वारा अलग से प्रदान की जानी और विधिक रूप से सत्यापित की जानी आवश्यक है (निष्पादक अथवा उत्तराधिकारी के उल्लेख से ट्रस्टी की नियुक्ति का अनुमान नहीं लगाया जाता)।`}<br>
+          • <strong>(ख) स्थानापन्न ट्रस्टी:</strong> ${trustees.alternate ? `यदि वे असमर्थ हों, तो मेरे द्वारा स्पष्ट रूप से नामित <strong>${trustees.alternate}</strong> स्थानापन्न ट्रस्टी के रूप में कार्य करेंगे।` : `<strong>[स्थानापन्न ट्रस्टी निर्दिष्ट नहीं है]:</strong> वैकल्पिक ट्रस्टी की नियुक्ति वसीयतकर्ता द्वारा स्पष्ट रूप से दी जानी और अंतिम निष्पादन से पहले विधिक रूप से सत्यापित की जानी आवश्यक है।`}<br>
           • <strong>(ग) अधिकार व कर्तव्य:</strong> ट्रस्टी बिना किसी पारिश्रमिक के नाबालिग के हिस्से को सुरक्षित बैंक सावधि जमा (FD) अथवा सरकारी प्रतिभूतियों में रखेंगे और केवल उनकी उच्च शिक्षा, स्वास्थ्य एवं कल्याण हेतु ही व्यय करेंगे। 18 वर्ष की आयु पूर्ण होने पर संपूर्ण संचित राशि उन्हें पूर्ण स्वामित्व के साथ सौंप दी जाएगी।
         </div>
     `;
@@ -1001,15 +1161,16 @@ function renderHindiDraft(p, safeFullName, fullAddress, idStr, execName, execRel
         <h4 class="clause-title"><span class="clause-tag">SECTION VII</span> अवशिष्ट संपत्ति नियम (RESIDUARY ESTATE)</h4>
         <p>
           ${(() => {
-            const bens = beneficiaries.filter(b => b && b.name);
-            if (bens.length === 1) {
-              const b = bens[0];
-              return `इस वसीयत में विशेष रूप से उल्लेख न की गई मेरी अन्य कोई भी संपत्ति पूर्ण रूप से मेरे एकमात्र उत्तराधिकारी <strong>${escapeHTML(b.name)}</strong> (${escapeHTML(b.relation || 'उत्तराधिकारी')}) को प्राप्त होगी।`;
-            } else if (bens.length > 1) {
-              const benList = bens.map(b => `<strong>${escapeHTML(b.name)}</strong> (${escapeHTML(b.relation || '')})`).join(', ');
-              return `इस वसीयत में विशेष रूप से उल्लेख न की गई मेरी अन्य समस्त संपत्तियां मेरे नामित उत्तराधिकारियों: ${benList} में समान अनुपात में वितरित की जाएंगी।`;
+            if (resolvedResiduary && resolvedResiduary.items.length === 1) {
+              const single = resolvedResiduary.items[0];
+              const b = single.beneficiary;
+              return `इस वसीयत में विशेष रूप से उल्लेख न की गई मेरी अन्य कोई भी संपत्ति मेरी स्पष्ट अवशिष्ट संपत्ति निर्देश के अनुसार <strong>${escapeHTML(b.name)}</strong> (${escapeHTML(b.relation || 'उत्तराधिकारी')}) को &mdash; ${single.percentage}% हिस्सा के रूप में प्राप्त होगी।`;
             }
-            return `मेरी अन्य कोई भी संपत्ति मेरे सभी जीवित उत्तराधिकारियों में समान रूप से बांटी जाएगी।`;
+            if (resolvedResiduary && resolvedResiduary.items.length > 1) {
+              const parts = resolvedResiduary.items.map(item => `<strong>${escapeHTML(item.beneficiary.name)}</strong> (${escapeHTML(item.beneficiary.relation || '')}) &mdash; ${item.percentage}% हिस्सा`).join(', ');
+              return `इस वसीयत में विशेष रूप से उल्लेख न की गई मेरी अन्य समस्त संपत्तियां मेरी स्पष्ट अवशिष्ट संपत्ति निर्देश के अनुसार निर्धारित अनुपात में वितरित की जाएंगी: ${parts}।`;
+            }
+            return `<strong>[अवशिष्ट संपत्ति वितरण निर्दिष्ट नहीं है]:</strong> शेष अथवा विशेष रूप से उल्लिखित न की गई संपत्तियों के वितरण के लिए वसीयतकर्ता द्वारा कोई वैध स्पष्ट अवशिष्ट आवंटन निर्दिष्ट नहीं किया गया है। अंतिम वसीयत निर्माण या निष्पादन से पूर्व वसीयतकर्ता के स्पष्ट निर्देश (कुल 100%) आवश्यक हैं।`;
           })()}
         </p>
       </div>
