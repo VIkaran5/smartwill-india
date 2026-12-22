@@ -4,6 +4,11 @@
  * without introducing circular imports or synthetic legal fallbacks.
  */
 
+import {
+  formatUnsupportedCharacterMessage,
+  sanitizeUnsupportedCharacterIssues
+} from '../wizard/preflightValidator.js';
+
 export const SUPPORT_EMAIL = 'support@smartwillindia.in';
 
 const CANONICAL_ELIGIBLE_JURISDICTIONS = new Set(['GOA_APPLICABLE', 'GOA_NOT_APPLICABLE']);
@@ -68,6 +73,30 @@ export function assessCheckoutEligibility(legalEvaluation, context = {}) {
 
   if (!legalEvaluation || typeof legalEvaluation !== 'object' || legalEvaluation.success === false) {
     const code = legalEvaluation?.blockerCode || legalEvaluation?.code || 'ERR_LEGAL_EVALUATION_REQUIRED';
+    if (code === 'ERR_PDF_UNSUPPORTED_CHARACTER') {
+      const issues = sanitizeUnsupportedCharacterIssues(
+        Array.isArray(legalEvaluation?.details) && legalEvaluation.details.length > 0
+          ? legalEvaluation.details
+          : (legalEvaluation?.field || legalEvaluation?.codePoint ? [legalEvaluation] : [])
+      );
+      const formattedMessage = formatUnsupportedCharacterMessage(issues);
+      return {
+        evaluated: false,
+        eligibleForCheckout: false,
+        canGenerateWill: false,
+        nonGoaReleaseApproved: false,
+        category: 'EXECUTION_BLOCKER',
+        blockerCode: 'ERR_PDF_UNSUPPORTED_CHARACTER',
+        evaluationId: null,
+        jurisdictionStatus: null,
+        title: 'Unsupported Characters Detected — Payment Paused',
+        message: formattedMessage,
+        actionHint: 'Return to Steps 1–5 and retype the noted fields using English letters (for example, "Srinivasa"), then re-verify before payment.',
+        blockers: [formattedMessage],
+        issues,
+        supportMailto: buildSupportMailto({ willId, orderId, blockerCode: 'ERR_PDF_UNSUPPORTED_CHARACTER' })
+      };
+    }
     return {
       evaluated: false,
       eligibleForCheckout: false,
@@ -210,7 +239,37 @@ export function assessCheckoutEligibility(legalEvaluation, context = {}) {
   if (legalEvaluation.canGenerateWill !== true ||
       legalEvaluation.audit?.isExecutionReady === false ||
       auditBlockers.length > 0) {
-    const code = legalEvaluation.blockerCode || 'ERR_CANNOT_GENERATE_WILL';
+    const unsupportedCharBlockers = auditBlockers.filter(
+      (b) => b && typeof b === 'object' && b.code === 'ERR_PDF_UNSUPPORTED_CHARACTER'
+    );
+    const code = legalEvaluation.blockerCode ||
+      (unsupportedCharBlockers.length > 0 ? 'ERR_PDF_UNSUPPORTED_CHARACTER' : 'ERR_CANNOT_GENERATE_WILL');
+    if (code === 'ERR_PDF_UNSUPPORTED_CHARACTER') {
+      const issues = sanitizeUnsupportedCharacterIssues(unsupportedCharBlockers);
+      const formattedMessage = formatUnsupportedCharacterMessage(issues);
+      return {
+        evaluated: true,
+        eligibleForCheckout: false,
+        canGenerateWill: false,
+        nonGoaReleaseApproved: releaseApproved,
+        category: 'EXECUTION_BLOCKER',
+        blockerCode: 'ERR_PDF_UNSUPPORTED_CHARACTER',
+        evaluationId,
+        jurisdictionStatus,
+        title: 'Unsupported Characters Detected — Payment Paused',
+        message: formattedMessage,
+        actionHint: 'Return to Steps 1–5 and retype the noted fields using English letters (for example, "Srinivasa"), then re-verify before payment.',
+        blockers: [formattedMessage],
+        issues,
+        supportMailto: buildSupportMailto({
+          subject: `SmartWill Compliance Help (${evaluationId})`,
+          willId,
+          evaluationId,
+          orderId,
+          blockerCode: 'ERR_PDF_UNSUPPORTED_CHARACTER'
+        })
+      };
+    }
     return {
       evaluated: true,
       eligibleForCheckout: false,
