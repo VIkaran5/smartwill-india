@@ -14,6 +14,7 @@
  */
 
 const crypto = require('crypto');
+const { resolveRuntimeDeploymentPolicy } = require('../../../functions/firebaseAdmin.internal.cjs');
 const { canonicalizeWillSnapshot } = require('../../../functions/willSnapshotSerializer.cjs');
 const { validateAssetAllocations } = require('./assetAllocationValidator.cjs');
 const { validateExecutionReadiness, validateNonGoaExecutionReadiness } = require('./executionReadinessValidator.js');
@@ -77,13 +78,73 @@ function resolveCanonicalBlockerCode(evaluation) {
   return 'ERR_CANNOT_GENERATE_WILL';
 }
 
+let testWinAnsiValidatorLoader = null;
+
+function setWinAnsiValidatorLoaderForTests(loader) {
+  const runtimePolicy = resolveRuntimeDeploymentPolicy();
+  if (!runtimePolicy.allowTestDouble) {
+    throw new Error('ERR_TEST_DOUBLE_FORBIDDEN');
+  }
+  testWinAnsiValidatorLoader = typeof loader === 'function' ? loader : null;
+}
+
+async function runWinAnsiCheckoutCheck(will, { normalize, jurisdictionStatus, loadWinAnsiValidator }) {
+  const runtimePolicy = resolveRuntimeDeploymentPolicy();
+  if (loadWinAnsiValidator && !runtimePolicy.allowTestDouble) {
+    return rejectEligibility({
+      httpStatus: 403,
+      code: 'ERR_TEST_DOUBLE_FORBIDDEN',
+      blockerCode: 'ERR_TEST_DOUBLE_FORBIDDEN',
+      jurisdictionStatus,
+      error: 'Injected test validator loader is forbidden outside isolated unit tests.'
+    });
+  }
+
+  const activeTestLoader = runtimePolicy.allowTestDouble
+    ? (typeof loadWinAnsiValidator === 'function' ? loadWinAnsiValidator : testWinAnsiValidatorLoader)
+    : null;
+
+  let findUnsupportedCharacter;
+  try {
+    const winAnsiMod = activeTestLoader
+      ? await activeTestLoader()
+      : await import('../../../js/legal/winAnsiValidator.js');
+    if (!winAnsiMod || typeof winAnsiMod.findUnsupportedCharacter !== 'function') {
+      throw new Error('WinAnsi validator export missing.');
+    }
+    findUnsupportedCharacter = winAnsiMod.findUnsupportedCharacter;
+  } catch (_winAnsiLoadErr) {
+    return rejectEligibility({
+      httpStatus: 500,
+      code: 'ERR_PREFLIGHT_UNAVAILABLE',
+      blockerCode: 'ERR_PREFLIGHT_UNAVAILABLE',
+      jurisdictionStatus,
+      error: 'Pre-issuance character validation service is unavailable.'
+    });
+  }
+
+  const winAnsiResult = findUnsupportedCharacter(will, { normalize });
+  if (!winAnsiResult.ok) {
+    return rejectEligibility({
+      httpStatus: 403,
+      code: 'ERR_PDF_UNSUPPORTED_CHARACTER',
+      blockerCode: 'ERR_PDF_UNSUPPORTED_CHARACTER',
+      jurisdictionStatus,
+      error: `Unsupported character ${winAnsiResult.codePoint} in field "${winAnsiResult.field}".`,
+      details: [{ field: winAnsiResult.field, codePoint: winAnsiResult.codePoint }]
+    });
+  }
+  return null;
+}
+
 async function verifyCheckoutEligibility({
   db,
   auth,
   willId,
   evaluationId,
   env = process.env,
-  releaseGovernanceConfig = null
+  releaseGovernanceConfig = null,
+  loadWinAnsiValidator = null
 } = {}) {
   if (!db || typeof db.collection !== 'function') {
     return rejectEligibility({
@@ -331,6 +392,15 @@ async function verifyCheckoutEligibility({
       });
     }
 
+    const goaWinAnsiRejection = await runWinAnsiCheckoutCheck(will, {
+      normalize: true,
+      jurisdictionStatus,
+      loadWinAnsiValidator
+    });
+    if (goaWinAnsiRejection) {
+      return goaWinAnsiRejection;
+    }
+
     return {
       eligible: true,
       eligibleForCheckout: true,
@@ -360,6 +430,15 @@ async function verifyCheckoutEligibility({
       error: nonGoaReadiness?.error || 'Rest-of-India Will execution readiness check failed before checkout.',
       details: nonGoaReadiness?.details
     });
+  }
+
+  const nonGoaWinAnsiRejection = await runWinAnsiCheckoutCheck(will, {
+    normalize: false,
+    jurisdictionStatus,
+    loadWinAnsiValidator
+  });
+  if (nonGoaWinAnsiRejection) {
+    return nonGoaWinAnsiRejection;
   }
 
   const evalGate = evaluation.releaseGate && typeof evaluation.releaseGate === 'object' ? evaluation.releaseGate : null;
@@ -433,5 +512,6 @@ async function verifyCheckoutEligibility({
 module.exports = {
   verifyCheckoutEligibility,
   resolveCanonicalBlockerCode,
-  firstBlockerMessage
+  firstBlockerMessage,
+  setWinAnsiValidatorLoaderForTests
 };

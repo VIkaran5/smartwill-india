@@ -49,11 +49,11 @@ export function sanitizeGoaPdfWinAnsiText(value, options = {}) {
 
   let normalized = String(value)
     .replace(/\r\n/g, '\n')
-    .replace(/\r/g, '\n')
     .replace(/\t/g, ' ');
 
   if (normalize !== false) {
     normalized = normalized
+      .replace(/\r/g, '\n')
       .replace(/[\u00AD\u200B-\u200D\uFEFF]/g, '')
       .replace(/\u20B9[ \t\u00A0]*/g, 'Rs.\u00A0')
       .replace(/\u20A8[ \t\u00A0]*/g, 'Rs.\u00A0')
@@ -94,10 +94,26 @@ export function sanitizeGoaPdfWinAnsiText(value, options = {}) {
 
 export const sanitizePdfWinAnsiText = sanitizeGoaPdfWinAnsiText;
 
+function checkStringValue(val, field, options = {}) {
+  if (typeof val !== 'string') return;
+  try {
+    sanitizeGoaPdfWinAnsiText(val, { allowFallback: false, field, normalize: options.normalize });
+  } catch (err) {
+    if (err && err.code === 'ERR_PDF_UNSUPPORTED_CHARACTER' && typeof options.onIssue === 'function') {
+      options.onIssue({
+        code: err.code,
+        field: err.field || field,
+        codePoint: err.codePoint || 'U+0000'
+      });
+      return;
+    }
+    throw err;
+  }
+}
+
 function validateNestedWinAnsiStrings(value, basePath, seen = new Set(), options = {}) {
-  const { normalize = true } = options;
   if (typeof value === 'string') {
-    sanitizeGoaPdfWinAnsiText(value, { allowFallback: false, field: basePath, normalize });
+    checkStringValue(value, basePath, options);
     return;
   }
   if (!value || typeof value !== 'object' || seen.has(value)) return;
@@ -112,11 +128,9 @@ function validateNestedWinAnsiStrings(value, basePath, seen = new Set(), options
 }
 
 function scanWinAnsiDynamicText(willData = {}, options = {}) {
-  const { normalize = true } = options;
+  const { normalize = true, onIssue } = options;
   const check = (val, field) => {
-    if (typeof val === 'string') {
-      sanitizeGoaPdfWinAnsiText(val, { allowFallback: false, field, normalize });
-    }
+    checkStringValue(val, field, { normalize, onIssue });
   };
   const checkFields = (obj, base, fields) => {
     if (!obj || typeof obj !== 'object') return;
@@ -139,7 +153,7 @@ function scanWinAnsiDynamicText(willData = {}, options = {}) {
       'registrationNumber', 'subRegistrarOffice', 'registrationDate', 'surveyNo'
     ]);
     if (asset && asset.details && typeof asset.details === 'object') {
-      validateNestedWinAnsiStrings(asset.details, `${base}.details`, new Set(), { normalize });
+      validateNestedWinAnsiStrings(asset.details, `${base}.details`, new Set(), { normalize, onIssue });
     }
   });
 
@@ -177,7 +191,7 @@ function scanWinAnsiDynamicText(willData = {}, options = {}) {
     check(calc.legitimeDescription, 'authoritativeCalculation.legitimeDescription');
     check(calc.spousalHabitation?.dwellingHouseDesc, 'authoritativeCalculation.spousalHabitation.dwellingHouseDesc');
     if (calc.matrimonialDetermination && typeof calc.matrimonialDetermination === 'object') {
-      validateNestedWinAnsiStrings(calc.matrimonialDetermination, 'authoritativeCalculation.matrimonialDetermination', new Set(), { normalize });
+      validateNestedWinAnsiStrings(calc.matrimonialDetermination, 'authoritativeCalculation.matrimonialDetermination', new Set(), { normalize, onIssue });
     }
     (Array.isArray(calc.itemizedAssets) ? calc.itemizedAssets : []).forEach((item, idx) => {
       checkFields(item, `authoritativeCalculation.itemizedAssets[${idx}]`, ['desc', 'legalClass']);
@@ -202,6 +216,24 @@ function scanWinAnsiDynamicText(willData = {}, options = {}) {
  * { ok: false, code: 'ERR_PDF_UNSUPPORTED_CHARACTER', field, codePoint } without PII.
  */
 export function findUnsupportedCharacter(willData = {}, options = {}) {
+  const { all = false } = options;
+  if (all === true) {
+    const issues = [];
+    scanWinAnsiDynamicText(willData, {
+      ...options,
+      onIssue: (issue) => issues.push(issue)
+    });
+    if (issues.length === 0) {
+      return { ok: true, field: null, codePoint: null, issues: [] };
+    }
+    return {
+      ok: false,
+      code: 'ERR_PDF_UNSUPPORTED_CHARACTER',
+      field: issues[0].field || 'pdf_text',
+      codePoint: issues[0].codePoint || 'U+0000',
+      issues
+    };
+  }
   try {
     scanWinAnsiDynamicText(willData, options);
     return { ok: true, field: null, codePoint: null };

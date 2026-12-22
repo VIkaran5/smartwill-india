@@ -199,7 +199,7 @@ function createEvaluateLegalHandler({
 
       // 5. Runtime policy & test-double guard
       const runtimePolicy = resolveRuntimeDeploymentPolicy();
-      if (testDeps.db && !runtimePolicy.allowTestDouble) {
+      if ((testDeps.db || testDeps.loadWinAnsiValidator) && !runtimePolicy.allowTestDouble) {
         return res.status(403).json({
           success: false,
           error: 'Injected test database is forbidden outside isolated unit tests.',
@@ -362,6 +362,24 @@ function createEvaluateLegalHandler({
       const { calculateGoaInheritance, CALCULATION_STATUS } = await import('../js/legal/inheritanceCalculator.js');
       const { validateExecutionReadiness, validateNonGoaExecutionReadiness } = require('./_lib/validation/executionReadinessValidator.js');
       const { verifyNonGoaReleaseGovernance } = require('./_lib/validation/releaseApprovalValidator.js');
+
+      let findUnsupportedCharacter;
+      try {
+        const winAnsiMod = (runtimePolicy.allowTestDouble && typeof testDeps.loadWinAnsiValidator === 'function')
+          ? await testDeps.loadWinAnsiValidator()
+          : await import('../js/legal/winAnsiValidator.js');
+        if (!winAnsiMod || typeof winAnsiMod.findUnsupportedCharacter !== 'function') {
+          throw new Error('WinAnsi validator export missing.');
+        }
+        findUnsupportedCharacter = winAnsiMod.findUnsupportedCharacter;
+      } catch (winAnsiLoadErr) {
+        console.error('[Backend WinAnsi Validator Load Error]', winAnsiLoadErr && winAnsiLoadErr.message);
+        return res.status(500).json({
+          success: false,
+          error: 'Pre-issuance character validation service is unavailable.',
+          blockerCode: 'ERR_PREFLIGHT_UNAVAILABLE'
+        });
+      }
 
       // 10. Construct evaluation inputs
       const clientData = hasClientData ? callerWillData : {};
@@ -565,6 +583,25 @@ function createEvaluateLegalHandler({
         }
       }
 
+      let winAnsiBlocker = null;
+      if (!isProvisional && (isGoaInheritance || isNonGoaRegime)) {
+        const winAnsiCheck = findUnsupportedCharacter(effectiveWillData, {
+          normalize: isGoaInheritance
+        });
+        if (!winAnsiCheck.ok) {
+          winAnsiBlocker = {
+            code: 'ERR_PDF_UNSUPPORTED_CHARACTER',
+            field: winAnsiCheck.field,
+            codePoint: winAnsiCheck.codePoint,
+            message: `Unsupported character ${winAnsiCheck.codePoint} in field "${winAnsiCheck.field}".`,
+            preventsGeneration: true
+          };
+          if (!effectiveAuditBlockers.some(b => b && b.code === 'ERR_PDF_UNSUPPORTED_CHARACTER')) {
+            effectiveAuditBlockers.push(winAnsiBlocker);
+          }
+        }
+      }
+
       const canGenerateWill = Boolean(
         isProvisional !== true &&
         assetAllocationValidation.ok === true &&
@@ -762,9 +799,11 @@ function createEvaluateLegalHandler({
         ...(collationDeclarationIncomplete ? { blockerCode: 'ERR_INCOMPLETE_COLLATION_DECLARATION' } : {}),
         ...(!executionReadiness.isValid
           ? { blockerCode: executionReadiness.subCode || executionReadiness.code }
-          : (canGenerateWill === true && isNonGoaRegime && !isNonGoaReleaseApproved
-              ? { blockerCode: 'ERR_NON_GOA_LEGAL_APPROVAL_REQUIRED' }
-              : {})),
+          : (winAnsiBlocker
+              ? { blockerCode: 'ERR_PDF_UNSUPPORTED_CHARACTER' }
+              : (canGenerateWill === true && isNonGoaRegime && !isNonGoaReleaseApproved
+                  ? { blockerCode: 'ERR_NON_GOA_LEGAL_APPROVAL_REQUIRED' }
+                  : {}))),
         nonGoaReleaseApproved: isReleasePermittedForIssuance,
         releaseStatus: isReleasePermittedForIssuance ? 'ACTIVE' : 'PENDING_LEGAL_AND_PRODUCT_APPROVAL',
         releaseGate: isNonGoaRegime
