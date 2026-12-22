@@ -19,7 +19,12 @@
 
 const { db: defaultDb } = require('./_lib/firebase');
 const { handleCORS, enforcePost, verifyAuth: defaultVerifyAuth, checkRateLimit } = require('./_lib/middleware');
-const { verifyTicketSignature, getTicketFromFirestore, assertTicketExpiry, issueAuthenticatedServerContext } = require('../functions/evidenceVerificationEngine.cjs');
+const {
+  commitValidateTicketRoute,
+  registerIsolatedTestEnv,
+  resolveRuntimeDeploymentPolicy,
+  rejectForbiddenOrDormantToken
+} = require('../functions/track1Persistence.internal.cjs');
 
 /**
  * Factory for creating a ticket validation handler with isolated dependencies for testing.
@@ -73,7 +78,24 @@ function createValidateTicketHandler({ db = defaultDb, verifyAuth = defaultVerif
         });
       }
 
-      // 2. Require Firestore to be available (Fail closed)
+      if (req.body && (req.body.authenticatedServerContext !== undefined || req.body.legalEvaluationContext !== undefined)) {
+        rejectForbiddenOrDormantToken(req.body.authenticatedServerContext || req.body.legalEvaluationContext, 'validate-ticket');
+        return res.status(403).json({
+          isValid: false,
+          error: 'External server context tokens are not accepted by validate-ticket.',
+          blockerCode: 'ERR_FLOW_B_TOKEN_FORBIDDEN'
+        });
+      }
+
+      const runtimePolicy = resolveRuntimeDeploymentPolicy();
+      const candidateDb = testDeps.db || db;
+      if (testDeps.db && !runtimePolicy.allowTestDouble) {
+        return res.status(403).json({
+          isValid: false,
+          error: 'Injected test database is prohibited outside isolated unit tests.',
+          blockerCode: 'ERR_TEST_DOUBLE_FORBIDDEN'
+        });
+      }
       if (!effectiveDb || typeof effectiveDb.collection !== 'function') {
         return res.status(500).json({
           isValid: false,
@@ -82,92 +104,21 @@ function createValidateTicketHandler({ db = defaultDb, verifyAuth = defaultVerif
         });
       }
 
-      // 3. Retrieve the ticket using getTicketFromFirestore()
-      let persistedTicket;
-      try {
-        persistedTicket = await getTicketFromFirestore(cleanTicketId, effectiveDb);
-      } catch (dbErr) {
-        if (dbErr.message && dbErr.message.includes('ERR_PERSISTED_TICKET_TAMPERED')) {
-          return res.status(403).json({
-            isValid: false,
-            error: 'Persisted ticket failed cryptographic signature verification. Tampering detected.',
-            blockerCode: 'ERR_PERSISTED_TICKET_TAMPERED'
-          });
-        }
-        console.error('[Firestore Persisted Ticket Retrieval Error]', dbErr.message);
-        return res.status(500).json({
-          isValid: false,
-          error: `Failed to retrieve persisted ticket from database: ${dbErr.message}`,
-          blockerCode: 'ERR_DB_LOOKUP_FAILED'
-        });
-      }
+      const isolatedEnv = (runtimePolicy.allowTestDouble && candidateDb && candidateDb !== defaultDb)
+        ? registerIsolatedTestEnv({ db: candidateDb })
+        : null;
 
-      // 4. Reject missing persisted records (404)
-      if (!persistedTicket) {
-        return res.status(404).json({
-          isValid: false,
-          error: `Verification ticket '${cleanTicketId}' was not found in authoritative database.`,
-          blockerCode: 'ERR_TICKET_NOT_FOUND'
-        });
-      }
-
-      // 5. Verify the persisted HMAC signature
-      const isSignatureValid = verifyTicketSignature(persistedTicket);
-      if (!isSignatureValid) {
-        return res.status(403).json({
-          isValid: false,
-          error: 'Persisted ticket failed cryptographic signature verification. Tampering detected.',
-          blockerCode: 'ERR_PERSISTED_TICKET_TAMPERED'
-        });
-      }
-
-      // 6. Reject expired tickets
-      try {
-        assertTicketExpiry(persistedTicket);
-      } catch (expiryErr) {
-        return res.status(403).json({
-          isValid: false,
-          error: `Ticket has expired or has invalid expiry: ${expiryErr.message}`,
-          blockerCode: 'ERR_TICKET_EXPIRED_OR_INVALID'
-        });
-      }
-
-      // 7. Verify persistedTicket.userId === auth.uid
-      if (persistedTicket.userId !== auth.uid) {
-        return res.status(403).json({
-          isValid: false,
-          error: `Ticket belongs to user '${persistedTicket.userId}', not authenticated caller '${auth.uid}'. Cross-user access is prohibited.`,
-          blockerCode: 'ERR_CROSS_USER_EVIDENCE_REUSE'
-        });
-      }
-
-      // 8. Issue Authenticated Server Context Token for downstream legal evaluation
-      const legalEvaluationContext = await issueAuthenticatedServerContext({
-        auth,
-        willId: persistedTicket.willId,
-        db: effectiveDb,
-        purpose: 'LEGAL_EVALUATION'
+      const {
+        safeTicket,
+        effectiveStatutoryFactEstablished,
+        legalEvaluationContext
+      } = await commitValidateTicketRoute({
+        authenticatedUid: auth.uid,
+        ticketId: cleanTicketId,
+        allowLegacyV1NumericString: process.env.ALLOW_LEGACY_V1_NUMERIC_STRING_EXPIRY === 'true',
+        _isolatedEnv: isolatedEnv
       });
 
-      // 9. Enforce Migration Safeguard: Legacy tickets (schemaVersion < 2 or missing attestation)
-      // must NEVER establish statutory facts through this API endpoint
-      const hasAttestation = Boolean(
-        persistedTicket.statutoryAttestation &&
-        persistedTicket.statutoryAttestation.attestationId &&
-        (!persistedTicket.statutoryAttestation.evidenceId || !persistedTicket.evidenceId || persistedTicket.statutoryAttestation.evidenceId === persistedTicket.evidenceId)
-      );
-
-      const effectiveStatutoryFactEstablished =
-        persistedTicket.schemaVersion === 2 &&
-        hasAttestation &&
-        persistedTicket.statutoryFactEstablished === true;
-
-      const safeTicket = {
-        ...persistedTicket,
-        statutoryFactEstablished: effectiveStatutoryFactEstablished
-      };
-
-      // 10. Build response exclusively from sanitized safe ticket
       return res.status(200).json({
         isValid: true,
         ticketId: safeTicket.verificationTicketId,
@@ -179,11 +130,13 @@ function createValidateTicketHandler({ db = defaultDb, verifyAuth = defaultVerif
         legalEvaluationContext
       });
     } catch (error) {
+      const code = error.code || (error.message && error.message.startsWith('ERR_') ? error.message.split(':')[0] : 'ERR_VALIDATION_FAILED');
+      const status = error.statusCode || (code === 'ERR_TICKET_NOT_FOUND' ? 404 : (code.startsWith('ERR_') && !code.includes('DB_') && !code.includes('UNAVAILABLE') ? 403 : 500));
       console.error('[Ticket Validation Error]', error.message);
-      return res.status(500).json({
+      return res.status(status).json({
         isValid: false,
         error: error.message || 'Ticket validation failed.',
-        blockerCode: 'ERR_VALIDATION_FAILED'
+        blockerCode: code
       });
     }
   };

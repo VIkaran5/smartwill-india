@@ -106,6 +106,156 @@ export function formatBeneficiaryShare(al, beneficiaries = []) {
 }
 
 /**
+ * Formats a beneficiary display label preserving identity, relation, and masked ID.
+ */
+function formatBeneficiaryLabel(ben) {
+  if (!ben || typeof ben !== 'object') return 'Beneficiary';
+  const namePart = String(ben.name || '').trim() || String(ben.relation || 'Beneficiary').trim();
+  const relPart = (ben.name && ben.relation) ? ` (${String(ben.relation).trim()})` : '';
+  const idPart = (ben.idType && ben.idDigits) ? ` [${ben.idType}: XXXX-${ben.idDigits}]` : '';
+  return `${namePart}${relPart}${idPart}`;
+}
+
+/**
+ * Validates an allocation row array against declared beneficiaries and returns
+ * deterministically ordered normalized items only when distinct positive shares sum to 100% (±0.01).
+ */
+function validateAllocationRows(rows, beneficiaries) {
+  const namedBens = Array.isArray(beneficiaries)
+    ? beneficiaries.filter(b => b && b.name && String(b.name).trim())
+    : [];
+  if (namedBens.length === 0 || !Array.isArray(rows) || rows.length === 0) return null;
+
+  const benById = new Map();
+  const benOrderById = new Map();
+  namedBens.forEach((b, index) => {
+    if (b.id !== undefined && b.id !== null && String(b.id) !== '') {
+      const key = String(b.id);
+      benById.set(key, b);
+      benOrderById.set(key, index);
+    }
+  });
+
+  const seen = new Set();
+  const items = [];
+  let total = 0;
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') return null;
+    const benId = String(row.beneficiaryId ?? '');
+    const ben = benById.get(benId);
+    const pct = Number(row.percentage);
+    if (!ben || seen.has(benId) || !Number.isFinite(pct) || pct <= 0 || pct > 100) {
+      return null;
+    }
+    seen.add(benId);
+    total += pct;
+    items.push({ beneficiary: ben, percentage: pct });
+  }
+  if (Math.abs(total - 100) > 0.01) return null;
+  items.sort((a, b) => (benOrderById.get(String(a.beneficiary.id)) ?? 0) - (benOrderById.get(String(b.beneficiary.id)) ?? 0));
+  return items;
+}
+
+/**
+ * Resolves explicit residuary allocations strictly from `willData.residuary.allocations`.
+ * Returns null whenever no valid explicit 100% residuary instruction exists.
+ */
+function resolveExplicitResiduaryAllocations(residuary, beneficiaries) {
+  if (!residuary || typeof residuary !== 'object' || !Array.isArray(residuary.allocations)) return null;
+  return validateAllocationRows(residuary.allocations, beneficiaries);
+}
+
+/**
+ * Resolves only expressly supplied primary and alternate Testamentary Trustee names.
+ * Never infers trustee appointments from executor or beneficiary fields.
+ */
+function resolveExplicitTrustees(trusteeData) {
+  if (!trusteeData || typeof trusteeData !== 'object' || Array.isArray(trusteeData)) {
+    return { primary: '', alternate: '' };
+  }
+  const isPlaceholder = (val) => !val || /^(nominated\s+trustee|testamentary\s+trustee|appointed\s+trustee|guardian|executor|tbd|n\/a|na|none|null|undefined|test|sample|dummy)$/i.test(val);
+  const pickNonEmpty = (...vals) => {
+    for (const v of vals) {
+      if (typeof v === 'string' && v.trim()) return v.trim();
+    }
+    return '';
+  };
+  const rawPrimary = pickNonEmpty(trusteeData.primaryName, trusteeData.primary, trusteeData.name);
+  const rawAlternate = pickNonEmpty(trusteeData.alternateName, trusteeData.alternate);
+  return {
+    primary: isPlaceholder(rawPrimary) ? '' : rawPrimary,
+    alternate: isPlaceholder(rawAlternate) ? '' : rawAlternate
+  };
+}
+
+const MINOR_RELATION_RE = /\bminor\b|under\s*18|మైనర్|नाबालिग/i;
+
+function normalizeEnglishBeneficiaryId(rawId) {
+  if (typeof rawId === 'string') {
+    const trimmed = rawId.trim();
+    return trimmed ? trimmed : '';
+  }
+  if (typeof rawId === 'number' && Number.isSafeInteger(rawId)) {
+    return String(rawId);
+  }
+  return '';
+}
+
+function isMinorBeneficiary(ben) {
+  if (!ben || typeof ben !== 'object' || Array.isArray(ben)) return false;
+  if (ben.isMinor === true) return true;
+  if (ben.age !== undefined && ben.age !== null && String(ben.age).trim() !== '') {
+    const parsedAge = Number(ben.age);
+    if (Number.isFinite(parsedAge) && parsedAge >= 0 && parsedAge < 18) return true;
+  }
+  const rel = typeof ben.relation === 'string'
+    ? ben.relation
+    : (typeof ben.relationship === 'string' ? ben.relationship : '');
+  return MINOR_RELATION_RE.test(rel);
+}
+
+function findMinorRecipientsInWill(willData) {
+  const bens = Array.isArray(willData?.beneficiaries) ? willData.beneficiaries : [];
+  const minorIds = new Set();
+  for (const ben of bens) {
+    if (!isMinorBeneficiary(ben)) continue;
+    const key = normalizeEnglishBeneficiaryId(ben.id);
+    if (key) minorIds.add(key);
+  }
+  if (minorIds.size === 0) return [];
+
+  const recipients = new Set();
+  const scanRows = (rows) => {
+    if (!Array.isArray(rows)) return;
+    for (const row of rows) {
+      if (!row || typeof row !== 'object') continue;
+      const pct = Number(row.percentage);
+      if (!Number.isFinite(pct) || pct <= 0) continue;
+      const refKey = normalizeEnglishBeneficiaryId(row.beneficiaryId);
+      if (refKey && minorIds.has(refKey)) recipients.add(refKey);
+    }
+  };
+  for (const asset of (Array.isArray(willData?.assets) ? willData.assets : [])) {
+    if (asset && typeof asset === 'object') scanRows(asset.allocations);
+  }
+  if (willData?.residuary && typeof willData.residuary === 'object') {
+    scanRows(willData.residuary.allocations);
+  }
+  return Array.from(recipients);
+}
+
+function validateEnglishMinorTrusteeRequirement(willData = {}) {
+  const minorRecipients = findMinorRecipientsInWill(willData);
+  if (minorRecipients.length === 0) return;
+  const explicitTrustees = resolveExplicitTrustees(willData?.trustees || willData?.trustee);
+  if (!explicitTrustees.primary) {
+    throw new Error(
+      'ERR_TESTAMENTARY_TRUSTEE_REQUIRED: Minor beneficiaries allocated a bequest require an expressly appointed Primary Testamentary Trustee (Guardian, Executor, and Spouse cannot be inferred as trustee) and legal verification before PDF generation.'
+    );
+  }
+}
+
+/**
  * Strict Fail-Closed Jurisdiction Guard for English / Rest-of-India Will.
  * Enforces that Goa residents or testators with undetermined jurisdiction
  * cannot be processed by the generic Indian Succession Act generator.
@@ -169,6 +319,7 @@ export function validateEnglishWillJurisdiction(willData = {}, authContextOrOpti
  * Builds the declarative block hierarchy for an English / Rest-of-India Will.
  */
 export function buildEnglishWillBlockTree(willData = {}, doc, config) {
+  validateEnglishMinorTrusteeRequirement(willData);
   const blockTree = [];
   const p = willData.personal || {};
   const safeFullName = (p.fullName || 'TESTATOR').trim();
@@ -441,8 +592,7 @@ export function buildEnglishWillBlockTree(willData = {}, doc, config) {
       const assetType = asset.type || 'Asset';
       const assetDisplay = getAssetDisplay(asset, assetType);
       const isAssetImmovable = (assetType.toLowerCase().includes('property') || assetType.toLowerCase().includes('land') || assetType.toLowerCase().includes('flat') || assetType.toLowerCase().includes('house') || assetType.toLowerCase().includes('apartment'));
-      const rawAllocs = (asset.allocations && asset.allocations.length > 0) ? asset.allocations : [];
-      const allocs = rawAllocs.filter(al => Number(al.percentage) > 0);
+      const validatedAllocs = validateAllocationRows(asset.allocations, beneficiaries);
 
       // Ownership percentage notice (User-declared title, strictly avoiding synthetic verified claim)
       const declaredShareNotice = Number.isFinite(Number(asset.ownershipPercentage)) && asset.ownershipPercentage !== ''
@@ -454,17 +604,17 @@ export function buildEnglishWillBlockTree(willData = {}, doc, config) {
         { fontSize: 8.4, fontStyle: 'bold', textColor: [15, 23, 42], lineHeight: 4.0, spacingAfter: 1.5 }
       ));
 
-      if (allocs.length === 0) {
-        if (beneficiaries.length === 1) {
-          const b = beneficiaries[0];
-          const bStr = formatBeneficiaryShare({ beneficiaryId: b.id, percentage: 100 }, beneficiaries);
-          assetCards.push(new TextBlock(bStr, { fontSize: 7.8, lineHeight: 3.5, indent: 3, spacingAfter: 0.8 }));
-        } else {
-          assetCards.push(new TextBlock("• 100% share bequeathed equally among designated legal heirs / beneficiaries.", { fontSize: 7.8, lineHeight: 3.5, indent: 3, spacingAfter: 0.8 }));
-        }
+      if (!validatedAllocs) {
+        assetCards.push(new TextBlock(
+          "• [ASSET ALLOCATION NOT ESTABLISHED]: Explicit 100% beneficiary allocations were not validly specified for this asset and require testator instructions before execution.",
+          { fontSize: 7.8, lineHeight: 3.5, indent: 3, spacingAfter: 0.8 }
+        ));
       } else {
-        allocs.forEach(al => {
-          let formattedShare = formatBeneficiaryShare(al, beneficiaries);
+        validatedAllocs.forEach(item => {
+          let formattedShare = formatBeneficiaryShare(
+            { beneficiaryId: item.beneficiary.id, percentage: item.percentage },
+            beneficiaries
+          );
           if (isAssetImmovable) {
             formattedShare = formattedShare.replace('absolute share', 'undivided ownership share');
           }
@@ -476,10 +626,9 @@ export function buildEnglishWillBlockTree(willData = {}, doc, config) {
       const dwellingRegex = /\b(flat|apartment|house|villa|bungalow|dwelling|residence|residential)\b/i;
       const isResidentialDwelling = Boolean(dwellingRegex.test(assetType) || (asset.desc && dwellingRegex.test(asset.desc)));
 
-      const spouseAlloc = allocs.find(al => {
-        const ben = beneficiaries.find(b => String(b.id) === String(al.beneficiaryId));
-        return ben && ben.relation && ben.relation.toLowerCase().includes('spouse');
-      });
+      const spouseAlloc = (validatedAllocs || []).find(item =>
+        item.beneficiary?.relation && item.beneficiary.relation.toLowerCase().includes('spouse')
+      );
       const spouseShare = spouseAlloc ? (Number(spouseAlloc.percentage) || 0) : 0;
       const isSpouseSole100 = (spouseShare === 100);
 
@@ -578,13 +727,31 @@ export function buildEnglishWillBlockTree(willData = {}, doc, config) {
   const sec7Blocks = [];
   sec7Blocks.push(createSectionHeader("SECTION VII", "RESIDUARY ESTATE & TRUSTEESHIP CLAUSE", 25));
 
-  const adultBens = beneficiaries.filter(b => b && b.name && !b.relation?.toLowerCase().includes('trust') && !b.relation?.toLowerCase().includes('charity'));
-  const primaryAdultsStr = adultBens.map(b => b.name).join(', ') || 'my designated primary adult beneficiaries';
-
-  const sec7Residuary = beneficiaries.length === 1
-    ? `Any other property, asset, claim, refund, or investment belonging to me at my demise not specifically detailed in this Will shall devolve entirely and absolutely upon my sole designated beneficiary, ${beneficiaries[0].name || 'Beneficiary'} (${beneficiaries[0].relation || 'Beneficiary'}), to the complete exclusion of partial intestacy.`
-    : `Any other property, asset, claim, refund, dividend, or investment belonging to me at my demise not specifically detailed in this Will (comprising my entire residuary estate) shall be divided rateably among my surviving primary adult beneficiaries (${primaryAdultsStr}) in equal shares, to the complete exclusion of partial intestacy.`;
-  sec7Blocks.push(new TextBlock(sec7Residuary, { fontSize: 8.2, lineHeight: 3.8, spacingAfter: 3 }));
+  const resolvedResiduary = resolveExplicitResiduaryAllocations(willData.residuary, beneficiaries);
+  if (resolvedResiduary && resolvedResiduary.length === 1) {
+    const soleRes = resolvedResiduary[0];
+    const soleLabel = formatBeneficiaryLabel(soleRes.beneficiary);
+    sec7Blocks.push(new TextBlock(
+      `Any other property, asset, claim, refund, dividend, or investment belonging to me at my demise not specifically detailed in this Will (comprising my entire residuary estate) shall devolve 100% upon my expressly designated residuary beneficiary, ${soleLabel}, to the complete exclusion of partial intestacy.`,
+      { fontSize: 8.2, lineHeight: 3.8, spacingAfter: 3 }
+    ));
+  } else if (resolvedResiduary && resolvedResiduary.length > 1) {
+    sec7Blocks.push(new TextBlock(
+      "Any other property, asset, claim, refund, dividend, or investment belonging to me at my demise not specifically detailed in this Will (comprising my entire residuary estate) shall devolve strictly in the express percentages specified below, to the complete exclusion of partial intestacy:",
+      { fontSize: 8.2, lineHeight: 3.8, spacingAfter: 1.5 }
+    ));
+    resolvedResiduary.forEach(item => {
+      sec7Blocks.push(new TextBlock(
+        `• ${item.percentage}% share of the residuary estate to ${formatBeneficiaryLabel(item.beneficiary)}`,
+        { fontSize: 7.8, lineHeight: 3.5, indent: 3, spacingAfter: 1.0 }
+      ));
+    });
+  } else {
+    sec7Blocks.push(new TextBlock(
+      "[RESIDUARY ALLOCATION NOT SPECIFIED]: Any other property, asset, claim, refund, dividend, or investment belonging to me at my demise not specifically detailed in this Will lacks a validly specified residuary allocation in this draft. Residuary estate distribution requires express testator instructions and legal verification before execution.",
+      { fontSize: 8.2, lineHeight: 3.8, spacingAfter: 3 }
+    ));
+  }
 
   // Anti-lapse & Survivorship
   sec7Blocks.push(new TextBlock(
@@ -594,7 +761,7 @@ export function buildEnglishWillBlockTree(willData = {}, doc, config) {
 
   const antiLapseItems = [
     "(a) Section 109 ISA (Lineal Descendants Anti-Lapse): Pursuant to Section 109 of the Indian Succession Act, 1925, where a bequest is made to any child or lineal descendant who predeceases me leaving issue surviving me, such bequest shall not lapse but shall take effect as if the death of said legatee had happened immediately after my demise, devolving upon their surviving issue per stirpes.",
-    "(b) Section 105 ISA (Other Beneficiaries & Accretion): Pursuant to Section 105 of the Indian Succession Act, 1925, if any non-lineal beneficiary predeceases me or fails to survive me by thirty (30) days without leaving a specifically named substitute legatee, their lapsed share shall accrete rateably to the surviving primary adult beneficiaries in equal shares.",
+    "(b) Section 105 ISA (Other Beneficiaries & Accretion): Pursuant to Section 105 of the Indian Succession Act, 1925, if any non-lineal beneficiary predeceases me or fails to survive me by thirty (30) days without leaving a specifically named substitute legatee, their lapsed share shall fall into the residuary estate and devolve strictly in accordance with the testator's express residuary directions under this Will and applicable law.",
     isHinduGroup
       ? "(c) 30-Day Survivorship & Simultaneous Demise Presumption: Every beneficiary must survive me by thirty (30) clear calendar days to acquire a vested testamentary interest. In the event of simultaneous demise in a common calamity where the exact order of survivorship cannot be established, simultaneous death is presumed pursuant to Section 21 of the Hindu Succession Act, 1956 (with the elder presumed to have predeceased the younger), with no inter-se transmission of property between such simultaneously deceased persons."
       : "(c) 30-Day Survivorship & Simultaneous Demise Presumption: Every beneficiary must survive me by thirty (30) clear calendar days to acquire a vested testamentary interest. In the event of simultaneous demise in a common calamity where the exact order of survivorship cannot be established, simultaneous death is presumed pursuant to established statutory principles of survivorship under Indian law, with no inter-se transmission of property between such simultaneously deceased persons.",
@@ -613,9 +780,11 @@ export function buildEnglishWillBlockTree(willData = {}, doc, config) {
   const guardianshipStatute = isHinduGroup
     ? "Section 8 of the Hindu Minority and Guardianship Act, 1956 and Sections 27 to 29 of the Guardians and Wards Act, 1890 with prior court permission where mandated by law."
     : "Sections 27 to 29 of the Guardians and Wards Act, 1890 and applicable personal law with prior court permission where mandated by law.";
-  const primaryGuardianName = spouseName || (execName || 'the legally appointed guardian');
-  const primaryTrusteeName = execName ? `${execName} (appointed Executor / Testamentary Trustee)` : (spouseName ? `${spouseName} (as Testamentary Trustee)` : 'the Testamentary Trustee');
-  const minorityText = `If any beneficiary is a minor (under 18) at my demise, their person and custody shall remain under ${primaryGuardianName} as Guardian, while their bequest corpus shall be held in trust and administered by ${primaryTrusteeName} without remuneration, invested prudently in scheduled bank deposits or government securities until said minor attains eighteen (18) years of age. Dealing with minor's immovable property shall strictly comply with ${guardianshipStatute}`;
+  const explicitTrustees = resolveExplicitTrustees(willData.trustees || willData.trustee);
+  const primaryGuardianPhrase = 'their lawfully entitled natural or court-appointed Guardian';
+  const minorityText = explicitTrustees.primary
+    ? `If any beneficiary is a minor (under 18) at my demise, their person and custody shall remain under ${primaryGuardianPhrase} as Guardian, while their bequest corpus shall be held in trust and administered by my expressly designated Primary Testamentary Trustee, ${explicitTrustees.primary}${explicitTrustees.alternate ? ` (failing whom, Alternate Testamentary Trustee ${explicitTrustees.alternate})` : ''}, without remuneration, invested prudently in scheduled bank deposits or government securities until said minor attains eighteen (18) years of age. Dealing with minor's immovable property shall strictly comply with ${guardianshipStatute}`
+    : `No minor beneficiary receives an allocated bequest under this Will, and no separate Testamentary Trustee has been designated in this instrument. Should any beneficiary be a minor (under 18) when a bequest would otherwise vest or become distributable, administration of any minor's property shall require separate lawful arrangement and competent legal verification under applicable law until said minor attains eighteen (18) years of age. Dealing with any minor's immovable property shall strictly comply with ${guardianshipStatute}`;
   sec7Blocks.push(new TextBlock(minorityText, { fontSize: 7.6, lineHeight: 3.5, indent: 2, spacingAfter: 2 }));
 
   // Charitable Fallback
@@ -765,8 +934,9 @@ export async function generateEnglishWillPDFDynamic(willData = {}, authContextOr
     ...(serverCtx ? { authenticatedServerContext: serverCtx } : {})
   };
 
-  // 1. Mandatory fail-closed pre-flight jurisdiction validation
+  // 1. Mandatory fail-closed pre-flight jurisdiction & minor-trustee validation
   validateEnglishWillJurisdiction(renderData, serverCtx);
+  validateEnglishMinorTrusteeRequirement(renderData);
 
   const p = renderData.personal || {};
   const safeFullName = (p.fullName || 'TESTATOR').trim();

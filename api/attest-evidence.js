@@ -21,7 +21,18 @@
 
 const { admin: defaultAdmin, db: defaultDb } = require('./_lib/firebase');
 const { handleCORS, enforcePost, verifyAuth: defaultVerifyAuth, checkRateLimit } = require('./_lib/middleware');
-const { createStatutoryAttestation } = require('../functions/evidenceVerificationEngine.cjs');
+const { computePinnedStorageHash, verifyAuthorizedReviewer } = require('../functions/evidenceVerificationEngine.cjs');
+const {
+  commitDispatcherAssignmentOp,
+  commitEvidenceAttestation,
+  authorizeEvidenceDownloadRead,
+  commitKeyGovernanceRevocation,
+  registerIsolatedTestEnv,
+  resolveRuntimeDeploymentPolicy,
+  rejectForbiddenOrDormantToken
+} = require('../functions/track1Persistence.internal.cjs');
+
+const MAX_REVIEW_DOWNLOAD_BYTES = 3_670_016; // 3.5 MB ceiling (CF-08)
 
 const VALID_STATUTORY_FACTS = [
   'NON_AGRICULTURAL',
@@ -62,13 +73,115 @@ function createAttestEvidenceHandler({
     })) return;
 
     try {
+      const body = req.body || {};
+      if (body.authenticatedServerContext !== undefined || body.legalEvaluationContext !== undefined || body._testDb !== undefined || body._testBucket !== undefined) {
+        rejectForbiddenOrDormantToken(body.authenticatedServerContext || body.legalEvaluationContext, 'attest-evidence');
+        return res.status(403).json({
+          success: false,
+          error: 'External context tokens and test overrides are prohibited on /api/attest-evidence.',
+          blockerCode: 'ERR_FLOW_B_TOKEN_FORBIDDEN'
+        });
+      }
+
+      const runtimePolicy = resolveRuntimeDeploymentPolicy();
+      if ((testDeps.db || testDeps.bucket) && !runtimePolicy.allowTestDouble) {
+        return res.status(403).json({
+          success: false,
+          error: 'Test dependency overrides are forbidden outside isolated unit tests.',
+          blockerCode: 'ERR_TEST_DOUBLE_FORBIDDEN'
+        });
+      }
+      let effectiveBucket = null;
+      if (runtimePolicy.allowTestDouble && testDeps.bucket) {
+        effectiveBucket = testDeps.bucket;
+      } else if (defaultAdmin && Array.isArray(defaultAdmin.apps) && defaultAdmin.apps.length > 0 && defaultAdmin.storage) {
+        const appOpts = defaultAdmin.app().options || {};
+        const explicitBucketName = appOpts.storageBucket || process.env.FIREBASE_STORAGE_BUCKET || (appOpts.projectId ? `${appOpts.projectId}.appspot.com` : undefined);
+        effectiveBucket = explicitBucketName ? defaultAdmin.storage().bucket(explicitBucketName) : defaultAdmin.storage().bucket();
+      }
+      const isolatedEnv = (runtimePolicy.allowTestDouble && effectiveDb && effectiveDb !== defaultDb)
+        ? registerIsolatedTestEnv({ db: effectiveDb, bucket: effectiveBucket })
+        : null;
+
+      const action = typeof body.action === 'string' && body.action.trim() ? body.action.trim().toUpperCase() : 'ATTEST';
+
+      if (action === 'ASSIGN_REVIEWER' || action === 'REASSIGN_REVIEWER' || action === 'REVOKE_ASSIGNMENT') {
+        const result = await commitDispatcherAssignmentOp({
+          action,
+          dispatcherUid: auth.uid,
+          willId: String(body.willId || '').trim(),
+          evidenceId: String(body.evidenceId || '').trim(),
+          reviewerUid: body.reviewerUid ? String(body.reviewerUid).trim() : null,
+          ttlHours: body.ttlHours,
+          reason: body.reason ? String(body.reason).trim() : '',
+          _isolatedEnv: isolatedEnv
+        });
+        return res.status(200).json({ success: true, ...result });
+      }
+
+      if (action === 'REVOKE_REVIEWER' || action === 'REVOKE_ATTESTATION' || action === 'REVOKE_SIGNING_KEY') {
+        const revRes = await commitKeyGovernanceRevocation({
+          actorUid: auth.uid,
+          action,
+          targetId: String(body.targetId || '').trim(),
+          reason: body.reason ? String(body.reason).trim() : '',
+          _isolatedEnv: isolatedEnv
+        });
+        return res.status(200).json({ success: true, ...revRes });
+      }
+
+      if (action === 'GET_REVIEW_DOWNLOAD') {
+        const cleanWillId = String(body.willId || '').trim();
+        const cleanEvId = String(body.evidenceId || '').trim();
+        if (!cleanWillId || !cleanEvId || cleanEvId.includes('/')) {
+          return res.status(400).json({ success: false, error: 'willId and valid evidenceId required.', blockerCode: 'ERR_INVALID_EVIDENCE_ID' });
+        }
+        if (!effectiveBucket || typeof effectiveBucket.file !== 'function') {
+          return res.status(500).json({ success: false, error: 'Storage repository is unavailable.', blockerCode: 'ERR_STORAGE_BUCKET_REQUIRED' });
+        }
+        const dlBucketName = String(effectiveBucket.name || '').trim();
+        if (!dlBucketName) {
+          return res.status(500).json({ success: false, error: 'Authoritative storageBucket is required.', blockerCode: 'ERR_STORAGE_BUCKET_REQUIRED' });
+        }
+        const dlAuth = await authorizeEvidenceDownloadRead({
+          reviewerUid: auth.uid,
+          willId: cleanWillId,
+          evidenceId: cleanEvId,
+          _isolatedEnv: isolatedEnv
+        });
+        if (dlAuth.storageBucket !== dlBucketName) {
+          return res.status(403).json({ success: false, error: 'ERR_STORED_EVIDENCE_MISMATCH: Evidence bucket does not match active storage bucket.', blockerCode: 'ERR_STORED_EVIDENCE_MISMATCH' });
+        }
+        const file = effectiveBucket.file(dlAuth.storagePath, { generation: dlAuth.storageGeneration });
+        const [meta] = await file.getMetadata();
+        const fileSize = Number(meta && meta.size ? meta.size : 0);
+        if (fileSize > MAX_REVIEW_DOWNLOAD_BYTES) {
+          return res.status(413).json({ success: false, error: 'Evidence file exceeds 3.5 MB review download ceiling.', blockerCode: 'ERR_DOWNLOAD_SIZE_EXCEEDED' });
+        }
+        const [bytes] = await file.download();
+        if (!bytes || bytes.length > MAX_REVIEW_DOWNLOAD_BYTES) {
+          return res.status(413).json({ success: false, error: 'Evidence payload exceeds 3.5 MB ceiling.', blockerCode: 'ERR_DOWNLOAD_SIZE_EXCEEDED' });
+        }
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Content-Disposition', `attachment; filename="evidence-${cleanEvId}.bin"`);
+        res.setHeader('Cache-Control', 'no-store, max-age=0');
+        return res.status(200).json({
+          success: true,
+          storagePath: dlAuth.storagePath,
+          storageGeneration: dlAuth.storageGeneration,
+          byteLength: bytes.length,
+          contentBase64: bytes.toString('base64')
+        });
+      }
+
       const {
         willId,
         evidenceId,
         claimedStatutoryFact,
         reviewerEnrollmentNumber,
-        reviewerConfirmed
-      } = req.body || {};
+        reviewerConfirmed,
+        attestedMetadata
+      } = body;
 
       if (
         typeof willId !== 'string' || !willId.trim() ||
@@ -85,16 +198,13 @@ function createAttestEvidenceHandler({
         });
       }
 
-      // Validate statutory fact against permitted codes
-      if (!VALID_STATUTORY_FACTS.includes(claimedStatutoryFact)) {
+      if (!VALID_STATUTORY_FACTS.includes(claimedStatutoryFact.trim())) {
         return res.status(400).json({
           success: false,
           error: `INVALID_STATUTORY_FACT: '${claimedStatutoryFact}' is not an authorized statutory fact code.`,
           blockerCode: 'ERR_INVALID_STATUTORY_FACT'
         });
       }
-
-      const effectiveBucket = testDeps.bucket || (defaultAdmin && defaultAdmin.storage ? defaultAdmin.storage().bucket() : null);
 
       if (!effectiveBucket || typeof effectiveBucket.file !== 'function') {
         return res.status(500).json({
@@ -104,14 +214,42 @@ function createAttestEvidenceHandler({
         });
       }
 
-      const attestation = await createStatutoryAttestation({
-        auth,
-        willId: willId.trim(),
-        evidenceId: evidenceId.trim(),
+      const cleanWillId = willId.trim();
+      const cleanEvidenceId = evidenceId.trim();
+
+      // Pre-tx verification & generation-pinned storage byte hashing (per R1 retry rules)
+      await verifyAuthorizedReviewer({ auth, reviewerEnrollmentNumber: reviewerEnrollmentNumber.trim(), db: effectiveDb });
+      let evSnap = await effectiveDb.collection('wills').doc(cleanWillId).collection('evidence').doc(cleanEvidenceId).get();
+      if (!evSnap || !evSnap.exists) {
+        evSnap = await effectiveDb.collection('wills').doc(cleanWillId).collection('evidenceUploads').doc(cleanEvidenceId).get();
+      }
+      if (!evSnap || !evSnap.exists) {
+        return res.status(404).json({ success: false, error: 'EVIDENCE_NOT_FOUND', blockerCode: 'EVIDENCE_NOT_FOUND' });
+      }
+      const evData = (typeof evSnap.data === 'function' ? evSnap.data() : evSnap) || {};
+      const storagePath = String(evData.storagePath || '').trim();
+      const generation = String(evData.storageGeneration || evData.generation || '').trim();
+      if (!storagePath || !/^[1-9]\d*$/.test(generation)) {
+        return res.status(400).json({ success: false, error: 'ERR_UNVERIFIED_STORAGE_OBJECT', blockerCode: 'ERR_UNVERIFIED_STORAGE_OBJECT' });
+      }
+      const pinnedServerHash = await computePinnedStorageHash({ bucket: effectiveBucket, storagePath, generation });
+
+      const pinnedStorageBucket = String((effectiveBucket && effectiveBucket.name) || '').trim();
+      if (!pinnedStorageBucket) {
+        return res.status(500).json({ success: false, error: 'Authoritative storageBucket is mandatory for attestation.', blockerCode: 'ERR_STORAGE_BUCKET_REQUIRED' });
+      }
+      const attestation = await commitEvidenceAttestation({
+        reviewerUid: auth.uid,
+        willId: cleanWillId,
+        evidenceId: cleanEvidenceId,
         claimedStatutoryFact: claimedStatutoryFact.trim(),
         reviewerEnrollmentNumber: reviewerEnrollmentNumber.trim(),
-        db: effectiveDb,
-        bucket: effectiveBucket
+        attestedMetadata: attestedMetadata || {},
+        pinnedServerHash,
+        pinnedStoragePath: storagePath,
+        pinnedStorageGeneration: generation,
+        pinnedStorageBucket,
+        _isolatedEnv: isolatedEnv
       });
 
       return res.status(201).json({
@@ -157,6 +295,13 @@ function createAttestEvidenceHandler({
       }
       if (msg.includes('ERR_INVALID_STATUTORY_FACT')) {
         return res.status(400).json({ success: false, error: msg, blockerCode: 'ERR_INVALID_STATUTORY_FACT' });
+      }
+      if (err && Number.isInteger(err.statusCode) && err.statusCode >= 400 && err.statusCode < 500) {
+        return res.status(err.statusCode).json({
+          success: false,
+          error: msg,
+          blockerCode: err.code || (msg.startsWith('ERR_') ? msg.split(':')[0] : 'ERR_ATTESTATION_REJECTED')
+        });
       }
       console.error('[Attest Evidence Error]', err.message);
       return res.status(500).json({

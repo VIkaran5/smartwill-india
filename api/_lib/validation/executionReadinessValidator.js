@@ -46,6 +46,8 @@ const NON_GOA_AUTHORIZED_REGIMES = new Set([
   'MUSLIM_SHARIAT_SEC3'
 ]);
 const PLACEHOLDER_STRINGS = new Set(['n/a', 'na', 'none', 'null', 'undefined', 'tbd', 'test', 'sample', 'dummy']);
+const TRUSTEE_PLACEHOLDER_RE = /^(?:nominated\s+trustee|testamentary\s+trustee|appointed\s+trustee|guardian|executor|tbd|n\/a|na|none)$/i;
+const MINOR_RELATION_RE = /\bminor\b|under\s*18|మైనర్|नाबालिग/i;
 const IMMOVABLE_ASSET_RE = /\b(property|plot|land|flat|house|orchard|apartment|villa|commercial\s+shop)\b/i;
 
 function failure(subCode, error, details = []) {
@@ -733,6 +735,71 @@ function validateNonGoaAssetsAndTitles(willData, regime) {
   return null;
 }
 
+function isMinorBeneficiary(ben) {
+  if (!isPlainRecord(ben)) return false;
+  if (ben.isMinor === true) return true;
+  if (ben.age !== undefined && ben.age !== null && ben.age !== '') {
+    const parsedAge = parseStrictNonNegativeAge(ben.age);
+    if (parsedAge !== null && parsedAge < 18) return true;
+  }
+  const rel = typeof ben.relation === 'string'
+    ? ben.relation
+    : (typeof ben.relationship === 'string' ? ben.relationship : '');
+  return MINOR_RELATION_RE.test(rel);
+}
+
+function resolveExplicitPrimaryTrusteeName(willData) {
+  if (!isPlainRecord(willData)) return '';
+  const trusteeData = isPlainRecord(willData.trustees)
+    ? willData.trustees
+    : (isPlainRecord(willData.trustee) ? willData.trustee : null);
+  if (!trusteeData) return '';
+  for (const field of ['primaryName', 'primary', 'name']) {
+    const val = trusteeData[field];
+    if (typeof val === 'string' && val.trim()) {
+      const trimmed = val.trim();
+      if (!isSubstantiveString(trimmed) || TRUSTEE_PLACEHOLDER_RE.test(trimmed)) {
+        return '';
+      }
+      return trimmed;
+    }
+  }
+  return '';
+}
+
+function findMinorBeneficiariesReceivingBequest(willData) {
+  if (!isPlainRecord(willData) || !Array.isArray(willData.beneficiaries)) return [];
+  const minorIds = new Set();
+  for (const ben of willData.beneficiaries) {
+    if (!isMinorBeneficiary(ben)) continue;
+    const idKey = normalizeBeneficiaryId(ben.id);
+    if (idKey) minorIds.add(idKey);
+  }
+  if (minorIds.size === 0) return [];
+
+  const recipientIds = new Set();
+  const collectAllocRows = (rows) => {
+    if (!Array.isArray(rows)) return;
+    for (const row of rows) {
+      if (!isPlainRecord(row)) continue;
+      const pct = Number(row.percentage);
+      if (!Number.isFinite(pct) || pct <= 0) continue;
+      const refId = normalizeBeneficiaryId(row.beneficiaryId);
+      if (refId && minorIds.has(refId)) recipientIds.add(refId);
+    }
+  };
+
+  if (Array.isArray(willData.assets)) {
+    for (const asset of willData.assets) {
+      if (isPlainRecord(asset)) collectAllocRows(asset.allocations);
+    }
+  }
+  if (isPlainRecord(willData.residuary)) {
+    collectAllocRows(willData.residuary.allocations);
+  }
+  return Array.from(recipientIds);
+}
+
 function validateNonGoaBeneficiariesAndResiduary(willData) {
   if (!Array.isArray(willData.beneficiaries) || willData.beneficiaries.length === 0) {
     return failure('ERR_BENEFICIARIES_REQUIRED',
@@ -801,7 +868,7 @@ function validateNonGoaBeneficiariesAndResiduary(willData) {
     }
 
     const relLower = ben.relation.toLowerCase();
-    const isMinor = ben.isMinor === true || (parsedBenAge !== null && parsedBenAge < 18);
+    const isMinor = isMinorBeneficiary(ben);
     if (!isMinor && !relLower.includes('trust') && !relLower.includes('charity')) {
       adultNonCharityCount += 1;
     }
@@ -853,6 +920,15 @@ function validateNonGoaBeneficiariesAndResiduary(willData) {
     return failure('ERR_RESIDUARY_RECIPIENT_MISSING',
       'At least one adult individual beneficiary or explicit 100% residuary allocation is required.',
       [{ field: 'residuary' }]);
+  }
+
+  const minorBequestRecipients = findMinorBeneficiariesReceivingBequest(willData);
+  if (minorBequestRecipients.length > 0 && !resolveExplicitPrimaryTrusteeName(willData)) {
+    return failure(
+      'ERR_TESTAMENTARY_TRUSTEE_REQUIRED',
+      'A minor beneficiary is allocated a bequest in this Will, which requires an expressly appointed Primary Testamentary Trustee (separate from Guardian, Executor, or Spouse) and legal verification before an execution-ready PDF can be generated.',
+      [{ field: 'trustees.primaryName', minorBeneficiaryIds: minorBequestRecipients }]
+    );
   }
 
   return null;

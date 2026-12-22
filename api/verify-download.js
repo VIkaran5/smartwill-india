@@ -1,6 +1,6 @@
 const { db } = require('./_lib/firebase');
 const { handleCORS, enforcePost, verifyAuth, generateRequestId, checkRateLimit } = require('./_lib/middleware');
-const { verifyCryptographicContextToken } = require('../functions/evidenceVerificationEngine.cjs');
+const { verifyCryptographicContextToken, verifyCryptographicContextTokenDistributed } = require('../functions/evidenceVerificationEngine.cjs');
 const { canonicalizeWillSnapshot } = require('../functions/willSnapshotSerializer.cjs');
 const crypto = require('crypto');
 const { validateAssetAllocations } = require('./_lib/validation/assetAllocationValidator.cjs');
@@ -42,8 +42,15 @@ module.exports = async function handler(req, res, testDeps = {}) {
 
     let claims;
     try {
-      claims = verifyCryptographicContextToken(token, 'PDF_ISSUANCE');
+      claims = await verifyCryptographicContextTokenDistributed(token, 'PDF_ISSUANCE', { db: effectiveDb });
     } catch (tokenError) {
+      const msg = String((tokenError && tokenError.message) || '');
+      if (msg.includes('ERR_SIGNING_KEY_REVOKED')) {
+        return res.status(403).json({ authorized: false, code: 'ERR_SIGNING_KEY_REVOKED', error: 'PDF issuance signing key has been revoked.' });
+      }
+      if (msg.includes('ERR_KEY_REVOCATION_STORE_UNAVAILABLE')) {
+        return res.status(503).json({ authorized: false, code: 'ERR_KEY_REVOCATION_STORE_UNAVAILABLE', error: 'Signing-key revocation store temporarily unavailable.' });
+      }
       return res.status(403).json({ authorized: false, code: 'ERR_INVALID_PDF_ISSUANCE_TOKEN', error: 'PDF issuance authorization is invalid or expired.' });
     }
 

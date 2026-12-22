@@ -67,6 +67,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js" integrity="sha384-4gq9w/AGf72FXdNQ3Kn3EqWP7633NbCMjpYHt8YCZyXf23o2opcuAr4cif41tLrC" crossorigin="anonymous" defer></script>
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js" integrity="sha384-xtdq4MQqPj1dB5DQsuw9O7dh4kHhMP/Wp5u8O1jiaWiou13ZfJIgiccjtVK2pBhL" crossorigin="anonymous" defer></script>
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js" integrity="sha384-Qgqc/HETq5lqJnRDqWnV1AZGw3pgMYNUVaqLLN1W/55XuWK94epwbCQrOvdoh1Zo" crossorigin="anonymous" defer></script>
+  <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-storage-compat.js" integrity="sha384-yTXgVdKIoM5XuQZ1AGw9zFUgmu45OeHYpGDbbWtXHu/qOJxneVAXbw5Rh5CGninE" crossorigin="anonymous" defer></script>
   <!-- WebApplication Structured Data (AEO & Entity Grounding) -->
   <script type="application/ld+json">
   {
@@ -716,7 +717,7 @@
         <div class="wizard-step step-content" id="step6">
           <div class="step-header text-center">
             <h2 data-i18n="form.downloadTitle">🎉 Step 6: Payment & Instant PDF Download</h2>
-            <p data-i18n="form.pdfLanguageNote">(Note: You can keep the website in English while generating your Will in Telugu or Hindi)</p>
+            <p>(Note: Official paid PDF downloads are currently available in Legal English only; Telugu and Hindi PDF downloads are temporarily deferred)</p>
           </div>
 
           <!-- Pre-payment state -->
@@ -983,15 +984,15 @@
           <i data-lucide="file-text" class="text-gold" style="width: 22px; height: 22px;"></i>
           <div>
             <h3 id="draftModalTitle" class="m-0" style="font-size: 1.12rem;" data-i18n="modal.draftTitle">Legal Will Draft Preview</h3>
-            <p class="text-muted text-xs m-0" data-i18n="modal.draftNotice">Sample preview of your legally formatted Will under Indian Succession Act 1925</p>
+            <p class="text-muted text-xs m-0">Unverified draft preview for review only — legal applicability and final formatting are verified on the server before download</p>
           </div>
         </div>
         <div class="draft-modal-header-actions flex align-center gap-2">
           <!-- Modal Language Switcher -->
           <div class="draft-lang-tabs">
             <button type="button" class="draft-lang-btn active" data-draft-lang="en">English</button>
-            <button type="button" class="draft-lang-btn" data-draft-lang="te">తెలుగు</button>
-            <button type="button" class="draft-lang-btn" data-draft-lang="hi">हिंदी</button>
+            <button type="button" class="draft-lang-btn" data-draft-lang="te">తెలుగు (Preview Only)</button>
+            <button type="button" class="draft-lang-btn" data-draft-lang="hi">हिंदी (Preview Only)</button>
           </div>
           <button type="button" id="closeDraftModalBtn" class="close-btn" aria-label="Close Draft Preview">&times;</button>
         </div>
@@ -1002,6 +1003,7 @@
         <div class="flex align-center gap-2">
           <span class="draft-badge-pill">DRAFT</span>
           <span class="draft-banner-text" data-i18n="modal.watermarkNotice">Watermarked sample for your review. Official, signature-ready PDF unlocked in Step 6.</span>
+          <span class="draft-deferred-lang-note text-xs" style="color: #9a3412; font-weight: 600;">(English PDF download only; Telugu &amp; Hindi PDF downloads are currently deferred)</span>
         </div>
         <button type="button" id="printDraftBtn" class="btn btn-sm btn-outline draft-print-action-btn">
           <i data-lucide="printer" style="width: 13px; height: 13px;"></i> <span data-i18n="modal.printDraft">Print</span>

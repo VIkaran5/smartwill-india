@@ -27,14 +27,32 @@ const { db: defaultDb } = require('./_lib/firebase');
 const { handleCORS, enforcePost, verifyAuth: defaultVerifyAuth, checkRateLimit } = require('./_lib/middleware');
 const {
   verifyTicketSignature,
-  verifyCryptographicContextToken,
-  issueAuthenticatedServerContext,
-  issueLegalEvaluationToken,
-  issuePdfIssuanceToken
+  verifyTicketSignatureDistributed,
+  verifyCryptographicContextToken
 } = require('../functions/evidenceVerificationEngine.cjs');
+const {
+  commitInitWillShell,
+  readEvaluateLegalPhaseASource,
+  commitEvaluateLegalPhaseB,
+  registerIsolatedTestEnv,
+  resolveRuntimeDeploymentPolicy,
+  rejectForbiddenOrDormantToken
+} = require('../functions/track1Persistence.internal.cjs');
 const { canonicalizeWillSnapshot } = require('../functions/willSnapshotSerializer.cjs');
 const { validateWillDataPayload } = require('./_lib/validation/willDataSchema');
 const { validateAssetAllocations } = require('./_lib/validation/assetAllocationValidator.cjs');
+
+function persistedImmutableToPlainDto(value) {
+  if (value === null || value === undefined || typeof value !== 'object') return value;
+  if (value.__immutableType === 'Date' && typeof value.iso === 'string') return value.iso;
+  if (value.__immutableType === 'Timestamp' && typeof value.toISOString === 'function') return value.toISOString();
+  if (Array.isArray(value)) return value.map(persistedImmutableToPlainDto);
+  const out = {};
+  for (const k of Object.keys(value)) {
+    out[k] = persistedImmutableToPlainDto(value[k]);
+  }
+  return out;
+}
 
 /**
  * Strict allowlist of client-editable fields (Rule 1 & Final 8 Finding 4)
@@ -179,7 +197,15 @@ function createEvaluateLegalHandler({
         }
       }
 
-      // 5. Require Firestore to be available (Fail closed)
+      // 5. Runtime policy & test-double guard
+      const runtimePolicy = resolveRuntimeDeploymentPolicy();
+      if (testDeps.db && !runtimePolicy.allowTestDouble) {
+        return res.status(403).json({
+          success: false,
+          error: 'Injected test database is forbidden outside isolated unit tests.',
+          blockerCode: 'ERR_TEST_DOUBLE_FORBIDDEN'
+        });
+      }
       if (!effectiveDb || typeof effectiveDb.collection !== 'function') {
         return res.status(500).json({
           success: false,
@@ -187,55 +213,60 @@ function createEvaluateLegalHandler({
           blockerCode: 'ERR_DB_UNAVAILABLE'
         });
       }
+      const isolatedEnv = (runtimePolicy.allowTestDouble && effectiveDb && effectiveDb !== defaultDb)
+        ? registerIsolatedTestEnv({ db: effectiveDb })
+        : null;
 
-      // 6. Firestore Will Ownership Verification & Canonical Record Resolution (Final 8 Finding 2 & 4)
+      if (req.body && req.body.action === 'INIT_WILL_SHELL') {
+        const shellRes = await commitInitWillShell({
+          authenticatedUid: auth.uid,
+          willId: cleanWillId,
+          _isolatedEnv: isolatedEnv
+        });
+        return res.status(200).json({ success: true, ...shellRes });
+      }
+
+      // 6. Phase A Sealed Read, Ownership Parity, Hash Capture & v1 Input Validation
       const hasClientData = clientProvidedWillData;
-      let willDoc;
+      let phaseASource;
       try {
-        willDoc = await effectiveDb.collection('wills').doc(cleanWillId).get();
-      } catch (dbErr) {
-        console.error('[Firestore Will Lookup Error]', dbErr.message);
-        return res.status(500).json({
+        if (inputLegalEvaluationContext !== undefined && inputLegalEvaluationContext !== null) {
+          rejectForbiddenOrDormantToken(inputLegalEvaluationContext, 'evaluate-legal');
+        }
+        phaseASource = await readEvaluateLegalPhaseASource({
+          authenticatedUid: auth.uid,
+          willId: cleanWillId,
+          inputLegalEvaluationContext: inputLegalEvaluationContext || null,
+          _isolatedEnv: isolatedEnv
+        });
+      } catch (phaseAErr) {
+        const code = phaseAErr.code || (phaseAErr.message && phaseAErr.message.startsWith('ERR_') ? phaseAErr.message.split(':')[0] : 'ERR_UNAUTHENTICATED_SERVER_CONTEXT');
+        const status = phaseAErr.statusCode || (code.includes('DB') ? 500 : 403);
+        return res.status(status).json({
           success: false,
-          error: `Failed to lookup Will document: ${dbErr.message}`,
-          blockerCode: 'ERR_DB_LOOKUP_FAILED'
+          error: phaseAErr.message,
+          blockerCode: code
         });
       }
 
-      let persistedWill = null;
-      if (willDoc && willDoc.exists) {
-        persistedWill = willDoc.data() || {};
-        if (persistedWill.userId !== auth.uid) {
-          return res.status(403).json({
-            success: false,
-            error: `Will '${cleanWillId}' belongs to user '${persistedWill.userId}', not authenticated caller '${auth.uid}'. Access denied.`,
-            blockerCode: 'ERR_FORBIDDEN_WILL_ACCESS'
-          });
-        }
-      } else {
-        // Document does not exist in wills/{cleanWillId} yet.
-        // Check if user has an existing canonical wizard draft under users/{auth.uid}/drafts/latest
-        let userDraftDoc = null;
-        try {
-          if (typeof effectiveDb.collection === 'function') {
-            const usersCol = effectiveDb.collection('users');
-            if (usersCol && typeof usersCol.doc === 'function') {
-              const uDoc = usersCol.doc(auth.uid);
-              if (uDoc && typeof uDoc.collection === 'function') {
-                const draftsCol = uDoc.collection('drafts');
-                if (draftsCol && typeof draftsCol.doc === 'function') {
-                  userDraftDoc = await draftsCol.doc('latest').get();
-                }
-              }
-            }
-          }
-        } catch (e) {
-          // Soft ignore lookup error on user draft
-        }
+      const expectedSourceHash = phaseASource.willSource.canonicalStateHash;
+      const expectedSourceDescriptor = phaseASource.sourceDescriptor;
+      const isPreviewOnly = requestedPurpose === 'DRAFT_PREVIEW' || saveBeforeEvaluate === false;
+      let persistedWill = phaseASource.willSource.exists
+        ? persistedImmutableToPlainDto(phaseASource.willSource.persistedData)
+        : null;
+      let willWritePayload = null;
+      let draftMirrorPayload = null;
+      let isProvisional = isPreviewOnly;
+      let provisionalNotice = isPreviewOnly
+        ? 'Draft preview evaluation only. Document generation requires an authoritative evaluation.'
+        : null;
 
-        const existingDraft = (userDraftDoc && userDraftDoc.exists) ? (userDraftDoc.data() || {}) : null;
+      if (!phaseASource.willSource.exists) {
+        const existingDraft = (phaseASource.draftSource && phaseASource.draftSource.exists)
+          ? persistedImmutableToPlainDto(phaseASource.draftSource.persistedData)
+          : null;
         const sourceData = hasClientData ? callerWillData : existingDraft;
-
         if (!sourceData) {
           return res.status(404).json({
             success: false,
@@ -243,8 +274,6 @@ function createEvaluateLegalHandler({
             blockerCode: 'ERR_WILL_NOT_FOUND'
           });
         }
-
-        // Initialize canonical server-controlled wills/{cleanWillId} document bound to auth.uid
         const sanitizedInit = sanitizeWillData(sourceData);
         try {
           validateCompleteWillData(sanitizedInit);
@@ -264,27 +293,42 @@ function createEvaluateLegalHandler({
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString()
         };
-
-        await effectiveDb.collection('wills').doc(cleanWillId).set(persistedWill);
+        if (!isPreviewOnly) {
+          willWritePayload = persistedWill;
+        }
       }
 
-      // 7. Saved-Data Integrity vs Provisional Overrides (Rule 8 / Final 8 Finding 3 & 4)
-      let isProvisional = false;
-      let provisionalNotice = null;
+      if (requestedPurpose === 'DRAFT_PREVIEW') {
+        isProvisional = true;
+        provisionalNotice = 'Draft preview evaluation only. Document generation requires an authoritative evaluation.';
+      }
+
+      // CF-01: Empty intake-shell guard & atomic promotion validation
+      if (persistedWill && persistedWill.lifecycleState === 'EVIDENCE_INTAKE_ONLY' && persistedWill.isLegalDraftInitialized === false) {
+        if (!(hasClientData && saveBeforeEvaluate === true && !isPreviewOnly)) {
+          return res.status(409).json({
+            success: false,
+            error: 'Will intake shell is not legally initialized yet. Provide complete draft with saveBeforeEvaluate=true.',
+            blockerCode: 'ERR_WILL_DRAFT_NOT_INITIALIZED'
+          });
+        }
+      }
 
       if (hasClientData) {
-        if (saveBeforeEvaluate === true) {
-          // Persist latest draft data before authoritative evaluation using EDITABLE_WILL_FIELDS allowlist
+        if (saveBeforeEvaluate === true && !isPreviewOnly) {
           const sanitizedUpdates = sanitizeWillData(callerWillData);
-
           const updatedRecord = {
             ...persistedWill,
             ...sanitizedUpdates,
-            userId: auth.uid, // Immutable ownership
+            userId: auth.uid,
             willId: cleanWillId,
+            ...(persistedWill && persistedWill.lifecycleState === 'EVIDENCE_INTAKE_ONLY' ? {
+              lifecycleState: 'WILL_DRAFT_ACTIVE',
+              isLegalDraftInitialized: true,
+              promotedFromIntakeAt: new Date().toISOString()
+            } : {}),
             updatedAt: new Date().toISOString()
           };
-
           try {
             validateCompleteWillData(updatedRecord);
           } catch (validationError) {
@@ -295,70 +339,17 @@ function createEvaluateLegalHandler({
               details: validationError.issues ? validationError.issues.map(issue => ({ path: issue.path, message: issue.message })) : undefined
             });
           }
-
-          await effectiveDb.collection('wills').doc(cleanWillId).set(updatedRecord, { merge: true });
-
-          // Also mirror to users/{auth.uid}/drafts/latest for CloudSync consistency
-          try {
-            const usersCol = effectiveDb.collection('users');
-            if (usersCol && typeof usersCol.doc === 'function') {
-              const uDoc = usersCol.doc(auth.uid);
-              if (uDoc && typeof uDoc.collection === 'function') {
-                const draftsCol = uDoc.collection('drafts');
-                if (draftsCol && typeof draftsCol.doc === 'function') {
-                  await draftsCol.doc('latest').set(updatedRecord, { merge: true });
-                }
-              }
-            }
-          } catch (syncErr) {
-            // Non-fatal if users collection is not mocked
-          }
-
-          const refreshedDoc = await effectiveDb.collection('wills').doc(cleanWillId).get();
-          persistedWill = refreshedDoc.data() || updatedRecord;
+          persistedWill = updatedRecord;
+          willWritePayload = updatedRecord;
+          draftMirrorPayload = updatedRecord;
           isProvisional = false;
         } else {
-          // Unsaved client modifications evaluated as draft preview only
           isProvisional = true;
-          provisionalNotice = 'Draft preview evaluation only. Unsaved client modifications detected. Document generation requires saved Firestore record.';
+          provisionalNotice = provisionalNotice || 'Draft preview evaluation only. Unsaved client modifications detected. Document generation requires saved Firestore record.';
         }
       }
 
-      if (requestedPurpose === 'DRAFT_PREVIEW') {
-        isProvisional = true;
-        provisionalNotice = provisionalNotice || 'Draft preview evaluation only. Document generation requires an authoritative evaluation.';
-      }
-
-      // 8. Authoritative Server Context Token Binding
-      let activeContext;
-      if (inputLegalEvaluationContext !== undefined && inputLegalEvaluationContext !== null) {
-        let verifiedClaims;
-        try {
-          verifiedClaims = verifyCryptographicContextToken(inputLegalEvaluationContext, 'LEGAL_EVALUATION');
-        } catch (ctxErr) {
-          return res.status(403).json({
-            success: false,
-            error: `Server context token verification failed: ${ctxErr.message}`,
-            blockerCode: ctxErr.message.includes('ERR_') ? ctxErr.message.split(':')[0].trim() : 'ERR_UNAUTHENTICATED_SERVER_CONTEXT'
-          });
-        }
-        if (verifiedClaims.userId !== auth.uid || verifiedClaims.willId !== cleanWillId) {
-          return res.status(403).json({
-            success: false,
-            error: 'Server context token does not match authenticated user or target will.',
-            blockerCode: 'ERR_CROSS_USER_SERVER_CONTEXT'
-          });
-        }
-        activeContext = inputLegalEvaluationContext;
-      } else {
-        // Automatically issue authoritative context for authenticated session
-        activeContext = await issueAuthenticatedServerContext({
-          auth,
-          willId: cleanWillId,
-          db: effectiveDb,
-          purpose: 'LEGAL_EVALUATION'
-        });
-      }
+      const activeContext = phaseASource.phaseAContext;
 
       // 9. Dynamically import ESM legal engines with backend cryptographic verifiers wired
       const { setCryptographicTicketVerifier, setCryptographicContextVerifier } = await import('../js/legal/evidenceValidator.js');
@@ -405,6 +396,37 @@ function createEvaluateLegalHandler({
       };
       const assetAllocationValidation = validateAssetAllocations(effectiveWillData);
 
+      // Distributed signing-key check against authoritative Firestore state for all embedded evidence tickets
+      const ticketQueue = [effectiveWillData];
+      const visitedForTickets = new WeakSet();
+      const embeddedTickets = [];
+      while (ticketQueue.length > 0) {
+        const cur = ticketQueue.pop();
+        if (!cur || typeof cur !== 'object' || visitedForTickets.has(cur)) continue;
+        visitedForTickets.add(cur);
+        if (typeof cur.verificationTicketId === 'string' && typeof cur.serverSignature === 'string') {
+          embeddedTickets.push(cur);
+        }
+        const children = Array.isArray(cur) ? cur : Object.values(cur);
+        for (const ch of children) {
+          if (ch && typeof ch === 'object') ticketQueue.push(ch);
+        }
+      }
+      for (const embTicket of embeddedTickets) {
+        try {
+          await verifyTicketSignatureDistributed(embTicket, { db: effectiveDb });
+        } catch (distKeyErr) {
+          const code = (distKeyErr && distKeyErr.message && distKeyErr.message.startsWith('ERR_'))
+            ? distKeyErr.message.split(':')[0]
+            : 'ERR_SIGNING_KEY_REVOKED';
+          return res.status(403).json({
+            success: false,
+            error: distKeyErr.message || 'Embedded evidence ticket signing key rejected by distributed revocation store.',
+            blockerCode: code
+          });
+        }
+      }
+
       // 11. Execute Authoritative Backend Legal Evaluations
       const jurisdiction = classifyGoaJurisdiction(effectivePersonalData, activeContext);
       const personalLaw = resolvePersonalLawRegime(effectiveWillData, activeContext);
@@ -425,14 +447,7 @@ function createEvaluateLegalHandler({
       });
       const snapshotHash = crypto.createHash('sha256').update(snapshotString, 'utf8').digest('hex');
 
-      // Issue authoritative Version 3 context token bound to snapshotHash and jurisdiction.status
-      const legalEvaluationContext = await issueLegalEvaluationToken({
-        auth,
-        willId: cleanWillId,
-        db: effectiveDb,
-        snapshotHash,
-        jurisdictionStatus: jurisdiction.status
-      });
+      // Phase B issues the legacy 0-diff context atomically inside commitEvaluateLegalPhaseB; remove stale pre-tx mint
 
       // 13. Fail-Closed Will Generation Authorization (Final 7 Finding 1 & Final 8 Finding 3)
       // canGenerateWill is true ONLY when:
@@ -659,84 +674,88 @@ function createEvaluateLegalHandler({
 
       const sanitizedEvaluationRecord = sanitizeForFirestore(evaluationRecord);
 
-      if (!effectiveDb || typeof effectiveDb.collection !== 'function') {
-        console.error('[Evaluation Persistence Blocked] Database unavailable to persist evaluation record');
-        return res.status(500).json({
-          success: false,
-          error: 'ERR_EVALUATION_PERSISTENCE_FAILED',
-          message: 'Database unavailable to persist authoritative evaluation record.'
-        });
-      }
+      // 14. Phase B Atomic Transaction Persist, Source Hash Recheck & Entitlement Issuance
+      const isReleasePermittedForIssuance = !isNonGoaRegime || isNonGoaReleaseApproved;
+      const sanitizedAuditLogRecord = isNonGoaRegime
+        ? sanitizeForFirestore({
+            event: 'NON_GOA_RELEASE_GOVERNANCE_EVALUATED',
+            evaluationId,
+            willId: cleanWillId,
+            userId: auth.uid,
+            approved: releaseGateResult.approved === true,
+            approvalId: releaseGateResult.approvalId,
+            releaseApprovalHash: releaseGateResult.releaseApprovalHash,
+            keyId: releaseGateResult.keyId,
+            rendererSha256: releaseGateResult.rendererSha256,
+            legalApproverUid: releaseGateResult.legalApproverUid,
+            legalBarEnrollment: releaseGateResult.legalBarEnrollment,
+            productApproverUid: releaseGateResult.productApproverUid,
+            verifiedAt: releaseGateResult.verifiedAt,
+            reasonCode: releaseGateResult.reasonCode,
+            recordedAt: new Date().toISOString()
+          })
+        : null;
 
-      try {
-        const willDocRef = effectiveDb.collection('wills').doc(cleanWillId);
-        if (typeof willDocRef.collection !== 'function') {
-          throw new Error('Firestore subcollection method unavailable on will reference');
-        }
-        const evalDocRef = willDocRef.collection('evaluations').doc(evaluationId);
-        if (typeof evalDocRef.create !== 'function') {
-          console.error('[Evaluation Persistence Blocked] Firestore adapter lacks atomic create() method');
+      let pdfIssuanceToken = null;
+      let legalEvaluationContext = null;
+      const effectiveEvaluationId = isPreviewOnly ? null : evaluationId;
+      if (!isPreviewOnly) {
+        try {
+          const phaseBResult = await commitEvaluateLegalPhaseB({
+            authenticatedUid: auth.uid,
+            willId: cleanWillId,
+            expectedSourceHash,
+            expectedSourceDescriptor,
+            isPreviewOnly: false,
+            willWritePayload: willWritePayload ? sanitizeForFirestore(willWritePayload) : null,
+            draftMirrorPayload: draftMirrorPayload ? sanitizeForFirestore(draftMirrorPayload) : null,
+            evaluationId,
+            evaluationRecord: sanitizedEvaluationRecord,
+            auditLogRecord: sanitizedAuditLogRecord,
+            inputLegalEvaluationJti: phaseASource.consumedInputJti,
+            isProvisional,
+            requestedPurpose: requestedPurpose || null,
+            cleanOrderId,
+            snapshotHash,
+            jurisdictionStatus: jurisdiction.status,
+            canGenerateWill,
+            isReleasePermittedForIssuance,
+            _isolatedEnv: isolatedEnv
+          });
+          pdfIssuanceToken = phaseBResult.pdfIssuanceToken;
+          legalEvaluationContext = phaseBResult.legalEvaluationContext;
+        } catch (evalPersistError) {
+          if (evalPersistError.statusCode === 409 || evalPersistError.code === 'ERR_CONCURRENT_WILL_MODIFICATION' || evalPersistError.code === 'ERR_SOURCE_KIND_CHANGED') {
+            return res.status(409).json({
+              success: false,
+              error: evalPersistError.code || 'ERR_CONCURRENT_WILL_MODIFICATION',
+              blockerCode: evalPersistError.code || 'ERR_CONCURRENT_WILL_MODIFICATION',
+              message: evalPersistError.message
+            });
+          }
+          if (evalPersistError.statusCode === 403) {
+            return res.status(403).json({
+              success: false,
+              error: evalPersistError.code || 'ERR_CONTEXT_TOKEN_REPLAYED',
+              blockerCode: evalPersistError.code || 'ERR_CONTEXT_TOKEN_REPLAYED',
+              message: evalPersistError.message
+            });
+          }
+          console.error('[Evaluation Persistence Failed]', evalPersistError.message);
           return res.status(500).json({
             success: false,
             error: 'ERR_EVALUATION_PERSISTENCE_FAILED',
-            message: 'Database adapter does not support atomic create-only persistence.'
+            message: 'Failed to persist authoritative evaluation record: ' + evalPersistError.message
           });
         }
-        // Strict create-only persistence: fails closed if document already exists
-        await evalDocRef.create(sanitizedEvaluationRecord);
-
-        // Retain detailed Gate B release-governance identity/verification evidence strictly in
-        // backend-admin-only auditLogs (firestore.rules: allow read, write: if false),
-        // never in client HTTP responses or evaluation docs.
-        if (isNonGoaRegime) {
-          const auditLogDocRef = effectiveDb.collection('auditLogs').doc(`relgate_${evaluationId}`);
-          if (typeof auditLogDocRef.create === 'function') {
-            await auditLogDocRef.create(sanitizeForFirestore({
-              event: 'NON_GOA_RELEASE_GOVERNANCE_EVALUATED',
-              evaluationId,
-              willId: cleanWillId,
-              userId: auth.uid,
-              approved: releaseGateResult.approved === true,
-              approvalId: releaseGateResult.approvalId,
-              releaseApprovalHash: releaseGateResult.releaseApprovalHash,
-              keyId: releaseGateResult.keyId,
-              rendererSha256: releaseGateResult.rendererSha256,
-              legalApproverUid: releaseGateResult.legalApproverUid,
-              legalBarEnrollment: releaseGateResult.legalBarEnrollment,
-              productApproverUid: releaseGateResult.productApproverUid,
-              verifiedAt: releaseGateResult.verifiedAt,
-              reasonCode: releaseGateResult.reasonCode,
-              recordedAt: new Date().toISOString()
-            }));
-          }
-        }
-      } catch (evalPersistError) {
-        console.error('[Evaluation Persistence Failed]', evalPersistError.message);
-        return res.status(500).json({
-          success: false,
-          error: 'ERR_EVALUATION_PERSISTENCE_FAILED',
-          message: 'Failed to persist authoritative evaluation record: ' + evalPersistError.message
-        });
       }
-
-      const isReleasePermittedForIssuance = !isNonGoaRegime || isNonGoaReleaseApproved;
-      const pdfIssuanceToken = canGenerateWill === true && isVerifiedPaidOrderForWill && isReleasePermittedForIssuance
-        ? await issuePdfIssuanceToken({
-            auth,
-            willId: cleanWillId,
-            orderId: cleanOrderId,
-            db: effectiveDb,
-            snapshotHash,
-            canGenerateWill,
-            evaluationId
-          })
-        : null;
 
       // 15. Return Authoritative Response Bound to Exact Evaluated Snapshot
       return res.status(200).json({
         success: true,
         willId: cleanWillId,
-        evaluationId,
+        evaluationId: effectiveEvaluationId,
+        isPreviewOnly,
         isProvisional,
         provisionalNotice: isProvisional ? provisionalNotice : null,
         canGenerateWill,
@@ -766,7 +785,7 @@ function createEvaluateLegalHandler({
           ...effectiveWillData,
           personal: effectivePersonalData,
           snapshotHash,
-          evaluationId,
+          evaluationId: effectiveEvaluationId,
           authoritativeCalculation: inheritanceCalculation,
           authenticatedServerContext: legalEvaluationContext
         },

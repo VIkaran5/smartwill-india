@@ -24,8 +24,10 @@ const { db } = require('./_lib/firebase');
 const { handleCORS, enforcePost, verifyAuth, generateRequestId, checkRateLimit } = require('./_lib/middleware');
 const {
   verifyCryptographicContextToken,
+  verifyCryptographicContextTokenDistributed,
   issueAuthenticatedServerContext,
-  verifyTicketSignature
+  verifyTicketSignature,
+  verifyTicketSignatureDistributed
 } = require('../functions/evidenceVerificationEngine.cjs');
 const { canonicalizeWillSnapshot } = require('../functions/willSnapshotSerializer.cjs');
 const crypto = require('crypto');
@@ -236,11 +238,26 @@ function createGeneratePdfHandler(factoryDeps = {}) {
         });
       }
 
-      // Cryptographically verify signed issuance token
+      // Cryptographically verify signed issuance token (including distributed Firestore key revocation check)
       let claims;
       try {
-        claims = verifyCryptographicContextToken(token, 'PDF_ISSUANCE');
+        claims = await verifyCryptographicContextTokenDistributed(token, 'PDF_ISSUANCE', { db: effectiveDb });
       } catch (tokenError) {
+        const msg = String((tokenError && tokenError.message) || '');
+        if (msg.includes('ERR_SIGNING_KEY_REVOKED')) {
+          return res.status(403).json({
+            success: false,
+            code: 'ERR_SIGNING_KEY_REVOKED',
+            error: 'PDF issuance signing key has been revoked.'
+          });
+        }
+        if (msg.includes('ERR_KEY_REVOCATION_STORE_UNAVAILABLE')) {
+          return res.status(503).json({
+            success: false,
+            code: 'ERR_KEY_REVOCATION_STORE_UNAVAILABLE',
+            error: 'Signing-key revocation store temporarily unavailable.'
+          });
+        }
         return res.status(403).json({
           success: false,
           code: 'ERR_INVALID_PDF_ISSUANCE_TOKEN',
@@ -591,6 +608,113 @@ function createGeneratePdfHandler(factoryDeps = {}) {
       }
 
       // ── PHASE C: GENERATE PDF IN MEMORY (DO NOT CONSUME JTI YET) ───────────
+      // Distributed key-revocation & signature verification for all embedded evidence tickets in persisted Will data
+      // Canonical structure may be an enclosing evidence record `{ verificationTicketId, serverVerificationTicket: ticket }`
+      // or a direct signed ticket `{ verificationTicketId, serverSignature }`.
+      const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+      const uniqueTickets = new Set();
+      const visitedNodes = new WeakSet();
+      const ticketWalkStack = [will];
+      while (ticketWalkStack.length > 0) {
+        const node = ticketWalkStack.pop();
+        if (!node || typeof node !== 'object' || visitedNodes.has(node)) continue;
+        visitedNodes.add(node);
+
+        const hasNestedProp = hasOwn(node, 'serverVerificationTicket');
+        const hasTicketIdProp = hasOwn(node, 'verificationTicketId');
+        const hasSigProp = hasOwn(node, 'serverSignature');
+
+        if (hasNestedProp) {
+          const nestedTicket = node.serverVerificationTicket;
+          if (!nestedTicket || typeof nestedTicket !== 'object' || Array.isArray(nestedTicket)) {
+            return res.status(403).json({
+              success: false,
+              code: 'ERR_INVALID_EMBEDDED_EVIDENCE_TICKET',
+              error: 'Enclosing evidence record is missing a valid nested serverVerificationTicket.'
+            });
+          }
+          const nestedId = typeof nestedTicket.verificationTicketId === 'string'
+            ? nestedTicket.verificationTicketId.trim()
+            : '';
+          const nestedSig = typeof nestedTicket.serverSignature === 'string'
+            ? nestedTicket.serverSignature.trim()
+            : '';
+          if (!nestedId || !nestedSig) {
+            return res.status(403).json({
+              success: false,
+              code: 'ERR_INVALID_EMBEDDED_EVIDENCE_TICKET',
+              error: 'Nested serverVerificationTicket is malformed or missing verificationTicketId/serverSignature.'
+            });
+          }
+          const parentId = hasTicketIdProp && typeof node.verificationTicketId === 'string'
+            ? node.verificationTicketId.trim()
+            : '';
+          if (!parentId || parentId !== nestedId) {
+            return res.status(403).json({
+              success: false,
+              code: 'ERR_EMBEDDED_TICKET_ID_MISMATCH',
+              error: 'Enclosing evidence verificationTicketId must be a non-empty string matching nested serverVerificationTicket.verificationTicketId.'
+            });
+          }
+          uniqueTickets.add(nestedTicket);
+        } else if (hasTicketIdProp && hasSigProp) {
+          uniqueTickets.add(node);
+        } else if (
+          (hasTicketIdProp && node.verificationTicketId !== null && node.verificationTicketId !== undefined) ||
+          (hasSigProp && node.serverSignature !== null && node.serverSignature !== undefined)
+        ) {
+          return res.status(403).json({
+            success: false,
+            code: 'ERR_INVALID_EMBEDDED_EVIDENCE_TICKET',
+            error: 'Evidence reference carries verificationTicketId or serverSignature without a valid nested serverVerificationTicket.'
+          });
+        }
+
+        const children = Array.isArray(node) ? node : Object.values(node);
+        for (const v of children) {
+          if (v && typeof v === 'object') ticketWalkStack.push(v);
+        }
+      }
+      for (const ticket of uniqueTickets) {
+        let ticketOk = false;
+        try {
+          ticketOk = await verifyTicketSignatureDistributed(ticket, { db: effectiveDb });
+        } catch (ticketKeyErr) {
+          const tMsg = String((ticketKeyErr && ticketKeyErr.message) || '');
+          if (tMsg.includes('ERR_KEY_REVOCATION_STORE_UNAVAILABLE')) {
+            return res.status(503).json({
+              success: false,
+              code: 'ERR_KEY_REVOCATION_STORE_UNAVAILABLE',
+              error: 'Signing-key revocation store temporarily unavailable.'
+            });
+          }
+          if (tMsg.includes('ERR_SIGNING_KEY_REVOKED')) {
+            return res.status(403).json({ success: false, code: 'ERR_SIGNING_KEY_REVOKED', error: tMsg });
+          }
+          if (tMsg.includes('ERR_KEY_RETIRED_BEFORE_ISSUANCE')) {
+            return res.status(403).json({ success: false, code: 'ERR_KEY_RETIRED_BEFORE_ISSUANCE', error: tMsg });
+          }
+          if (tMsg.includes('ERR_SIGNING_KEY_MISSING')) {
+            return res.status(403).json({ success: false, code: 'ERR_SIGNING_KEY_MISSING', error: tMsg });
+          }
+          if (tMsg.includes('ERR_SIGNING_KEY_UNRECOGNIZED_STATUS')) {
+            return res.status(403).json({ success: false, code: 'ERR_SIGNING_KEY_UNRECOGNIZED_STATUS', error: tMsg });
+          }
+          return res.status(403).json({
+            success: false,
+            code: 'ERR_TICKET_VERIFICATION_FAILED',
+            error: 'Embedded evidence ticket verification failed closed.'
+          });
+        }
+        if (ticketOk !== true) {
+          return res.status(403).json({
+            success: false,
+            code: 'ERR_INVALID_EMBEDDED_EVIDENCE_TICKET',
+            error: 'Embedded evidence ticket is malformed or failed distributed signature verification.'
+          });
+        }
+      }
+
       // ChatGPT Condition A: Wire cryptographic verifiers and establish authoritative server context
       const { setCryptographicTicketVerifier, setCryptographicContextVerifier } = await import('../js/legal/evidenceValidator.js');
       setCryptographicTicketVerifier(verifyTicketSignature);

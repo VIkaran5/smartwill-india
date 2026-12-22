@@ -33,8 +33,13 @@ try {
 }
 
 const admin = require('firebase-admin');
-// Self-contained import inside functions/ package (no ../ parent directory traversal)
-const { registerAndVerifyEvidence, issueAuthenticatedServerContext } = require('./evidenceVerificationEngine.cjs');
+const { computeSha256 } = require('./evidenceVerificationEngine.cjs');
+const {
+  commitVerifyEvidenceRoute,
+  registerIsolatedTestEnv,
+  resolveRuntimeDeploymentPolicy,
+  rejectForbiddenOrDormantToken
+} = require('./track1Persistence.internal.cjs');
 
 if (!admin.apps.length) {
   admin.initializeApp();
@@ -59,11 +64,24 @@ exports.verifyEvidence = functions.https.onCall(async (data, context) => {
     );
   }
 
-  // 2. Reject client-supplied raw bytes unconditionally (P0-2)
+  // 2. Reject client-supplied raw bytes & forbidden tokens/overrides unconditionally
   if (data && data.documentBytes !== undefined) {
     throw new functions.https.HttpsError(
       'invalid-argument',
       'ERR_CLIENT_BYTES_PROHIBITED: Submitting raw document bytes from client payload is strictly prohibited. Documents must be retrieved from private cloud storage.'
+    );
+  }
+  if (data && (data._testDb !== undefined || data._testBucket !== undefined)) {
+    throw new functions.https.HttpsError(
+      'permission-denied',
+      'ERR_TEST_DOUBLE_FORBIDDEN: Caller-supplied _testDb or _testBucket overrides are strictly prohibited.'
+    );
+  }
+  if (data && (data.authenticatedServerContext !== undefined || data.legalEvaluationContext !== undefined)) {
+    rejectForbiddenOrDormantToken(data.authenticatedServerContext || data.legalEvaluationContext, 'verifyEvidence');
+    throw new functions.https.HttpsError(
+      'permission-denied',
+      'ERR_FLOW_B_TOKEN_FORBIDDEN: Callable verifyEvidence runs Flow B and forbids external EVIDENCE_VERIFICATION tokens.'
     );
   }
 
@@ -123,7 +141,13 @@ exports.verifyEvidence = functions.https.onCall(async (data, context) => {
     );
   }
 
-  const db = (context && context.db) || (data && data._testDb) || admin.firestore();
+  const runtimePolicy = resolveRuntimeDeploymentPolicy();
+  const isolatedEnv = (runtimePolicy.allowTestDouble && context && context.db)
+    ? registerIsolatedTestEnv({ db: context.db, bucket: context.bucket || null })
+    : null;
+  const db = (runtimePolicy.allowTestDouble && context && context.db)
+    ? context.db
+    : admin.firestore();
 
   // 3. Firestore Will Ownership Verification (P0-3: Authorization)
   let willDoc;
@@ -153,6 +177,7 @@ exports.verifyEvidence = functions.https.onCall(async (data, context) => {
   // 4. Private Cloud Storage Retrieval & Ownership Audit (P0-2, P0-3)
   let fileBytes;
   let actualStorageGeneration = '1';
+  let actualBucketName = null;
   try {
     // Validate storage path against path traversal
     if (cleanStorageId.includes('..') || cleanStorageId.startsWith('/') || cleanStorageId.includes('\\')) {
@@ -162,7 +187,16 @@ exports.verifyEvidence = functions.https.onCall(async (data, context) => {
       );
     }
 
-    const bucket = (context && context.bucket) || (data && data._testBucket) || admin.storage().bucket();
+    const bucket = (runtimePolicy.allowTestDouble && context && context.bucket)
+      ? context.bucket
+      : admin.storage().bucket();
+    actualBucketName = String((bucket && bucket.name) || process.env.FIREBASE_STORAGE_BUCKET || '').trim() || null;
+    if (!actualBucketName) {
+      throw new functions.https.HttpsError(
+        'invalid-argument',
+        'ERR_STORAGE_BUCKET_REQUIRED: Authoritative storageBucket is mandatory for evidence verification.'
+      );
+    }
     const file = bucket.file(cleanStorageId);
     const [exists] = await file.exists();
     if (!exists) {
@@ -226,36 +260,25 @@ exports.verifyEvidence = functions.https.onCall(async (data, context) => {
     reviewedAt: reviewer.reviewedAt || null
   } : {};
 
-  // 5. Authoritative Verification Pipeline with Mandatory Firestore Persistence
+  // 5. Flow B Atomic Domain Commit (zero dummy EVIDENCE_VERIFICATION v1 token)
   try {
-    const authenticatedServerContext = await issueAuthenticatedServerContext({
-      auth: context.auth,
+    const serverComputedHash = computeSha256(fileBytes);
+    const { ticket, legalEvaluationContext } = await commitVerifyEvidenceRoute({
+      authenticatedUid: context.auth.uid,
       willId: cleanWillId,
-      db,
-      purpose: 'EVIDENCE_VERIFICATION'
-    });
-
-    const ticket = await registerAndVerifyEvidence({
-      authenticatedServerContext,
       documentStorageId: cleanStorageId,
       evidenceId: cleanEvidenceId,
-      documentBytes: fileBytes,
       documentMetadata: documentMetadata || {},
       reviewer: sanitizedReviewer,
       subjectId,
       parcelId,
       documentVersion: Number(documentVersion) || 1,
       storageGeneration: actualStorageGeneration,
+      storageBucket: actualBucketName,
+      serverComputedHash,
       claimedStatutoryFact,
       statutoryAttestationId,
-      db
-    });
-
-    const legalEvaluationContext = await issueAuthenticatedServerContext({
-      auth: context.auth,
-      willId: cleanWillId,
-      db,
-      purpose: 'LEGAL_EVALUATION'
+      _isolatedEnv: isolatedEnv
     });
 
     return {
@@ -265,6 +288,9 @@ exports.verifyEvidence = functions.https.onCall(async (data, context) => {
     };
   } catch (err) {
     console.error('[Cloud Function Evidence Verification Error]', err.message);
+    if (err.statusCode === 403) throw new functions.https.HttpsError('permission-denied', err.message);
+    if (err.statusCode === 404) throw new functions.https.HttpsError('not-found', err.message);
+    if (err.statusCode === 400) throw new functions.https.HttpsError('invalid-argument', err.message);
     throw new functions.https.HttpsError('internal', err.message);
   }
 });

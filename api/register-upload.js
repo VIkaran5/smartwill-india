@@ -25,6 +25,15 @@ const crypto = require('crypto');
 const { admin: defaultAdmin, db: defaultDb } = require('./_lib/firebase');
 const { handleCORS, enforcePost, verifyAuth: defaultVerifyAuth, checkRateLimit } = require('./_lib/middleware');
 const { computePinnedStorageHash } = require('../functions/evidenceVerificationEngine.cjs');
+const {
+  commitInitWillShell,
+  commitRegisterUpload,
+  registerIsolatedTestEnv,
+  resolveRuntimeDeploymentPolicy,
+  rejectForbiddenOrDormantToken
+} = require('../functions/track1Persistence.internal.cjs');
+
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 
 /**
  * Factory for creating an upload registration handler with isolated dependencies for testing.
@@ -60,8 +69,36 @@ function createRegisterUploadHandler({
     })) return;
 
     try {
-      const { willId, storagePath, uploadId } = req.body || {};
+      const body = req.body || {};
+      if (body.authenticatedServerContext !== undefined || body.legalEvaluationContext !== undefined || body._testDb !== undefined || body._testBucket !== undefined) {
+        rejectForbiddenOrDormantToken(body.authenticatedServerContext || body.legalEvaluationContext, 'register-upload');
+        return res.status(403).json({
+          success: false,
+          error: 'External context tokens and test overrides are prohibited on /api/register-upload.',
+          blockerCode: 'ERR_FLOW_B_TOKEN_FORBIDDEN'
+        });
+      }
+
+      const runtimePolicy = resolveRuntimeDeploymentPolicy();
+      const isolatedEnv = (runtimePolicy.allowTestDouble && db && db !== defaultDb)
+        ? registerIsolatedTestEnv({ db })
+        : null;
+
+      const { willId, storagePath, uploadId, action } = body;
       const cleanWillId = (willId || '').trim();
+
+      if (action === 'INIT_WILL_SHELL') {
+        if (!cleanWillId) {
+          return res.status(400).json({ success: false, error: 'willId is mandatory.', blockerCode: 'ERR_WILL_BINDING_REQUIRED' });
+        }
+        const shellRes = await commitInitWillShell({
+          authenticatedUid: auth.uid,
+          willId: cleanWillId,
+          _isolatedEnv: isolatedEnv
+        });
+        return res.status(200).json({ success: true, ...shellRes });
+      }
+
       const cleanStoragePath = (storagePath || '').trim();
 
       if (!cleanWillId) {
@@ -145,11 +182,23 @@ function createRegisterUploadHandler({
         });
       }
 
-      // 8. Verify GCS Object Existence and Metadata
+      // 8. Verify GCS Object Existence, Metadata, Size Ceiling & Pinned SHA-256 (outside tx)
       let generation;
       let serverComputedHash;
+      let byteLength = null;
+      let actualBucketName = null;
       try {
-        const bucket = admin.storage().bucket();
+        const appOpts = (admin.apps && admin.apps.length > 0 && admin.app) ? (admin.app().options || {}) : {};
+        const explicitBucketName = appOpts.storageBucket || process.env.FIREBASE_STORAGE_BUCKET || (appOpts.projectId ? `${appOpts.projectId}.appspot.com` : undefined);
+        const bucket = explicitBucketName ? admin.storage().bucket(explicitBucketName) : admin.storage().bucket();
+        actualBucketName = String((bucket && bucket.name) || explicitBucketName || '').trim() || null;
+        if (!actualBucketName) {
+          return res.status(400).json({
+            success: false,
+            error: 'Authoritative storageBucket could not be resolved for upload registration.',
+            blockerCode: 'ERR_STORAGE_BUCKET_REQUIRED'
+          });
+        }
         const file = bucket.file(cleanStoragePath);
         const [exists] = await file.exists();
         if (!exists) {
@@ -162,6 +211,15 @@ function createRegisterUploadHandler({
 
         const [metadata] = await file.getMetadata();
         const customMeta = metadata.metadata || {};
+
+        if (metadata.size !== undefined && Number(metadata.size) > MAX_UPLOAD_BYTES) {
+          return res.status(413).json({
+            success: false,
+            error: 'Uploaded evidence file exceeds 10 MB limit.',
+            blockerCode: 'ERR_FILE_SIZE_EXCEEDED'
+          });
+        }
+        byteLength = metadata.size !== undefined ? Number(metadata.size) : null;
 
         const metaUserId = customMeta.userId ? String(customMeta.userId).trim() : null;
         const metaWillId = customMeta.willId ? String(customMeta.willId).trim() : null;
@@ -223,63 +281,22 @@ function createRegisterUploadHandler({
         });
       }
 
-      // 9. Transactional Registration in Firestore
+      // 9. Transactional Registration via Private Persistence Boundary
       const uploadDocId = suppliedUploadId ||
         crypto.createHash('sha256').update(cleanStoragePath).digest('hex');
 
-      const uploadRef = db
-        .collection('wills')
-        .doc(cleanWillId)
-        .collection('evidence')
-        .doc(uploadDocId);
-
-      let status;
-      try {
-        status = await db.runTransaction(async transaction => {
-          const snapshot = await transaction.get(uploadRef);
-
-          if (snapshot.exists) {
-            const existing = (typeof snapshot.data === 'function' ? snapshot.data() : snapshot) || {};
-            const existingGen = existing.storageGeneration || existing.generation;
-
-            if (String(existingGen) !== String(generation)) {
-              const error = new Error('ERR_UPLOAD_GENERATION_CONFLICT');
-              error.statusCode = 409;
-              throw error;
-            }
-
-            return 'ALREADY_REGISTERED';
-          }
-
-          transaction.create(uploadRef, {
-            evidenceId: uploadDocId,
-            userId: auth.uid,
-            willId: cleanWillId,
-            storagePath: cleanStoragePath,
-            storageGeneration: String(generation),
-            generation: String(generation),
-            serverComputedHash,
-            verifiedByServer: true,
-            registeredAt: new Date().toISOString()
-          });
-
-          return 'REGISTERED';
-        });
-      } catch (txErr) {
-        if (txErr.statusCode === 409 || txErr.message === 'ERR_UPLOAD_GENERATION_CONFLICT') {
-          return res.status(409).json({
-            success: false,
-            error: 'Upload generation conflict: A different generation is already registered for this evidence upload.',
-            blockerCode: 'ERR_UPLOAD_GENERATION_CONFLICT'
-          });
-        }
-        console.error('[Upload Registration Transaction Error]', txErr.message);
-        return res.status(500).json({
-          success: false,
-          error: `Database registration transaction failed: ${txErr.message}`,
-          blockerCode: 'ERR_PERSISTENCE_FAILED'
-        });
-      }
+      const regResult = await commitRegisterUpload({
+        authenticatedUid: auth.uid,
+        willId: cleanWillId,
+        uploadDocId,
+        storagePath: cleanStoragePath,
+        storageGeneration: String(generation),
+        serverComputedHash,
+        byteLength,
+        storageBucket: actualBucketName,
+        _isolatedEnv: isolatedEnv
+      });
+      const status = regResult.status;
 
       return res.status(200).json({
         success: true,
@@ -291,11 +308,32 @@ function createRegisterUploadHandler({
         serverComputedHash
       });
     } catch (error) {
+      if (error.statusCode === 409 || error.code === 'ERR_UPLOAD_GENERATION_CONFLICT' || (error.message && error.message.includes('ERR_UPLOAD_GENERATION_CONFLICT'))) {
+        return res.status(409).json({
+          success: false,
+          error: 'Upload generation conflict: A different generation is already registered for this evidence upload.',
+          blockerCode: 'ERR_UPLOAD_GENERATION_CONFLICT'
+        });
+      }
+      if (error.statusCode === 400) {
+        return res.status(400).json({
+          success: false,
+          error: error.message,
+          blockerCode: error.code || 'ERR_INVALID_REGISTRATION_PAYLOAD'
+        });
+      }
+      if (error.statusCode === 403) {
+        return res.status(403).json({
+          success: false,
+          error: error.message,
+          blockerCode: error.code || 'ERR_FORBIDDEN_WILL_ACCESS'
+        });
+      }
       console.error('[Upload Registration Error]', error.message);
       return res.status(500).json({
         success: false,
         error: error.message || 'Upload registration failed.',
-        blockerCode: 'ERR_REGISTRATION_FAILED'
+        blockerCode: 'ERR_PERSISTENCE_FAILED'
       });
     }
   };

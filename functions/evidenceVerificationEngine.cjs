@@ -17,6 +17,7 @@
  */
 
 const crypto = require('crypto');
+const { initializeFirebaseAdmin, resolveRuntimeDeploymentPolicy } = require('./firebaseAdmin.internal.cjs');
 
 // Recognized statutory reviewer roles
 const AUTHORIZED_REVIEWER_ROLES = [
@@ -48,8 +49,317 @@ const VALID_PROPERTY_TERRITORY_DOC_TYPES = [
   'REVENUE_RECORD'
 ];
 
-// In-memory verification cache for active runtime instances
+// In-memory verification cache (legacy unit test helper only; revocation is Firestore-authoritative)
 const runtimeVerificationCache = new Map();
+
+function clearKeyVerificationCache() {
+  // Intentionally a no-op: signing key revocation is enforced authoritatively via Firestore
+  // (`evidenceSigningKeys/{keyVersion}`), never via process-local JavaScript memory.
+}
+
+const STRICT_UTC_ISO_REGEX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+/**
+ * Parses a strict UTC ISO-8601 timestamp (`YYYY-MM-DDTHH:mm:ss.sssZ`), rejecting
+ * impossible calendar dates that JavaScript Date.parse would silently normalize.
+ *
+ * @param {unknown} iso
+ * @returns {number|null} Epoch milliseconds if strictly valid, otherwise null
+ */
+function parseStrictUtcIsoTimestampMs(iso) {
+  if (typeof iso !== 'string' || !STRICT_UTC_ISO_REGEX.test(iso)) {
+    return null;
+  }
+  const ms = Date.parse(iso);
+  if (!Number.isSafeInteger(ms)) {
+    return null;
+  }
+  return new Date(ms).toISOString() === iso ? ms : null;
+}
+
+function loadEngineSigningKeyRing(policy = resolveRuntimeDeploymentPolicy()) {
+  const rawRing = process.env.SMARTWILL_EVIDENCE_SIGNING_KEYS;
+  const hasRawRing = Boolean(rawRing && String(rawRing).trim());
+  const ring = new Map();
+  if (!hasRawRing) {
+    if (policy.requireKeyRing) {
+      throw new Error('ERR_SIGNING_KEY_RING_REQUIRED: SMARTWILL_EVIDENCE_SIGNING_KEYS is mandatory in Preview and Production.');
+    }
+    return ring;
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(String(rawRing).trim());
+  } catch (err) {
+    throw new Error(`ERR_SIGNING_KEY_RING_INVALID: Malformed SMARTWILL_EVIDENCE_SIGNING_KEYS JSON (${err.message}).`);
+  }
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('ERR_SIGNING_KEY_RING_INVALID: SMARTWILL_EVIDENCE_SIGNING_KEYS must be a JSON object or array.');
+  }
+
+  const entries = Array.isArray(parsed)
+    ? parsed.map((item) => [item && item.keyVersion, item])
+    : Object.entries(parsed);
+
+  let activeCount = 0;
+  for (const [ver, meta] of entries) {
+    if (typeof ver === 'string' && ver.trim() && meta && typeof meta === 'object') {
+      const cleanVer = ver.trim();
+      if (ring.has(cleanVer)) {
+        throw new Error(`ERR_SIGNING_KEY_RING_INVALID: Duplicate signing key version '${cleanVer}' in SMARTWILL_EVIDENCE_SIGNING_KEYS.`);
+      }
+      const secret = typeof meta.secret === 'string' ? meta.secret.trim() : '';
+      const status = meta.status === undefined ? 'ACTIVE_SIGN_AND_VERIFY' : meta.status;
+      const retiredAt = meta.retiredAt || null;
+      if (policy.requireKeyRing) {
+        if (secret.length < 32) {
+          throw new Error(`ERR_SIGNING_KEY_RING_INVALID: Signing key '${cleanVer}' secret must be >= 32 characters.`);
+        }
+        if (status !== 'ACTIVE_SIGN_AND_VERIFY' && status !== 'VERIFY_ONLY_RETIRED' && status !== 'COMPROMISED_REVOKED') {
+          throw new Error(`ERR_SIGNING_KEY_UNRECOGNIZED_STATUS: Key '${cleanVer}' has invalid status '${String(status)}'.`);
+        }
+        if (status === 'ACTIVE_SIGN_AND_VERIFY') {
+          if (cleanVer === 'v1') {
+            throw new Error("ERR_LEGACY_KEY_CANNOT_BE_ACTIVE: Legacy 'v1' cannot be ACTIVE_SIGN_AND_VERIFY in Preview or Production.");
+          }
+          activeCount += 1;
+        }
+        if (status === 'VERIFY_ONLY_RETIRED') {
+          if (parseStrictUtcIsoTimestampMs(retiredAt) === null) {
+            throw new Error(`ERR_MISSING_RETIREMENT_TIMESTAMP: Retired key '${cleanVer}' requires a strict UTC ISO retiredAt.`);
+          }
+        }
+      }
+      ring.set(cleanVer, Object.freeze({
+        keyVersion: cleanVer,
+        secret,
+        status,
+        retiredAt
+      }));
+    } else if (policy.requireKeyRing) {
+      throw new Error(`ERR_SIGNING_KEY_RING_INVALID: Invalid key entry '${String(ver)}' in SMARTWILL_EVIDENCE_SIGNING_KEYS.`);
+    }
+  }
+  if (ring.size === 0) {
+    throw new Error('ERR_SIGNING_KEY_RING_INVALID: SMARTWILL_EVIDENCE_SIGNING_KEYS must define at least one signing key.');
+  }
+  if (policy.requireKeyRing && activeCount > 1) {
+    throw new Error('ERR_SIGNING_KEY_RING_INVALID: At most one ACTIVE_SIGN_AND_VERIFY key may exist in Preview or Production.');
+  }
+  return ring;
+}
+
+function getActiveEngineMintKey() {
+  const policy = resolveRuntimeDeploymentPolicy();
+  const ring = loadEngineSigningKeyRing(policy);
+  if (ring.size > 0 || policy.requireKeyRing) {
+    for (const meta of ring.values()) {
+      if (meta.status === 'ACTIVE_SIGN_AND_VERIFY' && meta.secret.length >= 32) {
+        return meta;
+      }
+    }
+    throw new Error('ERR_NO_ACTIVE_SIGNING_KEY: No ACTIVE_SIGN_AND_VERIFY key exists in SMARTWILL_EVIDENCE_SIGNING_KEYS.');
+  }
+  return Object.freeze({ keyVersion: null, secret: getSigningKey(), status: 'ACTIVE_SIGN_AND_VERIFY', retiredAt: null });
+}
+
+function resolveDistributedKeyDb(explicitDb = null) {
+  if (explicitDb && typeof explicitDb.collection === 'function') {
+    return explicitDb;
+  }
+  if (!isIsolatedUnitTestRuntime()) {
+    try {
+      const initRes = initializeFirebaseAdmin();
+      if (initRes && initRes.db && typeof initRes.db.collection === 'function') {
+        return initRes.db;
+      }
+    } catch {}
+  }
+  return null;
+}
+
+async function assertSigningKeyStateInFirestore(keyVersion, {
+  db = null,
+  envMeta = null,
+  issuedAtMs = null,
+  requireActiveMint = false
+} = {}) {
+  const policy = resolveRuntimeDeploymentPolicy();
+  const cleanVer = String(keyVersion || '').trim() || 'v1';
+  const effectiveDb = resolveDistributedKeyDb(db);
+  const isolatedUnit = policy.tier === 'ISOLATED_UNIT_TEST';
+  const hasExplicitEmulatorHost = Boolean(String(process.env.FIRESTORE_EMULATOR_HOST || '').trim());
+
+  if (!effectiveDb) {
+    if (!isolatedUnit) {
+      throw new Error('ERR_DB_REQUIRED_FOR_KEY_REVOCATION_CHECK: Authoritative Firestore DB required to verify key revocation state.');
+    }
+    if (envMeta && envMeta.status === 'COMPROMISED_REVOKED') {
+      throw new Error('ERR_SIGNING_KEY_REVOKED');
+    }
+    if (requireActiveMint && envMeta && envMeta.status !== 'ACTIVE_SIGN_AND_VERIFY') {
+      throw new Error('ERR_SIGNING_KEY_RETIRED');
+    }
+    return null;
+  }
+
+  let snap;
+  try {
+    snap = await effectiveDb.collection('evidenceSigningKeys').doc(cleanVer).get();
+  } catch (err) {
+    throw new Error(`ERR_KEY_REVOCATION_STORE_UNAVAILABLE: ${err && err.message ? err.message : 'Firestore lookup failed'}`);
+  }
+
+  if (!snap || !snap.exists) {
+    if (isolatedUnit && !process.env.SMARTWILL_EVIDENCE_SIGNING_KEYS) {
+      return null;
+    }
+    if (
+      !policy.requireKeyRing &&
+      policy.tier === 'LOCAL_EMULATOR' &&
+      hasExplicitEmulatorHost &&
+      !process.env.SMARTWILL_EVIDENCE_SIGNING_KEYS &&
+      cleanVer === 'v1'
+    ) {
+      // Compatibility strictly for unseeded single-key LOCAL_EMULATOR suites when key-ring env is unset
+      return null;
+    }
+    throw new Error(`ERR_SIGNING_KEY_MISSING: Firestore evidenceSigningKeys/${cleanVer} is missing.`);
+  }
+
+  const fsKey = (typeof snap.data === 'function' ? snap.data() : snap) || {};
+  // Ignore catch-all unit test mocks that return a Will/Ticket regardless of collection name
+  if (
+    isolatedUnit &&
+    !process.env.SMARTWILL_EVIDENCE_SIGNING_KEYS &&
+    fsKey.status === undefined &&
+    fsKey.retiredAt === undefined &&
+    (fsKey.verificationTicketId !== undefined || fsKey.serverSignature !== undefined ||
+      fsKey.documentStorageId !== undefined || fsKey.userId !== undefined || fsKey.uid !== undefined)
+  ) {
+    return null;
+  }
+
+  if (fsKey.status === 'COMPROMISED_REVOKED') {
+    throw new Error('ERR_SIGNING_KEY_REVOKED: Signing key has been revoked in Firestore.');
+  }
+  if (fsKey.status !== 'ACTIVE_SIGN_AND_VERIFY' && fsKey.status !== 'VERIFY_ONLY_RETIRED') {
+    throw new Error(`ERR_SIGNING_KEY_UNRECOGNIZED_STATUS: Key '${cleanVer}' has unrecognized Firestore status '${String(fsKey.status)}'.`);
+  }
+  if (requireActiveMint && fsKey.status !== 'ACTIVE_SIGN_AND_VERIFY') {
+    throw new Error(`ERR_SIGNING_KEY_RETIRED: Key '${cleanVer}' is '${fsKey.status}' and cannot mint.`);
+  }
+  if (fsKey.status === 'VERIFY_ONLY_RETIRED' || (envMeta && envMeta.status === 'VERIFY_ONLY_RETIRED')) {
+    const retiredCandidates = [];
+    if (envMeta && envMeta.status === 'VERIFY_ONLY_RETIRED') {
+      const envRetMs = parseStrictUtcIsoTimestampMs(envMeta.retiredAt);
+      if (envRetMs === null) throw new Error('ERR_MISSING_RETIREMENT_TIMESTAMP');
+      retiredCandidates.push(envRetMs);
+    }
+    if (fsKey.status === 'VERIFY_ONLY_RETIRED') {
+      const fsRetMs = parseStrictUtcIsoTimestampMs(fsKey.retiredAt);
+      if (fsRetMs === null) {
+        throw new Error('ERR_MISSING_RETIREMENT_TIMESTAMP');
+      }
+      retiredCandidates.push(fsRetMs);
+    }
+    const effectiveRetiredMs = Math.min(...retiredCandidates);
+    if (!Number.isSafeInteger(issuedAtMs) || issuedAtMs > effectiveRetiredMs) {
+      throw new Error('ERR_KEY_RETIRED_BEFORE_ISSUANCE');
+    }
+  }
+  return fsKey;
+}
+
+async function resolveVerificationKeyForClaimsDistributed(claims, { db = null, artifactIssuedAtMs = null, allowUnversionedLegacy = true } = {}) {
+  const policy = resolveRuntimeDeploymentPolicy();
+  const ring = loadEngineSigningKeyRing(policy);
+  const ver = String(claims && claims.keyVersion ? claims.keyVersion : '').trim();
+  const issuedMs = Number.isSafeInteger(artifactIssuedAtMs)
+    ? artifactIssuedAtMs
+    : Number(claims && (claims.issuedAt || claims.attestationTimestamp));
+  let envMeta = null;
+  let secret;
+
+  if (ring.size > 0 || policy.requireKeyRing) {
+    if (!ver) {
+      if (!policy.requireKeyRing && allowUnversionedLegacy && process.env.SMARTWILL_EVIDENCE_SIGNING_KEY && String(process.env.SMARTWILL_EVIDENCE_SIGNING_KEY).trim().length >= 32) {
+        secret = getSigningKey();
+        envMeta = { keyVersion: 'v1', status: 'ACTIVE_SIGN_AND_VERIFY', retiredAt: null };
+      } else {
+        throw new Error('ERR_SIGNING_KEY_MISSING');
+      }
+    } else {
+      envMeta = ring.get(ver);
+      if (!envMeta || envMeta.secret.length < 32) {
+        throw new Error('ERR_SIGNING_KEY_MISSING');
+      }
+      if (envMeta.status === 'COMPROMISED_REVOKED') {
+        throw new Error('ERR_SIGNING_KEY_REVOKED');
+      }
+      if (envMeta.status !== 'ACTIVE_SIGN_AND_VERIFY' && envMeta.status !== 'VERIFY_ONLY_RETIRED') {
+        throw new Error('ERR_SIGNING_KEY_UNRECOGNIZED_STATUS');
+      }
+      secret = envMeta.secret;
+    }
+  } else {
+    if (ver && ver !== 'v1') {
+      throw new Error('ERR_SIGNING_KEY_MISSING');
+    }
+    secret = getSigningKey();
+    envMeta = { keyVersion: ver || 'v1', status: 'ACTIVE_SIGN_AND_VERIFY', retiredAt: null };
+  }
+
+  await assertSigningKeyStateInFirestore(ver || 'v1', {
+    db,
+    envMeta,
+    issuedAtMs: Number.isSafeInteger(issuedMs) ? issuedMs : null,
+    requireActiveMint: false
+  });
+  return secret;
+}
+
+function resolveVerificationKeyForClaims(claims, { artifactIssuedAtMs = null, allowUnversionedLegacy = true } = {}) {
+  const policy = resolveRuntimeDeploymentPolicy();
+  const ver = String(claims && claims.keyVersion ? claims.keyVersion : '').trim();
+  const ring = loadEngineSigningKeyRing(policy);
+  if (ring.size > 0 || policy.requireKeyRing) {
+    if (!ver) {
+      if (!policy.requireKeyRing && allowUnversionedLegacy && process.env.SMARTWILL_EVIDENCE_SIGNING_KEY && String(process.env.SMARTWILL_EVIDENCE_SIGNING_KEY).trim().length >= 32) {
+        return getSigningKey();
+      }
+      throw new Error('ERR_SIGNING_KEY_MISSING');
+    }
+    const meta = ring.get(ver);
+    if (!meta || meta.secret.length < 32) {
+      throw new Error('ERR_SIGNING_KEY_MISSING');
+    }
+    if (meta.status === 'COMPROMISED_REVOKED') {
+      throw new Error('ERR_SIGNING_KEY_REVOKED');
+    }
+    if (meta.status !== 'ACTIVE_SIGN_AND_VERIFY' && meta.status !== 'VERIFY_ONLY_RETIRED') {
+      throw new Error('ERR_SIGNING_KEY_UNRECOGNIZED_STATUS');
+    }
+    if (meta.status === 'VERIFY_ONLY_RETIRED') {
+      const retiredMs = parseStrictUtcIsoTimestampMs(meta.retiredAt);
+      if (retiredMs === null) {
+        throw new Error('ERR_MISSING_RETIREMENT_TIMESTAMP');
+      }
+      const issuedMs = Number.isSafeInteger(artifactIssuedAtMs)
+        ? artifactIssuedAtMs
+        : Number(claims && (claims.issuedAt || claims.attestationTimestamp));
+      if (!Number.isSafeInteger(issuedMs) || issuedMs > retiredMs) {
+        throw new Error('ERR_KEY_RETIRED_BEFORE_ISSUANCE');
+      }
+    }
+    return meta.secret;
+  }
+  if (ver && ver !== 'v1') {
+    throw new Error('ERR_SIGNING_KEY_MISSING');
+  }
+  return getSigningKey();
+}
 
 /**
  * Retrieves the cryptographic signing key strictly from environment.
@@ -157,6 +467,17 @@ function canonicalizeContextClaims(claims) {
     fields.push(claims.snapshotHash, claims.jurisdictionStatus.trim());
   }
 
+  if (claims.keyVersion !== undefined && claims.keyVersion !== null) {
+    fields.push(String(claims.keyVersion).trim());
+  }
+
+  if (claims.version !== 2 && claims.jti !== undefined && claims.jti !== null) {
+    fields.push(String(claims.jti).trim());
+    if (claims.ticketId !== undefined && claims.ticketId !== null) {
+      fields.push(String(claims.ticketId).trim());
+    }
+  }
+
   if (fields.some(value => !value || value === 'undefined' || value === 'null')) {
     throw new Error('ERR_INVALID_SERVER_CONTEXT');
   }
@@ -183,13 +504,15 @@ function _signAuthenticatedServerContext({ userId, willId, purpose, ttlMs = 60_0
   const now = Date.now();
   const effectiveVersion = version || (purpose === 'LEGAL_EVALUATION' && snapshotHash && jurisdictionStatus ? 3 : 1);
 
+  const activeMint = getActiveEngineMintKey();
   const claims = {
     version: effectiveVersion,
     userId: String(userId).trim(),
     willId: String(willId).trim(),
     purpose: String(purpose).trim(),
     issuedAt: now,
-    expiresAt: now + ttlMs
+    expiresAt: now + ttlMs,
+    ...(activeMint.keyVersion ? { keyVersion: activeMint.keyVersion } : {})
   };
 
   if (effectiveVersion === 3) {
@@ -198,7 +521,7 @@ function _signAuthenticatedServerContext({ userId, willId, purpose, ttlMs = 60_0
   }
 
   const signature = crypto
-    .createHmac('sha256', getSigningKey())
+    .createHmac('sha256', activeMint.secret)
     .update(canonicalizeContextClaims(claims))
     .digest('hex');
 
@@ -232,6 +555,12 @@ async function issuePdfIssuanceToken({ auth, willId, orderId, db, snapshotHash, 
   const willData = willDoc.data() || {};
   if (willData.userId !== uid) throw new Error('ERR_FORBIDDEN_WILL_ACCESS');
 
+  const activeMint = getActiveEngineMintKey();
+  await assertSigningKeyStateInFirestore(activeMint.keyVersion || 'v1', {
+    db,
+    envMeta: activeMint,
+    requireActiveMint: true
+  });
   const now = Date.now();
   const claims = {
     version: 2,
@@ -244,9 +573,10 @@ async function issuePdfIssuanceToken({ auth, willId, orderId, db, snapshotHash, 
     jti: crypto.randomUUID(),
     canGenerateWill: true,
     orderId: cleanOrderId,
-    ...(evaluationId ? { evaluationId: evaluationId.trim() } : {})
+    ...(evaluationId ? { evaluationId: evaluationId.trim() } : {}),
+    ...(activeMint.keyVersion ? { keyVersion: activeMint.keyVersion } : {})
   };
-  const signature = crypto.createHmac('sha256', getSigningKey())
+  const signature = crypto.createHmac('sha256', activeMint.secret)
     .update(canonicalizeContextClaims(claims))
     .digest('hex');
   return { claims, signature, userId: uid, willId: cleanWillId, purpose: 'PDF_ISSUANCE' };
@@ -282,6 +612,12 @@ async function issueAuthenticatedServerContext({
   }
 
   const cleanWillId = String(willId || '').trim();
+  if (purpose === 'LEGAL_EVALUATION_DISPLAY') {
+    throw new Error('ERR_DISPLAY_TOKEN_DORMANT_OR_UNSUPPORTED: LEGAL_EVALUATION_DISPLAY is dormant/deferred.');
+  }
+  if (purpose === 'EVIDENCE_VERIFICATION' && (typeof process.env.VERCEL_ENV === 'string' && process.env.VERCEL_ENV.trim() || process.env.FIRESTORE_EMULATOR_HOST || process.env.FUNCTION_TARGET || process.env.FUNCTION_NAME || process.env.K_SERVICE || String(process.env.NODE_ENV || '').trim().toLowerCase() !== 'test')) {
+    throw new Error('ERR_FLOW_A_DORMANT_IN_PRODUCTION: Flow A EVIDENCE_VERIFICATION context issuance is dormant outside isolated unit tests.');
+  }
   if (!cleanWillId) {
     throw new Error('ERR_WILL_ID_REQUIRED: ERR_INVALID_WILL_ID: willId is mandatory for server context issuance.');
   }
@@ -302,6 +638,12 @@ async function issueAuthenticatedServerContext({
   }
 
   const effectiveTtlMs = ttlSeconds ? ttlSeconds * 1000 : ttlMs;
+  const activeMint = getActiveEngineMintKey();
+  await assertSigningKeyStateInFirestore(activeMint.keyVersion || 'v1', {
+    db,
+    envMeta: activeMint,
+    requireActiveMint: true
+  });
 
   return _signAuthenticatedServerContext({
     userId: uid,
@@ -339,12 +681,26 @@ async function issueLegalEvaluationToken({ auth, willId, db, snapshotHash, juris
  * @param {string} expectedPurpose
  * @returns {Object} Frozen claims
  */
+function resolveVerificationKeySecret(claims) {
+  return resolveVerificationKeyForClaims(claims, {
+    artifactIssuedAtMs: Number(claims && claims.issuedAt),
+    allowUnversionedLegacy: true
+  });
+}
+
+function isIsolatedUnitTestRuntime() {
+  return resolveRuntimeDeploymentPolicy().tier === 'ISOLATED_UNIT_TEST';
+}
+
 function verifyCryptographicContextToken(context, expectedPurpose) {
   if (!context || !context.claims || !context.signature) {
     throw new Error('ERR_UNAUTHENTICATED_SERVER_CONTEXT');
   }
 
   const claims = context.claims;
+  if (claims.purpose === 'LEGAL_EVALUATION_DISPLAY') {
+    throw new Error('ERR_DISPLAY_TOKEN_DORMANT_OR_UNSUPPORTED');
+  }
 
   const now = Date.now();
   const isPdfIssuance = expectedPurpose === 'PDF_ISSUANCE';
@@ -377,7 +733,7 @@ function verifyCryptographicContextToken(context, expectedPurpose) {
   }
 
   const expected = crypto
-    .createHmac('sha256', getSigningKey())
+    .createHmac('sha256', resolveVerificationKeySecret(claims))
     .update(canonicalizeContextClaims(claims))
     .digest();
 
@@ -395,6 +751,64 @@ function verifyCryptographicContextToken(context, expectedPurpose) {
   }
 
   return Object.freeze({ ...claims });
+}
+
+async function verifyCryptographicContextTokenDistributed(context, expectedPurpose, { db = null } = {}) {
+  if (!context || !context.claims || !context.signature) {
+    throw new Error('ERR_UNAUTHENTICATED_SERVER_CONTEXT');
+  }
+  const claims = context.claims;
+  if (claims.purpose === 'LEGAL_EVALUATION_DISPLAY') {
+    throw new Error('ERR_DISPLAY_TOKEN_DORMANT_OR_UNSUPPORTED');
+  }
+  const secret = await resolveVerificationKeyForClaimsDistributed(claims, {
+    db,
+    artifactIssuedAtMs: Number(claims.issuedAt),
+    allowUnversionedLegacy: !claims.keyVersion
+  });
+  const verifiedClaims = verifyCryptographicContextToken(context, expectedPurpose);
+  const expected = crypto
+    .createHmac('sha256', secret)
+    .update(canonicalizeContextClaims(claims))
+    .digest();
+  const actual = Buffer.from(context.signature, 'hex');
+  if (actual.length !== expected.length || !crypto.timingSafeEqual(actual, expected)) {
+    throw new Error('ERR_INVALID_SERVER_CONTEXT_SIGNATURE');
+  }
+  return verifiedClaims;
+}
+
+async function verifyTicketSignatureDistributed(ticket, { db = null } = {}) {
+  if (!ticket || typeof ticket !== 'object' || typeof ticket.serverSignature !== 'string' || !/^[a-f0-9]{64}$/i.test(ticket.serverSignature)) {
+    return false;
+  }
+  const schemaVer = ticket.schemaVersion !== undefined
+    ? ticket.schemaVersion
+    : (ticket.expiresAt !== undefined ? 1 : 0);
+  if (schemaVer !== 0 && schemaVer !== 1 && schemaVer !== 2) return false;
+  if ((schemaVer === 0 || schemaVer === 1) && (Object.prototype.hasOwnProperty.call(ticket, 'evidenceId') || Object.prototype.hasOwnProperty.call(ticket, 'statutoryAttestation'))) {
+    return false;
+  }
+  if (schemaVer === 0 && Object.prototype.hasOwnProperty.call(ticket, 'expiresAt')) return false;
+  const issuedMs = ticket.verifiedAt ? Date.parse(ticket.verifiedAt) : null;
+  const secret = await resolveVerificationKeyForClaimsDistributed(
+    { keyVersion: ticket.keyVersion, issuedAt: issuedMs },
+    { db, artifactIssuedAtMs: Number.isSafeInteger(issuedMs) ? issuedMs : null, allowUnversionedLegacy: !ticket.keyVersion }
+  );
+  const canonicalPayload = canonicalizeTicketPayload(ticket, schemaVer);
+  const expected = crypto.createHmac('sha256', secret).update(canonicalPayload).digest();
+  const actual = Buffer.from(ticket.serverSignature, 'hex');
+  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+}
+
+async function verifyAttestationSignatureDistributed(attestation, { db = null } = {}) {
+  if (!attestation || typeof attestation !== 'object') return false;
+  const issuedMs = Number(attestation.issuedAt || attestation.attestationTimestamp);
+  const secret = await resolveVerificationKeyForClaimsDistributed(
+    { keyVersion: attestation.keyVersion, issuedAt: issuedMs },
+    { db, artifactIssuedAtMs: issuedMs, allowUnversionedLegacy: !attestation.keyVersion }
+  );
+  return verifyAttestationSignature(attestation, secret);
 }
 
 /**
@@ -749,7 +1163,7 @@ async function getTicketFromFirestore(ticketId, db) {
  * @param {Object} attestation
  * @returns {boolean}
  */
-function verifyAttestationSignature(attestation, secretKey = getSigningKey()) {
+function verifyAttestationSignature(attestation, secretKey = null) {
   if (!attestation || typeof attestation !== 'object') return false;
   const sig = attestation.signature !== undefined ? attestation.signature : attestation.attestationSignature;
   if (!sig || typeof sig !== 'string') {
@@ -757,6 +1171,21 @@ function verifyAttestationSignature(attestation, secretKey = getSigningKey()) {
   }
   if (!/^[a-f0-9]{64}$/i.test(sig)) {
     return false;
+  }
+
+  let resolvedSecret = secretKey;
+  if (!resolvedSecret) {
+    try {
+      resolvedSecret = resolveVerificationKeyForClaims(
+        { keyVersion: attestation.keyVersion, issuedAt: attestation.issuedAt || attestation.attestationTimestamp },
+        {
+          artifactIssuedAtMs: Number(attestation.issuedAt || attestation.attestationTimestamp),
+          allowUnversionedLegacy: !attestation.keyVersion
+        }
+      );
+    } catch {
+      return false;
+    }
   }
 
   const claims = {
@@ -776,7 +1205,7 @@ function verifyAttestationSignature(attestation, secretKey = getSigningKey()) {
 
   const canonical = JSON.stringify(claims);
   const expectedSig = crypto
-    .createHmac("sha256", secretKey)
+    .createHmac("sha256", resolvedSecret)
     .update(canonical)
     .digest("hex");
 
@@ -802,7 +1231,8 @@ function verifyStatutoryAttestation(attestation, {
   reviewer,
   evidenceId,
   storagePath,
-  storageGeneration
+  storageGeneration,
+  secretKey = null
 } = {}) {
   if (!attestation || typeof attestation !== 'object') {
     return {
@@ -918,7 +1348,7 @@ function verifyStatutoryAttestation(attestation, {
 
   if (
     !Number.isFinite(Number(attestation.expiresAt)) ||
-    Date.now() > Number(attestation.expiresAt)
+    Date.now() >= Number(attestation.expiresAt)
   ) {
     return {
       verified: false,
@@ -926,7 +1356,7 @@ function verifyStatutoryAttestation(attestation, {
     };
   }
 
-  if (!verifyAttestationSignature(attestation)) {
+  if (!verifyAttestationSignature(attestation, secretKey)) {
     return {
       verified: false,
       reason: 'ERR_ATTESTATION_SIGNATURE_INVALID'
@@ -1229,8 +1659,10 @@ async function createStatutoryAttestation({
     .update(canonical)
     .digest("hex");
 
+  const cleanAttBucket = String((bucket && bucket.name) || (evidence && evidence.storageBucket) || "").trim();
   const attestation = {
     ...claims,
+    ...(cleanAttBucket ? { storageBucket: cleanAttBucket } : {}),
     signature,
     attestationSignature: signature,
     status: "ACTIVE"
@@ -1470,7 +1902,7 @@ async function _registerAndVerifyEvidenceCore({
  * or documentBytes injection outside server context.
  */
 async function registerAndVerifyEvidence(params) {
-  return _registerAndVerifyEvidenceCore(params, {});
+  if (!isIsolatedUnitTestRuntime()) { throw new Error('ERR_FLOW_A_DORMANT_IN_PRODUCTION: Flow A EVIDENCE_VERIFICATION is dormant outside isolated unit tests.'); } return _registerAndVerifyEvidenceCore(params, {});
 }
 
 /**
@@ -1478,7 +1910,7 @@ async function registerAndVerifyEvidence(params) {
  * Cannot be reached through deployed production endpoints.
  */
 async function registerAndVerifyEvidenceForTesting(params, testOptions = {}) {
-  return _registerAndVerifyEvidenceCore(params, testOptions);
+  if (!isIsolatedUnitTestRuntime()) { throw new Error('ERR_TEST_DOUBLE_FORBIDDEN: registerAndVerifyEvidenceForTesting is permitted only in isolated unit tests.'); } return _registerAndVerifyEvidenceCore(params, testOptions);
 }
 
 /**
@@ -1719,14 +2151,17 @@ module.exports = {
   issueLegalEvaluationToken,
   issuePdfIssuanceToken,
   verifyCryptographicContextToken,
+  verifyCryptographicContextTokenDistributed,
   canonicalizeTicketPayload,
   computeTicketSignature,
   verifyTicketSignature,
+  verifyTicketSignatureDistributed,
   verifyReviewerCredentials,
   verifyAuthorizedReviewer,
   computePinnedStorageHash,
   createStatutoryAttestation,
   verifyAttestationSignature,
+  verifyAttestationSignatureDistributed,
   verifyStatutoryAttestation,
   registerAndVerifyEvidence,
   registerAndVerifyEvidenceForTesting,
@@ -1734,6 +2169,12 @@ module.exports = {
   getTicketFromFirestore,
   validateEvidenceRecordAgainstServer,
   clearServerVerificationRegistry,
+  clearKeyVerificationCache,
+  loadEngineSigningKeyRing,
+  getActiveEngineMintKey,
+  resolveVerificationKeyForClaims,
+  resolveVerificationKeyForClaimsDistributed,
+  assertSigningKeyStateInFirestore,
   AUTHORIZED_REVIEWER_ROLES,
   BAR_ENROLLMENT_REGEX,
   VALID_LAND_CLASSIFICATION_DOC_TYPES,

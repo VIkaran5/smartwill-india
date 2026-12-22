@@ -28,10 +28,13 @@
 
 const { admin: defaultAdmin, db: defaultDb } = require('./_lib/firebase');
 const { handleCORS, enforcePost, verifyAuth: defaultVerifyAuth, checkRateLimit } = require('./_lib/middleware');
+const { computeSha256 } = require('../functions/evidenceVerificationEngine.cjs');
 const {
-  registerAndVerifyEvidence,
-  issueAuthenticatedServerContext
-} = require('../functions/evidenceVerificationEngine.cjs');
+  commitVerifyEvidenceRoute,
+  registerIsolatedTestEnv,
+  resolveRuntimeDeploymentPolicy,
+  rejectForbiddenOrDormantToken
+} = require('../functions/track1Persistence.internal.cjs');
 
 /**
  * Factory for creating an evidence verification handler with isolated dependencies for testing.
@@ -66,12 +69,28 @@ function createVerifyEvidenceHandler({
       message: 'Too many evidence verification requests. Please wait a moment before trying again.'
     })) return;
 
-    // 5. Reject Client-Supplied Document Bytes (P0-2)
+    // 5. Reject Client-Supplied Document Bytes & Forbidden Capabilities/Tokens (Flow B)
     if (req.body && req.body.documentBytes !== undefined) {
       return res.status(400).json({
         success: false,
         error: 'Invalid request: Submitting raw document bytes from client is prohibited. Documents must be retrieved from private cloud storage.',
         blockerCode: 'ERR_CLIENT_BYTES_PROHIBITED'
+      });
+    }
+    if (req.body && (req.body.authenticatedServerContext !== undefined || req.body.legalEvaluationContext !== undefined || req.body._testDb !== undefined || req.body._testBucket !== undefined)) {
+      try {
+        rejectForbiddenOrDormantToken(req.body.authenticatedServerContext || req.body.legalEvaluationContext, 'verify-evidence');
+      } catch (tokErr) {
+        return res.status(403).json({
+          success: false,
+          error: tokErr.message,
+          blockerCode: tokErr.code || 'ERR_FLOW_B_TOKEN_FORBIDDEN'
+        });
+      }
+      return res.status(403).json({
+        success: false,
+        error: 'Flow B authenticated route rejects external context tokens and test overrides.',
+        blockerCode: 'ERR_FLOW_B_TOKEN_FORBIDDEN'
       });
     }
 
@@ -152,50 +171,28 @@ function createVerifyEvidenceHandler({
         });
       }
 
-      // 7. Firestore Will Ownership Verification (P0-3: Authorization)
-      if (!db || typeof db.collection !== 'function') {
-        return res.status(500).json({
-          success: false,
-          error: 'Firestore database is unavailable.',
-          blockerCode: 'ERR_DB_UNAVAILABLE'
-        });
-      }
+      // 7. Isolate unit test DB handle cleanly (forbidden outside ISOLATED_UNIT_TEST)
+      const runtimePolicy = resolveRuntimeDeploymentPolicy();
+      const isolatedEnv = (runtimePolicy.allowTestDouble && db && db !== defaultDb)
+        ? registerIsolatedTestEnv({ db })
+        : null;
 
-      let willDoc;
-      try {
-        willDoc = await db.collection('wills').doc(cleanWillId).get();
-      } catch (dbErr) {
-        console.error('[Firestore Will Lookup Error]', dbErr.message);
-        return res.status(500).json({
-          success: false,
-          error: 'Failed to access will repository.',
-          blockerCode: 'ERR_WILL_LOOKUP_FAILED'
-        });
-      }
-
-      if (!willDoc.exists) {
-        return res.status(404).json({
-          success: false,
-          error: `Will '${cleanWillId}' does not exist.`,
-          blockerCode: 'ERR_WILL_NOT_FOUND'
-        });
-      }
-
-      const willData = willDoc.data() || {};
-      const willOwnerUid = willData.userId || willData.ownerId || willData.uid;
-      if (willOwnerUid !== auth.uid) {
-        return res.status(403).json({
-          success: false,
-          error: `Forbidden: Authenticated user '${auth.uid}' is not the owner of will '${cleanWillId}'. Cross-user access is prohibited.`,
-          blockerCode: 'ERR_FORBIDDEN_WILL_ACCESS'
-        });
-      }
-
-      // 8. Private Cloud Storage Retrieval & Generation Pinning (P0-2, P0-3)
+      // 8. Private Cloud Storage Retrieval & Generation Pinning (pre-transaction per R1)
       let fileBytes;
       let generation;
+      let actualBucketName = null;
       try {
-        const bucket = admin.storage().bucket();
+        const appOpts = (admin.apps && admin.apps.length > 0 && admin.app) ? (admin.app().options || {}) : {};
+        const explicitBucketName = appOpts.storageBucket || process.env.FIREBASE_STORAGE_BUCKET || (appOpts.projectId ? `${appOpts.projectId}.appspot.com` : undefined);
+        const bucket = explicitBucketName ? admin.storage().bucket(explicitBucketName) : admin.storage().bucket();
+        actualBucketName = String((bucket && bucket.name) || explicitBucketName || '').trim() || null;
+        if (!actualBucketName) {
+          return res.status(400).json({
+            success: false,
+            error: 'Authoritative storageBucket is mandatory for evidence verification.',
+            blockerCode: 'ERR_STORAGE_BUCKET_REQUIRED'
+          });
+        }
         const file = bucket.file(cleanStorageId);
         const [exists] = await file.exists();
         if (!exists) {
@@ -267,13 +264,7 @@ function createVerifyEvidenceHandler({
         });
       }
 
-      // 9. Issue Authenticated Server Context Token (post-authentication and ownership verification)
-      const authenticatedServerContext = await issueAuthenticatedServerContext({
-        auth,
-        willId: cleanWillId,
-        db,
-        purpose: 'EVIDENCE_VERIFICATION'
-      });
+      const serverComputedHash = computeSha256(fileBytes);
 
       // Sanitize reviewer
       const sanitizedReviewer = reviewer ? {
@@ -283,9 +274,10 @@ function createVerifyEvidenceHandler({
         reviewedAt: reviewer.reviewedAt || null
       } : {};
 
-      // 10. Authoritative Verification Engine with Mandatory Firestore Persistence
-      const ticket = await registerAndVerifyEvidence({
-        authenticatedServerContext,
+      // 9. Flow B Single Atomic Domain Commit (zero intermediate EVIDENCE_VERIFICATION v1 token)
+      const { ticket, legalEvaluationContext } = await commitVerifyEvidenceRoute({
+        authenticatedUid: auth.uid,
+        willId: cleanWillId,
         documentStorageId: cleanStorageId,
         evidenceId: cleanEvidenceId,
         documentMetadata: documentMetadata || {},
@@ -294,18 +286,11 @@ function createVerifyEvidenceHandler({
         parcelId,
         documentVersion: Number(documentVersion) || 1,
         storageGeneration: generation,
+        storageBucket: actualBucketName,
+        serverComputedHash,
         claimedStatutoryFact,
         statutoryAttestationId,
-        documentBytes: fileBytes,
-        db
-      });
-
-      // 11. Issue Authenticated Server Context Token for downstream legal evaluation
-      const legalEvaluationContext = await issueAuthenticatedServerContext({
-        auth,
-        willId: cleanWillId,
-        db,
-        purpose: 'LEGAL_EVALUATION'
+        _isolatedEnv: isolatedEnv
       });
 
       return res.status(200).json({
@@ -314,11 +299,13 @@ function createVerifyEvidenceHandler({
         legalEvaluationContext
       });
     } catch (error) {
+      const code = error.code || (error.message && error.message.startsWith('ERR_') ? error.message.split(':')[0] : 'ERR_VERIFICATION_FAILED');
+      const status = error.statusCode || (code === 'ERR_WILL_NOT_FOUND' ? 404 : (code.startsWith('ERR_FORBIDDEN') || code.includes('REVOKED') || code.includes('MALWARE') ? 403 : 500));
       console.error('[Evidence Verification Error]', error.message);
-      return res.status(500).json({
+      return res.status(status).json({
         success: false,
         error: error.message || 'Evidence verification failed.',
-        blockerCode: 'ERR_VERIFICATION_FAILED'
+        blockerCode: code
       });
     }
   };
