@@ -2,7 +2,13 @@ const { db } = require('./_lib/firebase');
 const { handleCORS, enforcePost, getValidatedCashfreeConfig, verifyAuth, generateRequestId, checkRateLimit } = require('./_lib/middleware');
 const { fetchCreditDocs, applyCreditWrites } = require('./_lib/referral-helpers');
 const { validateVerifyPaymentPayload } = require('./_lib/validation/verifyPaymentSchema');
-const { sendTransactionEmail } = require('./email');
+const emailMailer = require('./email');
+
+function createPaymentTxError(code, message) {
+  const err = new Error(`${code}: ${message}`);
+  err.code = code;
+  return err;
+}
 const { isCashfreeOrderPaymentValid, resolveCashfreeOrderStatus } = require('../functions/cashfreePayment.cjs');
 
 module.exports = async function handler(req, res, testDeps = {}) {
@@ -16,6 +22,7 @@ module.exports = async function handler(req, res, testDeps = {}) {
   const effectiveTestDeps = process.env.NODE_ENV === 'test' && !process.env.VERCEL_ENV ? (testDeps || {}) : {};
   const effectiveDb = effectiveTestDeps.db !== undefined ? effectiveTestDeps.db : db;
   const effectiveFetch = effectiveTestDeps.fetch || fetch;
+  const effectiveSendEmail = effectiveTestDeps.sendTransactionEmail || emailMailer.sendTransactionEmail;
 
   // 1. CORS
   if (handleCORS(req, res)) return res.status(200).end();
@@ -63,9 +70,10 @@ module.exports = async function handler(req, res, testDeps = {}) {
       console.warn(`[Forbidden Access] User ${auth.uid} attempted to access order belonging to ${existingData.uid}`);
       return res.status(403).json({ error: 'Unauthorized: Order belongs to a different user session.' });
     }
+    const isExistingOrderPaid = existingData.status === 'PAID';
     const expectedAmount = Number(existingData.expectedAmount);
-    if (!Number.isFinite(expectedAmount) || expectedAmount < 0 ||
-        Number(existingData.amount) !== expectedAmount || existingData.currency !== 'INR') {
+    if (!isExistingOrderPaid && (!Number.isFinite(expectedAmount) || expectedAmount < 0 ||
+        Number(existingData.amount) !== expectedAmount || existingData.currency !== 'INR')) {
       return res.status(409).json({ error: 'Original order payment terms are invalid.', code: 'ERR_ORDER_TERMS_INVALID' });
     }
 
@@ -87,6 +95,15 @@ module.exports = async function handler(req, res, testDeps = {}) {
       return res.status(response.status || 400).json({ error: 'Payment verification failed. Please try again or contact support.' });
     }
 
+    const cfOrderId = result && typeof result.order_id === 'string' ? result.order_id.trim() : '';
+    if (!cfOrderId || cfOrderId !== orderId) {
+      console.error(`[Cashfree Order Mismatch] requestId=${requestId}, expectedOrderId=${orderId}, cfOrderId=${cfOrderId || 'MISSING'}`);
+      return res.status(409).json({
+        error: 'Gateway order identifier does not match requested order.',
+        code: 'ERR_CASHFREE_ORDER_MISMATCH'
+      });
+    }
+
     // Validate against immutable server-calculated order terms and Cashfree provenance.
     const isPaid = isCashfreeOrderPaymentValid(result, {
       expectedAmount,
@@ -95,38 +112,84 @@ module.exports = async function handler(req, res, testDeps = {}) {
     });
 
     // 7. Atomic Transaction in Firestore
+    let txOutcome = null;
     if (effectiveDb) {
       const admin = require('firebase-admin');
       const orderRef = effectiveDb.collection('orders').doc(orderId);
       const auditLogRef = effectiveDb.collection('auditLogs').doc(orderId);
 
       try {
-        await effectiveDb.runTransaction(async (t) => {
+        txOutcome = await effectiveDb.runTransaction(async (t) => {
           // ── PHASE 1: ALL READS ──────────────────────────────────────────
           const doc = await t.get(orderRef);
           if (!doc.exists) throw new Error('ERR_ORDER_NOT_FOUND');
           const orderDocData = doc.data() || {};
-          if (orderDocData.uid !== auth.uid || Number(orderDocData.expectedAmount) !== expectedAmount ||
-              Number(orderDocData.amount) !== expectedAmount || orderDocData.currency !== 'INR') {
+          if (orderDocData.uid !== auth.uid) {
             throw new Error('ERR_ORDER_TERMS_CHANGED');
           }
-          const creditRedeemed = orderDocData.creditRedeemed || 0;
-          const referredBy = orderDocData.referredBy || null;
-          const alreadyPaidAndSettled = orderDocData.status === 'PAID' &&
-            Number(orderDocData.amount_paid) === expectedAmount &&
-            orderDocData.currency === 'INR' && Boolean(orderDocData.paidAt);
 
-          // SAFEGUARD (Requirement 3): Do not overwrite a previously valid paid order with an invalid result.
-          if (alreadyPaidAndSettled && !isPaid) {
-            console.warn(`[Payment Warning] Preserving existing PAID status for settled order ${orderId} against invalid check.`);
-            return;
+          const storedOrderId = typeof orderDocData.orderId === 'string' ? orderDocData.orderId.trim() : '';
+          const storedCfOrderId = typeof orderDocData.cashfreeOrderId === 'string' ? orderDocData.cashfreeOrderId.trim() : '';
+          const storedCustomerId = typeof orderDocData.cashfreeCustomerId === 'string' ? orderDocData.cashfreeCustomerId.trim() : '';
+          if ((storedOrderId && storedOrderId !== orderId) ||
+              (storedCfOrderId && storedCfOrderId !== orderId) ||
+              (storedCustomerId && storedCustomerId !== auth.uid)) {
+            throw createPaymentTxError(
+              'ERR_ORDER_IDENTITY_MISMATCH',
+              `Stored order identity mismatch for order ${orderId}.`
+            );
           }
 
-          const shouldApplyCredits = isPaid && !alreadyPaidAndSettled;
+          const isExistingPaid = orderDocData.status === 'PAID';
+          const txExpectedAmount = Number(orderDocData.expectedAmount);
+
+          // Validate existing PAID records BEFORE non-PAID term checks so any
+          // invalid currency, missing paidAt, or mismatched amount_paid fails
+          // consistently with ERR_ORDER_SETTLEMENT_INCONSISTENT.
+          if (isExistingPaid) {
+            const hasValidSettledProof =
+              Number.isFinite(txExpectedAmount) && txExpectedAmount >= 0 &&
+              txExpectedAmount === expectedAmount &&
+              Number(orderDocData.amount) === txExpectedAmount &&
+              orderDocData.currency === 'INR' &&
+              Number(orderDocData.amount_paid) === txExpectedAmount &&
+              Boolean(orderDocData.paidAt);
+
+            if (!hasValidSettledProof) {
+              throw createPaymentTxError(
+                'ERR_ORDER_SETTLEMENT_INCONSISTENT',
+                `Existing PAID order ${orderId} lacks consistent settlement evidence.`
+              );
+            }
+
+            if (!isPaid) {
+              console.warn(`[Payment Warning] Preserving existing PAID status for settled order ${orderId} against invalid check.`);
+            }
+            return {
+              orderId,
+              status: 'PAID',
+              is_paid: true,
+              amount: Number(orderDocData.amount_paid),
+              willId: orderDocData.willId || null,
+              evaluationId: orderDocData.evaluationId || null,
+              transitionedToPaid: false,
+              preservedSettledPaid: !isPaid
+            };
+          }
+
+          // Preserve exact existing term protection for non-PAID orders
+          if (!Number.isFinite(txExpectedAmount) || txExpectedAmount < 0 ||
+              txExpectedAmount !== expectedAmount ||
+              Number(orderDocData.amount) !== expectedAmount ||
+              orderDocData.currency !== 'INR') {
+            throw new Error('ERR_ORDER_TERMS_CHANGED');
+          }
+
+          const creditRedeemed = orderDocData.creditRedeemed || 0;
+          const referredBy = orderDocData.referredBy || null;
+          const shouldApplyCredits = Boolean(isPaid);
           const creditParams = { payerUid: auth.uid, referredBy, creditRedeemed, isPaid: shouldApplyCredits };
-          const creditDocs = alreadyPaidAndSettled
-            ? { payerCreditDoc: null, referrerCreditDoc: null }
-            : await fetchCreditDocs(t, effectiveDb, creditParams);
+          const creditDocs = await fetchCreditDocs(t, effectiveDb, creditParams);
           const { payerCreditDoc, referrerCreditDoc } = creditDocs;
 
           // ── PHASE 2: ALL WRITES ─────────────────────────────────────────
@@ -135,21 +198,26 @@ module.exports = async function handler(req, res, testDeps = {}) {
             ? admin.firestore.FieldValue.serverTimestamp()
             : Date.now();
 
+          const cfCustomerId = typeof result?.customer_details?.customer_id === 'string'
+            ? result.customer_details.customer_id.trim()
+            : '';
+          const verifiedCustomerId = cfCustomerId === auth.uid
+            ? auth.uid
+            : (storedCustomerId || null);
+
           t.update(orderRef, {
             status: verifiedStatus,
             amount_paid: Number(result.order_amount),
             currency: result.order_currency,
-            cashfreeOrderId: result.order_id || null,
-            cashfreeCustomerId: result.customer_details?.customer_id || null,
+            cashfreeOrderId: cfOrderId,
+            cashfreeCustomerId: verifiedCustomerId,
             verifiedAt: serverTimestamp,
-            paidAt: isPaid ? (orderDocData.paidAt || serverTimestamp) : null
+            paidAt: isPaid ? serverTimestamp : null
           });
 
-          if (!alreadyPaidAndSettled) {
-            applyCreditWrites(t, effectiveDb, admin, {
-              orderId, ...creditParams, payerCreditDoc, referrerCreditDoc
-            });
-          }
+          applyCreditWrites(t, effectiveDb, admin, {
+            orderId, ...creditParams, payerCreditDoc, referrerCreditDoc
+          });
 
           t.set(auditLogRef, {
             event: isPaid ? 'Payment Success & Verified' : 'Payment Verification Failed',
@@ -160,10 +228,47 @@ module.exports = async function handler(req, res, testDeps = {}) {
             isPaidConfirmed: isPaid,
             timestamp: serverTimestamp
           }, { merge: true });
+
+          return {
+            orderId,
+            status: verifiedStatus,
+            is_paid: isPaid,
+            amount: Number(result.order_amount),
+            willId: orderDocData.willId || null,
+            evaluationId: orderDocData.evaluationId || null,
+            transitionedToPaid: Boolean(isPaid),
+            preservedSettledPaid: false
+          };
         });
 
       } catch (dbError) {
         console.error(`[Firestore Exception] requestId=${requestId}, orderId=${orderId}, error=${dbError.message}`);
+        if (dbError.code === 'ERR_ORDER_SETTLEMENT_INCONSISTENT') {
+          const auditTimestamp = (admin.firestore && admin.firestore.FieldValue && admin.firestore.FieldValue.serverTimestamp)
+            ? admin.firestore.FieldValue.serverTimestamp()
+            : Date.now();
+          await effectiveDb.collection('auditLogs').doc(`settlement_inconsistent_${orderId}`).set({
+            event: 'Inconsistent existing PAID settlement evidence rejected fail-closed',
+            orderId,
+            uid: auth.uid,
+            code: dbError.code,
+            timestamp: auditTimestamp
+          }, { merge: true }).catch((auditError) => {
+            console.error(`[Inconsistent Settlement Audit Failure] orderId=${orderId}, error=${auditError.message}`);
+          });
+          return res.status(409).json({
+            error: 'Existing PAID order settlement evidence is inconsistent. Manual verification is required.',
+            code: 'ERR_ORDER_SETTLEMENT_INCONSISTENT',
+            is_paid: false
+          });
+        }
+        if (dbError.code === 'ERR_ORDER_IDENTITY_MISMATCH') {
+          return res.status(409).json({
+            error: 'Stored order identity does not match requested order.',
+            code: 'ERR_ORDER_IDENTITY_MISMATCH',
+            is_paid: false
+          });
+        }
         if (dbError.code === 'ERR_CREDIT_RESERVATION_MISMATCH') {
           await effectiveDb.collection('auditLogs').doc(`credit_reservation_${orderId}`).set({
             event: 'Referral credit reservation mismatch; payment settlement rejected',
@@ -186,15 +291,22 @@ module.exports = async function handler(req, res, testDeps = {}) {
       }
     }
 
-    console.log(`[Order Verified] requestId=${requestId}, uid=${auth.uid}, orderId=${orderId}, status=${result.order_status}, isPaid=${isPaid}`);
+    if (!txOutcome) {
+      return res.status(503).json({
+        error: 'Payment status could not be safely verified. Please retry verification.',
+        code: 'ERR_PAYMENT_PERSISTENCE_FAILED'
+      });
+    }
+
+    console.log(`[Order Verified] requestId=${requestId}, uid=${auth.uid}, orderId=${orderId}, status=${txOutcome.status}, isPaid=${txOutcome.is_paid}, preservedSettled=${Boolean(txOutcome.preservedSettledPaid)}`);
 
     // 8. Automated Transaction & Thank You Email (Non-blocking)
-    if (isPaid && auth && auth.email) {
-      sendTransactionEmail({
+    if (txOutcome.transitionedToPaid === true && auth && auth.email && typeof effectiveSendEmail === 'function') {
+      effectiveSendEmail({
         to: auth.email,
         name: auth.name || auth.displayName || null,
         orderId: orderId,
-        amount: result.order_amount,
+        amount: txOutcome.amount,
         paidAt: Date.now()
       }).catch((emailErr) => {
         console.warn(`[Automated Mailer Warning] orderId=${orderId}, error=${emailErr.message}`);
@@ -202,12 +314,12 @@ module.exports = async function handler(req, res, testDeps = {}) {
     }
 
     return res.status(200).json({
-      order_id: result.order_id,
-      status: resolveCashfreeOrderStatus(result, isPaid),
-      is_paid: isPaid,
-      amount: result.order_amount,
-      willId: existingData.willId || null,
-      evaluationId: existingData.evaluationId || null
+      order_id: txOutcome.orderId,
+      status: txOutcome.status,
+      is_paid: txOutcome.is_paid,
+      amount: txOutcome.amount,
+      willId: txOutcome.willId,
+      evaluationId: txOutcome.evaluationId
     });
 
   } catch (error) {
