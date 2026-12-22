@@ -12,7 +12,19 @@ service firebase.storage {
 
       allow create: if request.auth != null
                     && request.auth.uid == uid
-                    && resource == null;
+                    && resource == null
+                    && request.resource != null
+                    && request.resource.size > 0
+                    && request.resource.size <= 10 * 1024 * 1024
+                    && request.resource.contentType.matches('^(application/pdf|image/jpeg|image/png)$')
+                    && (
+                      request.resource.metadata == null
+                      || (
+                        (!('userId' in request.resource.metadata) || request.resource.metadata.userId == uid)
+                        && (!('willId' in request.resource.metadata) || request.resource.metadata.willId == willId)
+                        && !request.resource.metadata.keys().hasAny(['malwareScanStatus', 'scanResult', 'scanner', 'scannerId', 'scanTimestamp', 'scannedAt', 'verifiedByServer'])
+                      )
+                    );
 
       allow update, delete: if false;
     }

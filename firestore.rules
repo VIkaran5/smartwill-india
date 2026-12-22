@@ -1,15 +1,47 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    function isValidOwnerValue(val) {
+      return val is string && val.size() > 0 && val.size() <= 128;
+    }
+
+    function fieldMatchesOrAbsent(data, field, uid) {
+      return !(field in data) || data[field] == null || data[field] == '' || data[field] == uid;
+    }
+
+    // CF-10: Fail closed unless at least one owner field identifies uid and all present owner fields agree.
+    function isAgreedWillOwner(data, uid) {
+      return isValidOwnerValue(uid)
+        && data != null
+        && (
+          ('userId' in data && isValidOwnerValue(data.userId))
+          || ('uid' in data && isValidOwnerValue(data.uid))
+          || ('ownerId' in data && isValidOwnerValue(data.ownerId))
+          || ('ownerUid' in data && isValidOwnerValue(data.ownerUid))
+        )
+        && fieldMatchesOrAbsent(data, 'userId', uid)
+        && fieldMatchesOrAbsent(data, 'uid', uid)
+        && fieldMatchesOrAbsent(data, 'ownerId', uid)
+        && fieldMatchesOrAbsent(data, 'ownerUid', uid);
+    }
     
-    // User profile documents (Server-authoritative for referredBy)
+    // User profile documents (Server-authoritative for referredBy and referredAt)
     match /users/{userId} {
       allow read: if request.auth != null && request.auth.uid == userId;
       allow create: if request.auth != null && request.auth.uid == userId
         && request.resource.data.keys().hasOnly(['fullName', 'email', 'photoURL', 'updatedAt']);
       allow update: if request.auth != null && request.auth.uid == userId
-        && request.resource.data.keys().hasOnly(['fullName', 'email', 'photoURL', 'updatedAt', 'referredBy'])
-        && !('referredBy' in request.resource.data.diff(resource.data).affectedKeys());
+        && request.resource.data.keys().hasOnly([
+          'fullName',
+          'email',
+          'photoURL',
+          'updatedAt',
+          'referredBy',
+          'referredAt'
+        ])
+        && !('referredBy' in request.resource.data.diff(resource.data).affectedKeys())
+        && !('referredAt' in request.resource.data.diff(resource.data).affectedKeys());
       allow delete: if false;
     }
 
@@ -24,24 +56,38 @@ service cloud.firestore {
       allow read, write: if request.auth != null && request.auth.uid == userId;
     }
 
-    // Wills collection
+    // Wills collection (Server admin write only via INIT_WILL_SHELL / Phase B; client write & collection listing strictly barred)
     match /wills/{willId} {
-      // Users can only read their own will documents
-      allow read: if request.auth != null && request.auth.uid == resource.data.userId;
-      // Users can create/write their own will documents
-      allow create: if request.auth != null && request.auth.uid == request.resource.data.userId;
-      allow update, delete: if request.auth != null && request.auth.uid == resource.data.userId;
+      // Users can only fetch individual will documents by ID when all owner fields agree
+      allow get: if request.auth != null
+        && isAgreedWillOwner(resource.data, request.auth.uid);
+      allow list: if false;
+      allow write: if false;
 
       // Evidence records subcollection (Server admin / Cloud Functions write only; client write strictly barred)
       match /evidence/{evidenceId} {
-        allow read: if request.auth != null && request.auth.uid == get(/databases/$(database)/documents/wills/$(willId)).data.userId;
+        allow read: if request.auth != null
+          && isAgreedWillOwner(get(/databases/$(database)/documents/wills/$(willId)).data, request.auth.uid);
         allow write: if false;
       }
 
       // Evidence uploads registration subcollection (Server admin / Cloud Functions write only)
       match /evidenceUploads/{uploadId} {
-        allow read: if request.auth != null && request.auth.uid == get(/databases/$(database)/documents/wills/$(willId)).data.userId;
+        allow read: if request.auth != null
+          && isAgreedWillOwner(get(/databases/$(database)/documents/wills/$(willId)).data, request.auth.uid);
         allow write: if false;
+      }
+
+      // Legal evaluations subcollection (Read-only for verified Will owner, Server admin write only)
+      match /evaluations/{evaluationId} {
+        allow read: if request.auth != null
+          && isAgreedWillOwner(get(/databases/$(database)/documents/wills/$(willId)).data, request.auth.uid);
+        allow write: if false;
+      }
+
+      // Issuances subcollection (Server admin / Cloud Functions only)
+      match /issuances/{jti} {
+        allow read, write: if false;
       }
     }
 
@@ -66,6 +112,46 @@ service cloud.firestore {
       allow read: if request.auth != null && request.auth.uid == resource.data.uid;
     }
     
+    // Authorized dispatchers registry (CF-07: Server admin only)
+    match /authorizedDispatchers/{dispatcherId} {
+      allow read, write: if false;
+    }
+
+    // Authorized governance admins registry (Track 1 Rev16 §2: Server admin only)
+    match /authorizedGovernanceAdmins/{adminId} {
+      allow read, write: if false;
+    }
+
+    // Trusted server malware scanners registry (Track 1 Rev16 §3: Server admin only)
+    match /trustedScanners/{scannerId} {
+      allow read, write: if false;
+    }
+
+    // Evidence review assignments (CF-07: Server admin only)
+    match /evidenceReviewAssignments/{assignmentId} {
+      allow read, write: if false;
+    }
+
+    // Evidence signing keys & retirement tombstones (CF-06: Server admin only)
+    match /evidenceSigningKeys/{keyVersion} {
+      allow read, write: if false;
+    }
+
+    // Single-use server context tokens (F2/CF-03: Server admin only)
+    match /serverContextTokens/{jti} {
+      allow read, write: if false;
+    }
+
+    // Evidence tickets collection (CF-12: Server admin only)
+    match /evidenceTickets/{ticketId} {
+      allow read, write: if false;
+    }
+
+    // Evidence audit logs collection (CF-15: Server admin only)
+    match /evidenceAuditLogs/{logId} {
+      allow read, write: if false;
+    }
+
     // Audit logs collection (backend admin only)
     match /auditLogs/{logId} {
       allow read, write: if false;

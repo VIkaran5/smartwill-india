@@ -2,11 +2,13 @@
   "name": "functions",
   "description": "Cloud Functions for Firebase",
   "scripts": {
-    "serve": "firebase emulators:start --only functions",
-    "shell": "firebase functions:shell",
+    "serve": "node ../scripts/firebase-safe.cjs --target=dev -- emulators:start --only functions",
+    "shell": "node -e \"console.error('ERR_FORBIDDEN_FIREBASE_COMMAND: Interactive functions shell is blocked under emulator-only dev policy. Use npm run serve.'); process.exit(1)\"",
     "start": "npm run shell",
-    "deploy": "firebase deploy --only functions",
-    "logs": "firebase functions:log"
+    "deploy": "node -e \"console.error('ERR_UNSAFE_FIREBASE_DEPLOY: Direct functions deploy is blocked. Use root npm run deploy:functions:staging or npm run deploy:functions:production.'); process.exit(1)\"",
+    "logs": "node -e \"console.error('ERR_FIREBASE_TARGET_REQUIRED: Bare logs command is blocked. Use logs:staging or logs:production.'); process.exit(1)\"",
+    "logs:staging": "node ../scripts/firebase-safe.cjs --target=staging -- functions:log",
+    "logs:production": "node ../scripts/firebase-safe.cjs --target=production -- functions:log"
   },
   "engines": {
     "node": "22"
