@@ -12,11 +12,52 @@ export function getDeviceId() {
 }
 
 
+const SUPPORTED_LANGS = new Set(['en', 'te', 'hi']);
+const PLAIN_PROTOTYPE_BLOCKED = new Set(['__proto__', 'constructor', 'prototype']);
+
+const GOA_PERSONAL_TRIGGER_BOOL_KEYS = Object.freeze([
+  'parentsPortugueseRegime',
+  'parentsCivilCode1867',
+  'parentsRestOfIndiaGoverned',
+  'parentsGovernedByRestOfIndiaLaw',
+  'fatherPortugueseRegime',
+  'motherPortugueseRegime',
+  'pre1961PortugueseRegime',
+  'hasGoaAncestryClaim',
+  'hasGoaProperty',
+  'isConsularOrDiplomaticPosting',
+  'isTemporaryMilitaryPosting',
+  'isGovernmentPosting',
+  'statutoryElectionClauseD',
+  'statutoryElectionGoa',
+  'tenYearResidencyClaim',
+  'marriageToGoanClaim',
+  'isAdopted',
+  'isDamanOrDiuConnection'
+]);
+
+const PERSONAL_EVIDENCE_OBJECT_KEYS = Object.freeze([
+  'clauseAEvidence',
+  'clauseBEvidence',
+  'clauseCEvidence',
+  'clauseDEvidence',
+  'clauseEEvidence',
+  'clauseFEvidence',
+  'clauseGEvidence',
+  'parentsRestOfIndiaEvidence',
+  'pre1961Evidence',
+  'jurisdictionEvidence'
+]);
+
 const ASSET_DETAIL_FIELDS = Object.freeze({
   'Bank Account / FD': ['bankName', 'accType', 'last4', 'branch', 'legacyDesc'],
   'Bank Account': ['bankName', 'accType', 'last4', 'branch', 'legacyDesc'],
   Bank: ['bankName', 'accType', 'last4', 'branch', 'legacyDesc'],
-  'Property / Land': ['propType', 'unitNo', 'flatNo', 'locality', 'city', 'surveyNo', 'ownershipShare', 'titleDocType', 'registrationNumber', 'subRegistrarOffice', 'registrationDate', 'legacyDesc'],
+  'Property / Land': [
+    'propType', 'unitNo', 'flatNo', 'locality', 'city', 'surveyNo', 'ownershipShare',
+    'titleDocType', 'registrationNumber', 'subRegistrarOffice', 'registrationDate', 'legacyDesc',
+    'boundaries', 'isInherited', 'hasPartitionDeed', 'isAllottedToTestator', 'partitionDetails'
+  ],
   'Mutual Funds / Stocks': ['platform', 'clientId', 'legacyDesc'],
   'Gold / Jewelry': ['weight', 'location', 'legacyDesc'],
   'Insurance Policy': ['provider', 'policyType', 'policyNo', 'legacyDesc'],
@@ -24,13 +65,75 @@ const ASSET_DETAIL_FIELDS = Object.freeze({
   'Other Asset': ['assetName', 'title', 'details', 'legacyDesc']
 });
 
+const ASSET_BOOL_FLAGS = Object.freeze([
+  'isInherited',
+  'isPartitioned',
+  'hasRegisteredPartitionDeed',
+  'hasPartitionDeed',
+  'isAllottedToTestator',
+  'hasIncommunicabilityClause'
+]);
+
+const ASSET_STRING_TITLE_FIELDS = Object.freeze([
+  'titleDocType',
+  'registrationNumber',
+  'subRegistrarOffice',
+  'registrationDate',
+  'surveyNo'
+]);
+
+function isPlainRecord(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function sanitizePlainValue(value, depth = 0, seen = new WeakSet()) {
+  if (depth > 10) return undefined;
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
+  if (Array.isArray(value)) {
+    if (seen.has(value)) return undefined;
+    seen.add(value);
+    const arr = value
+      .map(item => sanitizePlainValue(item, depth + 1, seen))
+      .filter(item => item !== undefined);
+    seen.delete(value);
+    return arr;
+  }
+  if (isPlainRecord(value)) {
+    if (seen.has(value)) return undefined;
+    seen.add(value);
+    const out = {};
+    for (const key of Object.keys(value)) {
+      if (PLAIN_PROTOTYPE_BLOCKED.has(key)) continue;
+      const sanitized = sanitizePlainValue(value[key], depth + 1, seen);
+      if (sanitized !== undefined) out[key] = sanitized;
+    }
+    seen.delete(value);
+    return out;
+  }
+  return undefined;
+}
+
 function cleanAssetDetails(type, details) {
-  if (!details || typeof details !== 'object' || Array.isArray(details)) return undefined;
+  if (!isPlainRecord(details)) return undefined;
   const allowed = ASSET_DETAIL_FIELDS[type];
   if (!allowed) return undefined;
   const clean = {};
   for (const field of allowed) {
-    if (Object.prototype.hasOwnProperty.call(details, field)) clean[field] = details[field];
+    if (!Object.prototype.hasOwnProperty.call(details, field)) continue;
+    const raw = details[field];
+    if (field === 'isInherited' || field === 'hasPartitionDeed' || field === 'isAllottedToTestator') {
+      if (typeof raw === 'boolean') clean[field] = raw;
+      continue;
+    }
+    if (field === 'partitionDetails' || field === 'boundaries') {
+      if (typeof raw === 'string') clean[field] = raw;
+      else if (isPlainRecord(raw)) clean[field] = sanitizePlainValue(raw);
+      continue;
+    }
+    clean[field] = raw;
   }
   return clean;
 }
@@ -52,32 +155,49 @@ function cleanAssetAllocations(allocations) {
 export function serializeDraft(state) {
   if (!state) return null;
 
+  const rawPersonal = isPlainRecord(state.personal) ? state.personal : {};
   const cleanPersonal = {
-    fullName: state.personal?.fullName || '',
-    fatherName: state.personal?.fatherName || '',
-    dob: state.personal?.dob || '',
-    gender: state.personal?.gender || 'Male',
-    religion: state.personal?.religion || 'Hindu',
-    govtIdType: state.personal?.govtIdType || 'PAN Card',
-    govtIdDigits: state.personal?.govtIdDigits || '',
-    phone: state.personal?.phone || '',
-    email: state.personal?.email || '',
-    addressLine1: state.personal?.addressLine1 || '',
-    addressCity: state.personal?.addressCity || '',
-    addressState: state.personal?.addressState || '',
-    addressPincode: state.personal?.addressPincode || '',
-    pincode: state.personal?.pincode || state.personal?.addressPincode || '',
-    pob: state.personal?.pob || state.personal?.placeOfBirth || '',
-    motherName: state.personal?.motherName || '',
-    occupation: state.personal?.occupation || '',
-    maritalStatus: state.personal?.maritalStatus || state.familyStructure?.maritalStatus || '',
-    age: state.personal?.age !== undefined && state.personal?.age !== '' ? state.personal.age : ''
+    fullName: rawPersonal.fullName || '',
+    fatherName: rawPersonal.fatherName || '',
+    dob: rawPersonal.dob || '',
+    gender: typeof rawPersonal.gender === 'string' ? rawPersonal.gender : '',
+    religion: typeof rawPersonal.religion === 'string' ? rawPersonal.religion : '',
+    govtIdType: rawPersonal.govtIdType || 'PAN Card',
+    govtIdDigits: rawPersonal.govtIdDigits || '',
+    phone: rawPersonal.phone || '',
+    email: rawPersonal.email || '',
+    addressLine1: rawPersonal.addressLine1 || '',
+    addressCity: rawPersonal.addressCity || '',
+    addressState: rawPersonal.addressState || '',
+    addressPincode: rawPersonal.addressPincode || '',
+    pincode: rawPersonal.pincode || rawPersonal.addressPincode || '',
+    pob: rawPersonal.pob || rawPersonal.placeOfBirth || '',
+    motherName: rawPersonal.motherName || '',
+    occupation: rawPersonal.occupation || '',
+    maritalStatus: rawPersonal.maritalStatus || state.familyStructure?.maritalStatus || '',
+    age: rawPersonal.age !== undefined && rawPersonal.age !== '' ? rawPersonal.age : ''
   };
+  for (const uiStrKey of ['countryCode', 'localPhone', 'pincodeStatus', 'addressLine2']) {
+    if (typeof rawPersonal[uiStrKey] === 'string') {
+      cleanPersonal[uiStrKey] = rawPersonal[uiStrKey];
+    }
+  }
+  for (const triggerKey of GOA_PERSONAL_TRIGGER_BOOL_KEYS) {
+    if (typeof rawPersonal[triggerKey] === 'boolean') {
+      cleanPersonal[triggerKey] = rawPersonal[triggerKey];
+    }
+  }
+  for (const evKey of PERSONAL_EVIDENCE_OBJECT_KEYS) {
+    if (isPlainRecord(rawPersonal[evKey])) {
+      const sanitizedEvidence = sanitizePlainValue(rawPersonal[evKey]);
+      if (sanitizedEvidence) cleanPersonal[evKey] = sanitizedEvidence;
+    }
+  }
 
   const cleanAssets = Array.isArray(state.assets) ? state.assets.map(a => {
     const type = a.type || 'Bank Account / FD';
     const details = cleanAssetDetails(type, a.details);
-    return {
+    const cleaned = {
       id: a.id,
       type,
       desc: a.desc || '',
@@ -86,6 +206,13 @@ export function serializeDraft(state) {
       ...(details !== undefined ? { details } : {}),
       allocations: cleanAssetAllocations(a.allocations)
     };
+    for (const boolKey of ASSET_BOOL_FLAGS) {
+      if (typeof a[boolKey] === 'boolean') cleaned[boolKey] = a[boolKey];
+    }
+    for (const strKey of ASSET_STRING_TITLE_FIELDS) {
+      if (typeof a[strKey] === 'string') cleaned[strKey] = a[strKey];
+    }
+    return cleaned;
   }) : [];
 
   const cleanBeneficiaries = Array.isArray(state.beneficiaries) ? state.beneficiaries.map(b => ({
@@ -157,6 +284,17 @@ export function serializeDraft(state) {
     ...(item.dispensationEvidenceReference !== undefined ? { dispensationEvidenceReference: item.dispensationEvidenceReference } : {})
   })) : [];
 
+  const cleanMatrimonial = isPlainRecord(state.matrimonial) ? sanitizePlainValue(state.matrimonial) : undefined;
+  const cleanAssetInventoryDeclaration = isPlainRecord(state.assetInventoryDeclaration)
+    ? sanitizePlainValue(state.assetInventoryDeclaration) : undefined;
+  const cleanResiduary = isPlainRecord(state.residuary) ? sanitizePlainValue(state.residuary) : undefined;
+  const cleanWitnesses = Array.isArray(state.witnesses)
+    ? state.witnesses.filter(isPlainRecord).map(item => sanitizePlainValue(item)).filter(Boolean)
+    : undefined;
+  const cleanNotes = typeof state.notes === 'string' ? state.notes.slice(0, 2000) : undefined;
+  const cleanDeclarationAccepted = typeof state.declarationAccepted === 'boolean' ? state.declarationAccepted : undefined;
+  const cleanLang = typeof state.lang === 'string' && SUPPORTED_LANGS.has(state.lang) ? state.lang : undefined;
+
   const payload = {
     schemaVersion: CURRENT_SCHEMA_VERSION,
     draftVersion: (state.draftVersion || 0) + 1,
@@ -168,13 +306,20 @@ export function serializeDraft(state) {
     assets: cleanAssets,
     beneficiaries: cleanBeneficiaries,
     ...(cleanFamilyStructure ? { familyStructure: cleanFamilyStructure } : {}),
+    ...(cleanMatrimonial !== undefined ? { matrimonial: cleanMatrimonial } : {}),
+    ...(cleanAssetInventoryDeclaration !== undefined ? { assetInventoryDeclaration: cleanAssetInventoryDeclaration } : {}),
     collations: cleanCollations,
     hasNoCollationsDeclared: state.hasNoCollationsDeclared ?? null,
     debts: cleanDebts,
     hasNoEnforceableDebtsDeclared: state.hasNoEnforceableDebtsDeclared ?? null,
     lifetimeGifts: cleanLifetimeGifts,
     hasNoLifetimeGiftsDeclared: state.hasNoLifetimeGiftsDeclared ?? null,
-    executor: cleanExecutor
+    ...(cleanResiduary !== undefined ? { residuary: cleanResiduary } : {}),
+    executor: cleanExecutor,
+    ...(cleanWitnesses !== undefined ? { witnesses: cleanWitnesses } : {}),
+    ...(cleanNotes !== undefined ? { notes: cleanNotes } : {}),
+    ...(cleanDeclarationAccepted !== undefined ? { declarationAccepted: cleanDeclarationAccepted } : {}),
+    ...(cleanLang !== undefined ? { lang: cleanLang } : {})
   };
 
   payload.contentHash = hashDraft(payload);
@@ -190,12 +335,19 @@ export function hashDraft(payload) {
     e: payload.executor
   };
   if (payload.familyStructure !== undefined) hashPayload.f = payload.familyStructure;
+  if (payload.matrimonial !== undefined) hashPayload.m = payload.matrimonial;
+  if (payload.assetInventoryDeclaration !== undefined) hashPayload.ai = payload.assetInventoryDeclaration;
   if (payload.collations !== undefined) hashPayload.c = payload.collations;
   if (payload.hasNoCollationsDeclared !== undefined) hashPayload.n = payload.hasNoCollationsDeclared;
   if (payload.debts !== undefined) hashPayload.d = payload.debts;
   if (payload.hasNoEnforceableDebtsDeclared !== undefined) hashPayload.nd = payload.hasNoEnforceableDebtsDeclared;
   if (payload.lifetimeGifts !== undefined) hashPayload.g = payload.lifetimeGifts;
   if (payload.hasNoLifetimeGiftsDeclared !== undefined) hashPayload.ng = payload.hasNoLifetimeGiftsDeclared;
+  if (payload.residuary !== undefined) hashPayload.r = payload.residuary;
+  if (payload.witnesses !== undefined) hashPayload.w = payload.witnesses;
+  if (payload.notes !== undefined) hashPayload.nt = payload.notes;
+  if (payload.declarationAccepted !== undefined) hashPayload.da = payload.declarationAccepted;
+  if (payload.lang !== undefined) hashPayload.l = payload.lang;
   const str = JSON.stringify(hashPayload);
   let hash = 0;
   for (let i = 0; i < str.length; i++) {
@@ -290,6 +442,12 @@ export function migrateDraft(rawDraft) {
   if (!Array.isArray(draft.collations)) draft.collations = [];
   if (!Array.isArray(draft.debts)) draft.debts = [];
   if (!Array.isArray(draft.lifetimeGifts)) draft.lifetimeGifts = [];
+  if (Object.prototype.hasOwnProperty.call(draft, 'lang') && !SUPPORTED_LANGS.has(draft.lang)) {
+    delete draft.lang;
+  }
+  if (Object.prototype.hasOwnProperty.call(draft, 'declarationAccepted') && typeof draft.declarationAccepted !== 'boolean') {
+    draft.declarationAccepted = draft.declarationAccepted === true;
+  }
 
   // Declarations must be strict boolean or null:
   if (typeof draft.hasNoEnforceableDebtsDeclared !== 'boolean') draft.hasNoEnforceableDebtsDeclared = null;

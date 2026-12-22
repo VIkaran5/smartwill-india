@@ -21,6 +21,58 @@ let syncStatus = 'local'; // 'synced' | 'syncing' | 'offline' | 'failed' | 'loca
 let cloudSyncListenersAttached = false;
 
 const QUEUE_KEY = 'smartwill_sync_queue';
+const SUPPORTED_LANGS = new Set(['en', 'te', 'hi']);
+
+function isPlainRecord(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Maps a migrated remote draft into the exact editable store patch, omitting
+ * server-authoritative evaluation metadata and preserving all WP2-approved fields.
+ */
+function buildRemoteStatePatch(migratedRemote, { userId, targetStep, updatedAtClient, draftVersion, includeEmptyFamilyDefaults = false }) {
+  return {
+    ...(userId ? { userId } : {}),
+    currentStep: targetStep,
+    ...(updatedAtClient > 0 ? { updatedAtClient } : {}),
+    ...(draftVersion > 0 ? { draftVersion } : {}),
+    personal: migratedRemote.personal || {},
+    assets: migratedRemote.assets || [],
+    beneficiaries: migratedRemote.beneficiaries || [],
+    executor: migratedRemote.executor || {},
+    ...(includeEmptyFamilyDefaults
+      ? { familyStructure: migratedRemote.familyStructure || { children: [] } }
+      : (migratedRemote.familyStructure ? { familyStructure: migratedRemote.familyStructure } : {})),
+    ...(isPlainRecord(migratedRemote.matrimonial) ? { matrimonial: migratedRemote.matrimonial } : {}),
+    ...(isPlainRecord(migratedRemote.assetInventoryDeclaration) ? { assetInventoryDeclaration: migratedRemote.assetInventoryDeclaration } : {}),
+    ...(includeEmptyFamilyDefaults
+      ? { collations: Array.isArray(migratedRemote.collations) ? migratedRemote.collations : [] }
+      : (Array.isArray(migratedRemote.collations) ? { collations: migratedRemote.collations } : {})),
+    ...(includeEmptyFamilyDefaults
+      ? { hasNoCollationsDeclared: migratedRemote.hasNoCollationsDeclared ?? null }
+      : (migratedRemote.hasNoCollationsDeclared !== undefined ? { hasNoCollationsDeclared: migratedRemote.hasNoCollationsDeclared } : {})),
+    ...(includeEmptyFamilyDefaults
+      ? { debts: Array.isArray(migratedRemote.debts) ? migratedRemote.debts : [] }
+      : (Array.isArray(migratedRemote.debts) ? { debts: migratedRemote.debts } : {})),
+    ...(includeEmptyFamilyDefaults
+      ? { hasNoEnforceableDebtsDeclared: migratedRemote.hasNoEnforceableDebtsDeclared ?? null }
+      : (migratedRemote.hasNoEnforceableDebtsDeclared !== undefined ? { hasNoEnforceableDebtsDeclared: migratedRemote.hasNoEnforceableDebtsDeclared } : {})),
+    ...(includeEmptyFamilyDefaults
+      ? { lifetimeGifts: Array.isArray(migratedRemote.lifetimeGifts) ? migratedRemote.lifetimeGifts : [] }
+      : (Array.isArray(migratedRemote.lifetimeGifts) ? { lifetimeGifts: migratedRemote.lifetimeGifts } : {})),
+    ...(includeEmptyFamilyDefaults
+      ? { hasNoLifetimeGiftsDeclared: migratedRemote.hasNoLifetimeGiftsDeclared ?? null }
+      : (migratedRemote.hasNoLifetimeGiftsDeclared !== undefined ? { hasNoLifetimeGiftsDeclared: migratedRemote.hasNoLifetimeGiftsDeclared } : {})),
+    ...(isPlainRecord(migratedRemote.residuary) ? { residuary: migratedRemote.residuary } : {}),
+    ...(Array.isArray(migratedRemote.witnesses) ? { witnesses: migratedRemote.witnesses } : {}),
+    ...(typeof migratedRemote.notes === 'string' ? { notes: migratedRemote.notes } : {}),
+    ...(typeof migratedRemote.declarationAccepted === 'boolean' ? { declarationAccepted: migratedRemote.declarationAccepted } : {}),
+    ...(typeof migratedRemote.lang === 'string' && SUPPORTED_LANGS.has(migratedRemote.lang) ? { lang: migratedRemote.lang } : {})
+  };
+}
 
 export function initCloudSync(db) {
   firestoreDb = db;
@@ -143,23 +195,13 @@ export function initUserSync(user) {
         const targetStep = hasLocalData
           ? Math.max(Number(localState?.currentStep || 1), Number(migratedRemote.currentStep || 1))
           : Number(migratedRemote.currentStep || 1);
-        updateState({
+        updateState(buildRemoteStatePatch(migratedRemote, {
           userId: user.uid,
-          currentStep: targetStep,
+          targetStep,
           updatedAtClient: remoteTime,
           draftVersion: remoteVersion,
-          personal: migratedRemote.personal || {},
-          assets: migratedRemote.assets || [],
-          beneficiaries: migratedRemote.beneficiaries || [],
-          executor: migratedRemote.executor || {},
-          ...(migratedRemote.familyStructure ? { familyStructure: migratedRemote.familyStructure } : {}),
-          ...(Array.isArray(migratedRemote.collations) ? { collations: migratedRemote.collations } : {}),
-          ...(migratedRemote.hasNoCollationsDeclared !== undefined ? { hasNoCollationsDeclared: migratedRemote.hasNoCollationsDeclared } : {}),
-          ...(Array.isArray(migratedRemote.debts) ? { debts: migratedRemote.debts } : {}),
-          ...(migratedRemote.hasNoEnforceableDebtsDeclared !== undefined ? { hasNoEnforceableDebtsDeclared: migratedRemote.hasNoEnforceableDebtsDeclared } : {}),
-          ...(Array.isArray(migratedRemote.lifetimeGifts) ? { lifetimeGifts: migratedRemote.lifetimeGifts } : {}),
-          ...(migratedRemote.hasNoLifetimeGiftsDeclared !== undefined ? { hasNoLifetimeGiftsDeclared: migratedRemote.hasNoLifetimeGiftsDeclared } : {})
-        }, true);
+          includeEmptyFamilyDefaults: false
+        }), true);
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('smartwill_draft_rehydrated', {
             detail: { state: getState() }
@@ -361,23 +403,13 @@ export function applyRemoteDraftUpdate(remoteData, localState = getState()) {
   isApplyingRemoteUpdate = true;
   try {
     const targetStep = Math.max(Number(localState?.currentStep || 1), Number(migratedRemote.currentStep || 1));
-    updateState({
-      ...(remoteUid ? { userId: remoteUid } : {}),
-      currentStep: targetStep,
-      ...(remoteTime > 0 ? { updatedAtClient: remoteTime } : {}),
-      ...(remoteVersion > 0 ? { draftVersion: remoteVersion } : {}),
-      personal: migratedRemote.personal || {},
-      assets: migratedRemote.assets || [],
-      beneficiaries: migratedRemote.beneficiaries || [],
-      executor: migratedRemote.executor || {},
-      familyStructure: migratedRemote.familyStructure || { children: [] },
-      collations: Array.isArray(migratedRemote.collations) ? migratedRemote.collations : [],
-      hasNoCollationsDeclared: migratedRemote.hasNoCollationsDeclared ?? null,
-      debts: Array.isArray(migratedRemote.debts) ? migratedRemote.debts : [],
-      hasNoEnforceableDebtsDeclared: migratedRemote.hasNoEnforceableDebtsDeclared ?? null,
-      lifetimeGifts: Array.isArray(migratedRemote.lifetimeGifts) ? migratedRemote.lifetimeGifts : [],
-      hasNoLifetimeGiftsDeclared: migratedRemote.hasNoLifetimeGiftsDeclared ?? null
-    }, true);
+    updateState(buildRemoteStatePatch(migratedRemote, {
+      userId: remoteUid,
+      targetStep,
+      updatedAtClient: remoteTime,
+      draftVersion: remoteVersion,
+      includeEmptyFamilyDefaults: true
+    }), true);
     lastSyncedHash = migratedRemote.contentHash || hashDraft(migratedRemote);
     setSyncStatus('synced');
     return getState();
