@@ -33,6 +33,330 @@ import {
 } from './pdfLayoutEngine.js';
 
 /**
+ * CP1252 / WinAnsi-safe punctuation outside ISO-8859-1 that jsPDF standard
+ * Helvetica encodes directly to single-byte CP1252 values.
+ */
+const WINANSI_CP1252_PUNCTUATION = new Set([
+  0x2013, // en dash
+  0x2014, // em dash
+  0x2018, // left single quote
+  0x2019, // right single quote
+  0x201C, // left double quote
+  0x201D, // right double quote
+  0x2022, // bullet
+  0x2026, // ellipsis
+  0x20AC, // euro sign
+  0x2122  // trademark
+]);
+
+const WINANSI_TEXT_SINK_METHODS = ['text', 'splitTextToSize', 'getTextWidth'];
+
+export const GOA_PDF_LAYOUT_CONSTANTS = Object.freeze({
+  contentTop: 38,
+  contentBottom: 253,
+  watermarkBaselineY: 10,
+  titleHeight: 10.5,
+  titleSpacingAfter: 2.5,
+  titleSubtitleOffsetY: 6.0,
+  titleColor: Object.freeze([15, 23, 42]),
+  topSignatureOffsetMm: 6.5,
+  topSignatureMinY: 16
+});
+
+export function computeGoaTopSigY(firstLineY = GOA_PDF_LAYOUT_CONSTANTS.contentTop) {
+  const baseline = Number(firstLineY);
+  const effectiveFirstLine = Number.isFinite(baseline) && baseline > 0
+    ? baseline
+    : GOA_PDF_LAYOUT_CONSTANTS.contentTop;
+  return Math.max(
+    GOA_PDF_LAYOUT_CONSTANTS.topSignatureMinY,
+    effectiveFirstLine - GOA_PDF_LAYOUT_CONSTANTS.topSignatureOffsetMm
+  );
+}
+
+export function createGoaTitleBlock() {
+  return new CustomRenderBlock((guardedDoc, x, y, width, context) => {
+    const centerX = x + (width / 2);
+    const [r, g, b] = GOA_PDF_LAYOUT_CONSTANTS.titleColor;
+    guardedDoc.setFont("helvetica", "bold");
+    guardedDoc.setFontSize(10.5);
+    guardedDoc.setTextColor(r, g, b);
+    guardedDoc.text("LAST WILL AND TESTAMENT", centerX, y, { align: "center" });
+
+    guardedDoc.setFont("helvetica", "normal");
+    guardedDoc.setFontSize(8.0);
+    guardedDoc.setTextColor(r, g, b);
+    guardedDoc.text("(Formal Printed Open Will under Section 333 of Goa Act 23 of 2016)", centerX, y + GOA_PDF_LAYOUT_CONSTANTS.titleSubtitleOffsetY, { align: "center" });
+
+    if (context && typeof context.recordLine === 'function') {
+      context.recordLine(y);
+      context.recordLine(y + GOA_PDF_LAYOUT_CONSTANTS.titleHeight);
+    }
+  }, GOA_PDF_LAYOUT_CONSTANTS.titleHeight, {
+    type: 'TitleBlock',
+    enforceBounds: true,
+    spacingAfter: GOA_PDF_LAYOUT_CONSTANTS.titleSpacingAfter
+  });
+}
+
+function createUnsupportedCharError(cp, field) {
+  const hex = cp.toString(16).toUpperCase().padStart(4, '0');
+  const err = new Error(`ERR_PDF_UNSUPPORTED_CHARACTER: Unsupported character U+${hex} in field "${field}".`);
+  err.code = 'ERR_PDF_UNSUPPORTED_CHARACTER';
+  err.field = field;
+  err.codePoint = `U+${hex}`;
+  return err;
+}
+
+/**
+ * Normalizes deterministic symbols/whitespace for Helvetica WinAnsi output.
+ * Strict by default (allowFallback: false): any character outside the verified
+ * WinAnsi/CP1252 subset fails closed with ERR_PDF_UNSUPPORTED_CHARACTER.
+ * Preserves U+00A0 (NBSP) verbatim and keeps Layer 1 + Layer 2 idempotent.
+ */
+export function sanitizeGoaPdfWinAnsiText(value, options = {}) {
+  if (value === null || value === undefined) return '';
+  const { allowFallback = false, field = 'pdf_text' } = options;
+
+  const normalized = String(value)
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .replace(/\t/g, ' ')
+    .replace(/[\u00AD\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\u20B9[ \t\u00A0]*/g, 'Rs.\u00A0')
+    .replace(/\u20A8[ \t\u00A0]*/g, 'Rs.\u00A0')
+    .replace(/\u2212/g, '-')
+    .replace(/\u2264/g, '<=')
+    .replace(/\u2265/g, '>=');
+
+  let out = '';
+  for (const ch of normalized) {
+    const cp = ch.codePointAt(0);
+    if (
+      cp === 0x0A ||
+      (cp >= 0x20 && cp <= 0x7E) ||
+      (cp >= 0xA0 && cp <= 0xAC) ||
+      (cp >= 0xAE && cp <= 0xFF) ||
+      WINANSI_CP1252_PUNCTUATION.has(cp)
+    ) {
+      out += ch;
+      continue;
+    }
+    if (!allowFallback) {
+      throw createUnsupportedCharError(cp, field);
+    }
+    if (cp < 0x20 || (cp >= 0x7F && cp <= 0x9F)) {
+      continue;
+    }
+    const decomposed = ch.normalize('NFKD').replace(/[\u0300-\u036F]/g, '');
+    let asciiFallback = '';
+    for (const dch of decomposed) {
+      const dcp = dch.codePointAt(0);
+      if (dcp >= 0x20 && dcp <= 0x7E) asciiFallback += dch;
+    }
+    out += asciiFallback || '?';
+  }
+  return out;
+}
+
+function validateNestedWinAnsiStrings(value, basePath, seen = new Set()) {
+  if (typeof value === 'string') {
+    sanitizeGoaPdfWinAnsiText(value, { allowFallback: false, field: basePath });
+    return;
+  }
+  if (!value || typeof value !== 'object' || seen.has(value)) return;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    value.forEach((item, idx) => validateNestedWinAnsiStrings(item, `${basePath}[${idx}]`, seen));
+    return;
+  }
+  for (const [, val] of Object.entries(value)) {
+    validateNestedWinAnsiStrings(val, `${basePath}.<key>`, seen);
+  }
+}
+
+export function assertWinAnsiDynamicText(willData = {}) {
+  const check = (val, field) => {
+    if (typeof val === 'string') {
+      sanitizeGoaPdfWinAnsiText(val, { allowFallback: false, field });
+    }
+  };
+  const checkFields = (obj, base, fields) => {
+    if (!obj || typeof obj !== 'object') return;
+    for (const key of fields) {
+      check(obj[key], `${base}.${key}`);
+    }
+  };
+
+  checkFields(willData.personal, 'personal', [
+    'fullName', 'fatherName', 'motherName', 'occupation', 'maritalStatus',
+    'gender', 'dob', 'pob', 'fatherPob', 'motherPob',
+    'addressLine1', 'addressCity', 'pincode', 'matrimonialRegime', 'antenuptialDeedRef'
+  ]);
+  checkFields(willData.executor, 'executor', ['name', 'relation', 'address', 'phone']);
+
+  (Array.isArray(willData.assets) ? willData.assets : []).forEach((asset, idx) => {
+    const base = `assets[${idx}]`;
+    checkFields(asset, base, [
+      'type', 'desc', 'category', 'boundaries', 'titleDocType',
+      'registrationNumber', 'subRegistrarOffice', 'registrationDate', 'surveyNo'
+    ]);
+    if (asset && asset.details && typeof asset.details === 'object') {
+      validateNestedWinAnsiStrings(asset.details, `${base}.details`);
+    }
+  });
+
+  (Array.isArray(willData.beneficiaries) ? willData.beneficiaries : []).forEach((ben, idx) => {
+    checkFields(ben, `beneficiaries[${idx}]`, ['name', 'relation', 'relationship', 'address', 'notes']);
+  });
+
+  (Array.isArray(willData.debts) ? willData.debts : []).forEach((debt, idx) => {
+    checkFields(debt, `debts[${idx}]`, ['description', 'creditorName', 'nature']);
+  });
+
+  (Array.isArray(willData.lifetimeGifts) ? willData.lifetimeGifts : []).forEach((gift, idx) => {
+    checkFields(gift, `lifetimeGifts[${idx}]`, [
+      'desc', 'description', 'recipientName', 'recipientRelation', 'recipient', 'date', 'giftDate'
+    ]);
+  });
+
+  (Array.isArray(willData.collations) ? willData.collations : []).forEach((collation, idx) => {
+    checkFields(collation, `collations[${idx}]`, [
+      'expenseCategory', 'description', 'incurredDate', 'dispensationEvidenceReference', 'evidenceReference'
+    ]);
+  });
+
+  (Array.isArray(willData.witnesses) ? willData.witnesses : []).forEach((witness, idx) => {
+    checkFields(witness, `witnesses[${idx}]`, ['name', 'address', 'idProof']);
+  });
+
+  const children = willData.familyStructure?.children;
+  (Array.isArray(children) ? children : []).forEach((child, idx) => {
+    checkFields(child, `familyStructure.children[${idx}]`, ['name', 'relationship']);
+  });
+
+  const calc = willData.authoritativeCalculation;
+  if (calc && typeof calc === 'object') {
+    check(calc.legitimeDescription, 'authoritativeCalculation.legitimeDescription');
+    check(calc.spousalHabitation?.dwellingHouseDesc, 'authoritativeCalculation.spousalHabitation.dwellingHouseDesc');
+    if (calc.matrimonialDetermination && typeof calc.matrimonialDetermination === 'object') {
+      validateNestedWinAnsiStrings(calc.matrimonialDetermination, 'authoritativeCalculation.matrimonialDetermination');
+    }
+    (Array.isArray(calc.itemizedAssets) ? calc.itemizedAssets : []).forEach((item, idx) => {
+      checkFields(item, `authoritativeCalculation.itemizedAssets[${idx}]`, ['desc', 'legalClass']);
+      if (Array.isArray(item?.restrictions)) {
+        item.restrictions.forEach((r, rIdx) => check(r, `authoritativeCalculation.itemizedAssets[${idx}].restrictions[${rIdx}]`));
+      }
+    });
+    (Array.isArray(calc.legitimeDistribution?.branches) ? calc.legitimeDistribution.branches : []).forEach((branch, bIdx) => {
+      check(branch?.branchName, `authoritativeCalculation.legitimeDistribution.branches[${bIdx}].branchName`);
+      (Array.isArray(branch?.members) ? branch.members : []).forEach((member, mIdx) => {
+        checkFields(member, `authoritativeCalculation.legitimeDistribution.branches[${bIdx}].members[${mIdx}]`, [
+          'name', 'relationship', 'relationshipCode'
+        ]);
+      });
+    });
+  }
+}
+
+export function sanitizeBlockTreeForWinAnsi(blocks) {
+  if (!Array.isArray(blocks)) return blocks;
+  const walk = (block, path) => {
+    if (!block || typeof block !== 'object') return;
+    if (typeof block.text === 'string') {
+      block.text = sanitizeGoaPdfWinAnsiText(block.text, { allowFallback: false, field: `${path}.text` });
+    }
+    if (typeof block.tag === 'string') {
+      block.tag = sanitizeGoaPdfWinAnsiText(block.tag, { allowFallback: false, field: `${path}.tag` });
+    }
+    if (typeof block.title === 'string') {
+      block.title = sanitizeGoaPdfWinAnsiText(block.title, { allowFallback: false, field: `${path}.title` });
+    }
+    if (Array.isArray(block.children)) {
+      block.children.forEach((child, cIdx) => walk(child, `${path}.children[${cIdx}]`));
+    }
+  };
+  blocks.forEach((block, idx) => walk(block, `blockTree[${idx}]`));
+  return blocks;
+}
+
+function sanitizeSinkTextArg(arg, field) {
+  if (typeof arg === 'string') {
+    return sanitizeGoaPdfWinAnsiText(arg, { allowFallback: false, field });
+  }
+  if (Array.isArray(arg)) {
+    return arg.map((item, idx) => (typeof item === 'string'
+      ? sanitizeGoaPdfWinAnsiText(item, { allowFallback: false, field: `${field}[${idx}]` })
+      : item));
+  }
+  return arg;
+}
+
+function createTextGuardUnavailableError(method, detail, cause) {
+  const err = new Error(`ERR_PDF_TEXT_GUARD_UNAVAILABLE: Cannot enforce WinAnsi text-sink guard on doc.${method} (${detail}).`);
+  err.code = 'ERR_PDF_TEXT_GUARD_UNAVAILABLE';
+  err.method = method;
+  if (cause) err.cause = cause;
+  return err;
+}
+
+export async function withWinAnsiTextSinkGuard(doc, fn) {
+  if (!doc || typeof doc !== 'object') {
+    throw createTextGuardUnavailableError('document', 'invalid jsPDF document object');
+  }
+  const specs = [];
+  for (const m of WINANSI_TEXT_SINK_METHODS) {
+    const origFn = doc[m];
+    if (typeof origFn !== 'function') {
+      throw createTextGuardUnavailableError(m, 'method missing or non-function');
+    }
+    const ownDesc = Object.getOwnPropertyDescriptor(doc, m);
+    if (ownDesc) {
+      if (ownDesc.configurable !== true || ownDesc.writable !== true) {
+        throw createTextGuardUnavailableError(m, 'own descriptor must be configurable and writable');
+      }
+    } else if (!Object.isExtensible(doc)) {
+      throw createTextGuardUnavailableError(m, 'object is non-extensible for inherited method wrapping');
+    }
+    specs.push({ m, ownDesc, origFn });
+  }
+
+  const applied = [];
+  try {
+    for (const { m, ownDesc, origFn } of specs) {
+      const wrapped = function (...args) {
+        const nextArgs = [...args];
+        if (nextArgs.length > 0 && (typeof nextArgs[0] === 'string' || Array.isArray(nextArgs[0]))) {
+          nextArgs[0] = sanitizeSinkTextArg(nextArgs[0], `doc.${m}`);
+        }
+        return origFn.apply(this, nextArgs);
+      };
+      try {
+        Object.defineProperty(doc, m, {
+          value: wrapped,
+          writable: ownDesc ? ownDesc.writable : true,
+          configurable: ownDesc ? ownDesc.configurable : true,
+          enumerable: ownDesc ? ownDesc.enumerable : false
+        });
+      } catch (defineErr) {
+        throw createTextGuardUnavailableError(m, 'property redefinition failed', defineErr);
+      }
+      applied.push({ m, ownDesc });
+    }
+    return await fn();
+  } finally {
+    for (let i = applied.length - 1; i >= 0; i--) {
+      const { m, ownDesc } = applied[i];
+      if (ownDesc) {
+        Object.defineProperty(doc, m, ownDesc);
+      } else {
+        delete doc[m];
+      }
+    }
+  }
+}
+
+/**
  * Converts integers to formal Indian English words.
  */
 export function numberToWords(num) {
@@ -366,6 +690,9 @@ export async function generateGoaSection333PDF(willData = {}) {
     throw new Error(`PREFLIGHT_ERROR: Execution Preparation Mode requires exactly two witnesses under Section 333(1). Received ${witnesses.length}.`);
   }
 
+  // Fail-closed WinAnsi validation on all dynamic user/server strings before jsPDF initialization
+  assertWinAnsiDynamicText(willData);
+
   // Load real jsPDF engine
   let JsPDFClass;
   if (typeof window !== 'undefined' && window.jspdf && window.jspdf.jsPDF) {
@@ -392,24 +719,8 @@ export async function generateGoaSection333PDF(willData = {}) {
   // ── BUILD DECLARATIVE BLOCK TREE ────────────────────────────
   const blockTree = [];
 
-  // Title
-  blockTree.push(new TextBlock("LAST WILL AND TESTAMENT", {
-    font: "helvetica",
-    fontStyle: "bold",
-    fontSize: 10.5,
-    lineHeight: 5.5,
-    align: "center",
-    spacingAfter: 0.5
-  }));
-  blockTree.push(new TextBlock("(Formal Printed Open Will under Section 333 of Goa Act 23 of 2016)", {
-    font: "helvetica",
-    fontStyle: "normal",
-    fontSize: 8.0,
-    lineHeight: 4.5,
-    color: [100, 116, 139],
-    align: "center",
-    spacingAfter: 2.5
-  }));
+  // Title (centered within printable printable margins x .. x + width, preserving [15, 23, 42])
+  blockTree.push(createGoaTitleBlock());
 
   // Preamble
   const ageInWords = numberToWords(p.age);
@@ -625,13 +936,13 @@ export async function generateGoaSection333PDF(willData = {}) {
       const descStr = asset.desc || 'Real property description unrecorded';
       const valNum = Number(asset.value) || 0;
       const valWords = valNum > 0 ? `rupees ${numberToWords(valNum)}` : 'unspecified';
-      const valText = valNum > 0 ? ` (Declared Valuation: ${valWords} / ₹${valNum})` : '';
+      const valText = valNum > 0 ? ` (Declared Valuation: ${valWords} / Rs.\u00A0${valNum})` : '';
 
       const ownership = resolveAssetOwnership(asset, calc, (willData.assets || []).indexOf(asset));
 
       let moietyText = '';
       if (ownership.testatorPct !== null && ownership.testatorPct > 0 && valNum > 0 && ownership.testatorValue !== null) {
-        moietyText = ` [Server-calculated testator share (${ownership.testatorPct}%): rupees ${numberToWords(ownership.testatorValue)} (₹${ownership.testatorValue})]`;
+        moietyText = ` [Server-calculated testator share (${ownership.testatorPct}%): rupees ${numberToWords(ownership.testatorValue)} (Rs.\u00A0${ownership.testatorValue})]`;
       } else if (ownership.isDispositionProhibited) {
         moietyText = ' [No testamentary disposition of this specific community asset is recognized by the authoritative calculation]';
       }
@@ -726,13 +1037,13 @@ export async function generateGoaSection333PDF(willData = {}) {
       const descStr = asset.desc || 'Movable asset description unrecorded';
       const valNum = Number(asset.value) || 0;
       const valWords = valNum > 0 ? `rupees ${numberToWords(valNum)}` : 'unspecified';
-      const valText = valNum > 0 ? ` (Declared Valuation: ${valWords} / ₹${valNum})` : '';
+      const valText = valNum > 0 ? ` (Declared Valuation: ${valWords} / Rs.\u00A0${valNum})` : '';
 
       const ownership = resolveAssetOwnership(asset, calc, (willData.assets || []).indexOf(asset));
 
       let moietyText = '';
       if (ownership.testatorPct !== null && ownership.testatorPct > 0 && valNum > 0 && ownership.testatorValue !== null) {
-        moietyText = ` [Server-calculated testator share (${ownership.testatorPct}%): rupees ${numberToWords(ownership.testatorValue)} (₹${ownership.testatorValue})]`;
+        moietyText = ` [Server-calculated testator share (${ownership.testatorPct}%): rupees ${numberToWords(ownership.testatorValue)} (Rs.\u00A0${ownership.testatorValue})]`;
       } else if (ownership.isDispositionProhibited) {
         moietyText = ' [No testamentary disposition of this specific community asset is recognized by the authoritative calculation]';
       }
@@ -812,7 +1123,7 @@ export async function generateGoaSection333PDF(willData = {}) {
       totalDebtVal += dAmt;
       const dIdx = numberToWords(idx + 1);
       const dWords = `rupees ${numberToWords(dAmt)}`;
-      sched3Blocks.push(new TextBlock(`• Debt ${dIdx}: ${dDesc.trim()} — Outstanding Liability: ${dWords} (₹${dAmt}).`, {
+      sched3Blocks.push(new TextBlock(`• Debt ${dIdx}: ${dDesc.trim()} — Outstanding Liability: ${dWords} (Rs.\u00A0${dAmt}).`, {
         fontSize: 8.0,
         lineHeight: 6.4,
         spacingAfter: 0
@@ -826,7 +1137,7 @@ export async function generateGoaSection333PDF(willData = {}) {
     }
 
     const totalDebtWords = numberToWords(totalDebtVal);
-    sched3Blocks.push(new TextBlock(`Total Declared Enforceable Liabilities: rupees ${totalDebtWords} (₹${totalDebtVal}). All such debts shall be satisfied in full prior to any legatee distribution.`, {
+    sched3Blocks.push(new TextBlock(`Total Declared Enforceable Liabilities: rupees ${totalDebtWords} (Rs.\u00A0${totalDebtVal}). All such debts shall be satisfied in full prior to any legatee distribution.`, {
       fontStyle: "bold",
       fontSize: 8.5,
       lineHeight: 6.8,
@@ -880,7 +1191,7 @@ export async function generateGoaSection333PDF(willData = {}) {
       const gValWords = `rupees ${numberToWords(gVal)}`;
       const recipient = g.recipientName || g.recipientRelation || g.recipient || 'Named Recipient';
       const gDate = g.date || g.giftDate ? ` on date ${g.date || g.giftDate}` : '';
-      sched4Blocks.push(new TextBlock(`• Gift ${gIdx}: ${gDesc} in favour of ${recipient} — Declared Valuation: ${gValWords} (₹${gVal})${gDate}.`, {
+      sched4Blocks.push(new TextBlock(`• Gift ${gIdx}: ${gDesc} in favour of ${recipient} — Declared Valuation: ${gValWords} (Rs.\u00A0${gVal})${gDate}.`, {
         fontSize: 8.0,
         lineHeight: 6.4,
         spacingAfter: 0
@@ -952,7 +1263,7 @@ export async function generateGoaSection333PDF(willData = {}) {
 
       const evRefText = c.evidenceReference ? ` [Evidence: ${c.evidenceReference}]` : '';
 
-      sched4Blocks.push(new TextBlock(`• Collation ${cIdx} [Category: ${c.expenseCategory}]: Advancement of ${cAmtWords} (₹${cAmt}) to descendant ${benName}${cDesc}${dateText}${evRefText}, ${dispStatus}.`, {
+      sched4Blocks.push(new TextBlock(`• Collation ${cIdx} [Category: ${c.expenseCategory}]: Advancement of ${cAmtWords} (Rs.\u00A0${cAmt}) to descendant ${benName}${cDesc}${dateText}${evRefText}, ${dispStatus}.`, {
         fontSize: 8.0,
         lineHeight: 6.4,
         spacingAfter: 0
@@ -992,12 +1303,12 @@ export async function generateGoaSection333PDF(willData = {}) {
   const legitimeTotalWords = numberToWords(legitimeTotalVal);
 
   const sched5Blocks = [sched5Header];
-  sched5Blocks.push(new TextBlock(`Section 89 Estate Net Computation Base: rupees ${compBaseWords} (₹${compBaseVal}).`, {
+  sched5Blocks.push(new TextBlock(`Section 89 Estate Net Computation Base: rupees ${compBaseWords} (Rs.\u00A0${compBaseVal}).`, {
     fontSize: 8.5,
     lineHeight: 6.8,
     spacingAfter: 0
   }));
-  sched5Blocks.push(new TextBlock(`Statutory Legitime Reservation (Substituted Section 83): ${calc.legitimeDescription}. Total Compulsory Legitime Value: rupees ${legitimeTotalWords} (₹${legitimeTotalVal}).`, {
+  sched5Blocks.push(new TextBlock(`Statutory Legitime Reservation (Substituted Section 83): ${calc.legitimeDescription}. Total Compulsory Legitime Value: rupees ${legitimeTotalWords} (Rs.\u00A0${legitimeTotalVal}).`, {
     fontSize: 8.5,
     lineHeight: 6.8,
     spacingAfter: 0
@@ -1014,7 +1325,7 @@ export async function generateGoaSection333PDF(willData = {}) {
     dist.branches.forEach((branch, bIdx) => {
       const bName = branch.branchName || `Branch ${bIdx + 1}`;
       const bShare = Number(branch.branchShare) || 0;
-      sched5Blocks.push(new TextBlock(`[Branch ${numberToWords(bIdx + 1)}: ${bName} — Collective Branch Share: rupees ${numberToWords(Math.round(bShare))} (₹${bShare})]:`, {
+      sched5Blocks.push(new TextBlock(`[Branch ${numberToWords(bIdx + 1)}: ${bName} — Collective Branch Share: rupees ${numberToWords(Math.round(bShare))} (Rs.\u00A0${bShare})]:`, {
         fontStyle: "bold",
         fontSize: 8.0,
         lineHeight: 6.4,
@@ -1028,7 +1339,7 @@ export async function generateGoaSection333PDF(willData = {}) {
           const mRel = member.relationship || member.relationshipCode || 'Forced Heir';
           const mShare = Number(member.netShareAfterCollation ?? member.share ?? 0);
           const mShareWords = numberToWords(Math.round(mShare));
-          sched5Blocks.push(new TextBlock(`• ${mName} (${mRel}): Net Statutory Legitime Share of rupees ${mShareWords} (₹${mShare}).`, {
+          sched5Blocks.push(new TextBlock(`• ${mName} (${mRel}): Net Statutory Legitime Share of rupees ${mShareWords} (Rs.\u00A0${mShare}).`, {
             fontSize: 8.0,
             lineHeight: 6.4,
             spacingAfter: 0
@@ -1037,7 +1348,7 @@ export async function generateGoaSection333PDF(willData = {}) {
       }
     });
   } else {
-    sched5Blocks.push(new TextBlock(`Compulsory Legitime Entitlement: Reserved rateably for all lawful compulsory heirs pursuant to ${calc.legitimeDescription} to the total extent of rupees ${legitimeTotalWords} (₹${legitimeTotalVal}).`, {
+    sched5Blocks.push(new TextBlock(`Compulsory Legitime Entitlement: Reserved rateably for all lawful compulsory heirs pursuant to ${calc.legitimeDescription} to the total extent of rupees ${legitimeTotalWords} (Rs.\u00A0${legitimeTotalVal}).`, {
       fontSize: 8.0,
       lineHeight: 6.4,
       spacingAfter: 0
@@ -1056,7 +1367,7 @@ export async function generateGoaSection333PDF(willData = {}) {
   const dispQuotaWords = numberToWords(dispQuotaVal);
 
   const sched6Blocks = [sched6Header];
-  sched6Blocks.push(new TextBlock(`Testator's Lawful Disposable Quota (Quota Disponível): rupees ${dispQuotaWords} (₹${dispQuotaVal}). All bequests set forth below are made strictly out of this disposable quota without encroaching upon the compulsory legitime.`, {
+  sched6Blocks.push(new TextBlock(`Testator's Lawful Disposable Quota (Quota Disponível): rupees ${dispQuotaWords} (Rs.\u00A0${dispQuotaVal}). All bequests set forth below are made strictly out of this disposable quota without encroaching upon the compulsory legitime.`, {
     fontSize: 8.5,
     lineHeight: 6.8,
     spacingAfter: 0
@@ -1087,7 +1398,7 @@ export async function generateGoaSection333PDF(willData = {}) {
       const typeStr = asset.type || 'Asset';
       const descStr = asset.desc || 'Documented asset';
       const valNum = Number(asset.value) || 0;
-      const valStr = valNum > 0 ? ` (Declared Valuation: rupees ${numberToWords(valNum)} / ₹${valNum})` : '';
+      const valStr = valNum > 0 ? ` (Declared Valuation: rupees ${numberToWords(valNum)} / Rs.\u00A0${valNum})` : '';
 
       sched6Blocks.push(new TextBlock(`Bequest Item ${idxWord} [${typeStr}]: ${descStr}${valStr}.`, {
         fontStyle: "bold",
@@ -1250,11 +1561,19 @@ export async function generateGoaSection333PDF(willData = {}) {
 
   // Passport Photograph Box (35mm x 45mm) and Notary Certification
   // Facade Boundary Rule: Callback uses ONLY guardedDoc, NEVER raw outer doc
-  const photoBlock = new CustomRenderBlock((guardedDoc, x, y, width, height, context) => {
+  let photoBoxBounds = null;
+  const photoBlock = new CustomRenderBlock((guardedDoc, x, y, width, context) => {
     const photoW = 35;
     const photoH = 45;
     const photoX = x + width - photoW;
     const photoY = y;
+    photoBoxBounds = {
+      pageNumber: context?.pageNumber || null,
+      x: photoX,
+      y: photoY,
+      width: photoW,
+      height: photoH
+    };
 
     guardedDoc.setDrawColor(148, 163, 184);
     guardedDoc.rect(photoX, photoY, photoW, photoH);
@@ -1302,19 +1621,18 @@ export async function generateGoaSection333PDF(willData = {}) {
     pageWidth: 210,
     pageHeight: 297,
     margins: { left: 50, right: 10, top: 30, bottom: 30 },
-    contentTop: 38,
-    contentBottom: 253,
+    contentTop: GOA_PDF_LAYOUT_CONSTANTS.contentTop,
+    contentBottom: GOA_PDF_LAYOUT_CONSTANTS.contentBottom,
     callbacks: {
       afterPageRender: (cbDoc, pageNumber, totalPages, metrics) => {
         // Watermark Header
         cbDoc.setFont("helvetica", "bold");
         cbDoc.setFontSize(7.0);
         cbDoc.setTextColor(148, 163, 184);
-        cbDoc.text("DRAFT FOR SPECIAL NOTARY EXECUTION (UNEXECUTED) — SECTION 333, GOA ACT 23 OF 2016", 105, 10, { align: "center" });
+        cbDoc.text("DRAFT FOR SPECIAL NOTARY EXECUTION (UNEXECUTED) — SECTION 333, GOA ACT 23 OF 2016", 105, GOA_PDF_LAYOUT_CONSTANTS.watermarkBaselineY, { align: "center" });
 
         // Section 333(2) Top Signatures (Positioned IMMEDIATELY ABOVE first line of text)
-        const firstLine = metrics.firstLineY || 38;
-        const topSigY = Math.max(16, firstLine - 4.0);
+        const topSigY = computeGoaTopSigY(metrics.firstLineY);
         cbDoc.setFont("helvetica", "normal");
         cbDoc.setFontSize(6.2);
         cbDoc.setTextColor(71, 85, 105);
@@ -1337,8 +1655,12 @@ export async function generateGoaSection333PDF(willData = {}) {
     }
   };
 
-  const renderResult = await renderDocument(doc, config, blockTree);
-  doc._smartwillLayoutResult = renderResult;
+  sanitizeBlockTreeForWinAnsi(blockTree);
+  const renderResult = await withWinAnsiTextSinkGuard(doc, () => renderDocument(doc, config, blockTree));
+  doc._smartwillLayoutResult = {
+    ...renderResult,
+    photoBoxBounds
+  };
 
   // Safeguard 3: Strict jsPDF return contract
   return doc;
