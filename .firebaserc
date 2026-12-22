@@ -1,5 +1,6 @@
 {
   "projects": {
-    "default": "smartwill-india"
+    "development": "smartwill-india-dev",
+    "staging": "smartwill-india-staging-65a7f"
   }
 }
