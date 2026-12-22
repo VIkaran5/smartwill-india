@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const { execSync } = require('child_process');
+const { execSync, execFileSync } = require('child_process');
 const crypto = require('crypto');
 
 const repoRoot = path.resolve(__dirname, '..');
@@ -25,9 +25,21 @@ console.log('Running verifyDownload tests (12 tests)...');
 const verifyDownloadRaw = execSync('npx vitest run tests/unit/verifyDownload.test.js', { cwd: repoRoot, encoding: 'utf8' });
 fs.writeFileSync(path.join(repoRoot, 'verify_download_tests_raw.txt'), verifyDownloadRaw, 'utf8');
 
-// 3. Live Firestore Emulator concurrency test
+// 3. Live Firestore Emulator concurrency test (routed via fail-closed wrapper)
 console.log('Running Live Firestore Emulator concurrency test...');
-const emulatorRaw = execSync('firebase emulators:exec --only firestore "node tests/integration/stage4WP42BConcurrencyEmulator.cjs"', { cwd: repoRoot, encoding: 'utf8' });
+const emulatorRaw = execFileSync(
+  process.execPath,
+  [
+    path.join(repoRoot, 'scripts', 'firebase-safe.cjs'),
+    '--target=dev',
+    '--',
+    'emulators:exec',
+    '--only',
+    'firestore,storage',
+    'node tests/integration/stage4WP42BConcurrencyEmulator.cjs'
+  ],
+  { cwd: repoRoot, encoding: 'utf8' }
+);
 fs.writeFileSync(path.join(repoRoot, 'stage4_wp42b_emulator_concurrency_raw.txt'), emulatorRaw, 'utf8');
 
 // 4. Full test suite (19 test files, 441 tests)

@@ -1,7 +1,11 @@
 const fs = require('fs');
 const path = require('path');
-const { execSync } = require('child_process');
+const { execSync, execFileSync } = require('child_process');
 const crypto = require('crypto');
+
+throw new Error(
+  'ERR_UNSAFE_LEGACY_EMULATOR_CALLER: scripts/reconcile_and_verify_wp42b_review35.cjs is a frozen historical WP4.2-B reconciliation script targeting external directories. Use `npm run test:emu:wp42b` (routed through scripts/firebase-safe.cjs --target=dev).'
+);
 
 const rootDir = path.resolve(__dirname, '../..');
 const repoRoot = path.join(rootDir, 'smartwill-india');
@@ -562,8 +566,19 @@ console.log('==> Confirmed: Production build produced exactly 179 files.\n');
 // 10. Real Live Firestore Emulator Execution
 // -----------------------------------------------------------------------------
 console.log('--- 10. Running Live Firestore Emulator Test (Unfiltered stderr & stdout) ---');
-const emuExecCmd = 'npx firebase emulators:exec --only firestore "node tests/integration/stage4WP42BConcurrencyEmulator.cjs"';
-const emulatorRaw = execSync(emuExecCmd, { cwd: baselineDir, encoding: 'utf8' });
+const emulatorRaw = execFileSync(
+  process.execPath,
+  [
+    path.join(baselineDir, 'scripts', 'firebase-safe.cjs'),
+    '--target=dev',
+    '--',
+    'emulators:exec',
+    '--only',
+    'firestore',
+    'node tests/integration/stage4WP42BConcurrencyEmulator.cjs'
+  ],
+  { cwd: baselineDir, encoding: 'utf8' }
+);
 console.log(emulatorRaw);
 fs.writeFileSync(path.join(stagingDir, 'stage4_wp42b_emulator_concurrency_raw.txt'), emulatorRaw, 'utf8');
 

@@ -1,4 +1,3 @@
-const { execSync } = require('child_process');
-const baselineDir = 'c:/Users/dasar/OneDrive/Documents/New folder/smartwill-wp43-baseline';
-const out = execSync('npx firebase emulators:exec --only firestore "node tests/integration/stage4WP42BConcurrencyEmulator.cjs"', { cwd: baselineDir, encoding: 'utf8' });
-console.log(out);
+throw new Error(
+  'ERR_UNSAFE_LEGACY_EMULATOR_CALLER: scripts/test_emu.cjs references an external baseline directory and bypassed Firebase isolation. Use `npm run test:emu:wp42b` (routed through scripts/firebase-safe.cjs --target=dev).'
+);

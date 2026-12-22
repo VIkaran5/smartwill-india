@@ -1,7 +1,11 @@
 const fs = require('fs');
 const path = require('path');
-const { execSync } = require('child_process');
+const { execSync, execFileSync } = require('child_process');
 const crypto = require('crypto');
+
+throw new Error(
+  'ERR_UNSAFE_LEGACY_EMULATOR_CALLER: scripts/verify_integrated_wp42b_and_package.cjs is a frozen historical WP4.2-B verification script targeting external directories. Use `npm run test:emu:wp42b` (routed through scripts/firebase-safe.cjs --target=dev).'
+);
 
 const rootDir = path.resolve(__dirname, '../..');
 const repoRoot = path.join(rootDir, 'smartwill-india');
@@ -34,9 +38,21 @@ const wp43IsolatedRaw = execSync('npx vitest run tests/unit/stage4StatutoryIsola
 fs.writeFileSync(path.join(repoRoot, 'stage4_wp43_isolated_raw.txt'), wp43IsolatedRaw, 'utf8');
 fs.writeFileSync(path.join(stagingDir, 'stage4_wp43_isolated_raw.txt'), wp43IsolatedRaw, 'utf8');
 
-// 4. Live Firestore Emulator concurrency & atomic rollback test
+// 4. Live Firestore Emulator concurrency & atomic rollback test (routed via fail-closed wrapper)
 console.log('4. Running Live Firestore Emulator concurrency & atomic rollback test...');
-const emulatorRaw = execSync('firebase emulators:exec --only firestore "node tests/integration/stage4WP42BConcurrencyEmulator.cjs"', { cwd: repoRoot, encoding: 'utf8' });
+const emulatorRaw = execFileSync(
+  process.execPath,
+  [
+    path.join(repoRoot, 'scripts', 'firebase-safe.cjs'),
+    '--target=dev',
+    '--',
+    'emulators:exec',
+    '--only',
+    'firestore',
+    'node tests/integration/stage4WP42BConcurrencyEmulator.cjs'
+  ],
+  { cwd: repoRoot, encoding: 'utf8' }
+);
 fs.writeFileSync(path.join(repoRoot, 'stage4_wp42b_emulator_concurrency_raw.txt'), emulatorRaw, 'utf8');
 fs.writeFileSync(path.join(stagingDir, 'stage4_wp42b_emulator_concurrency_raw.txt'), emulatorRaw, 'utf8');
 
