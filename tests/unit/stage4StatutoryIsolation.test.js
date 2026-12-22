@@ -732,6 +732,7 @@ describe('Stage 4 WP4.3: Statutory Isolation & Template Separation', () => {
       const doc = await generateGoaSection333PDF(willData);
       const fullText = capturedTexts.join('\n');
       const normText = capturedTexts.join(' ').replace(/\s+/g, ' ');
+      expect(fullText).not.toContain('₹');
       return { doc, fullText, normText, texts: capturedTexts };
     } finally {
       window.jspdf = oldJspdf;
@@ -895,9 +896,9 @@ describe('Stage 4 WP4.3: Statutory Isolation & Template Separation', () => {
     expect(normText).toContain('SCHEDULE III: SCHEDULE OF CHARGES ON INHERITANCE AND ENFORCEABLE DEBTS');
     expect(normText).toContain('Section 45 of Goa Act 23 of 2016');
     expect(normText).toContain('Section 46');
-    expect(normText).toContain('Debt one: State Bank Home Loan Mortgage — Outstanding Liability: rupees five lakh (₹500000)');
-    expect(normText).toContain('Debt two: Commercial Bank Overdraft — Outstanding Liability: rupees one lakh fifty thousand (₹150000)');
-    expect(normText).toContain('Total Declared Enforceable Liabilities: rupees six lakh fifty thousand (₹650000)');
+    expect(normText).toContain('Debt one: State Bank Home Loan Mortgage — Outstanding Liability: rupees five lakh (Rs. 500000)');
+    expect(normText).toContain('Debt two: Commercial Bank Overdraft — Outstanding Liability: rupees one lakh fifty thousand (Rs. 150000)');
+    expect(normText).toContain('Total Declared Enforceable Liabilities: rupees six lakh fifty thousand (Rs. 650000)');
     expect(normText).not.toContain('AFFIRMATIVE STATUTORY ZERO-DEBT DECLARATION');
   });
 
@@ -955,10 +956,10 @@ describe('Stage 4 WP4.3: Statutory Isolation & Template Separation', () => {
 
     expect(normText).toContain('SCHEDULE IV: SCHEDULE OF LIFETIME DISPOSITIONS AND COLLATIONS (SECTIONS 89 & 97)');
     expect(normText).toContain('Part A: Lifetime Gifts and Donations Inter Vivos (Section 89(2)):');
-    expect(normText).toContain('Gift one: Ancestral Gold gifted at marriage in favour of Sneha Fernandes — Declared Valuation: rupees two lakh (₹200000) on date 2020-01-10.');
+    expect(normText).toContain('Gift one: Ancestral Gold gifted at marriage in favour of Sneha Fernandes — Declared Valuation: rupees two lakh (Rs. 200000) on date 2020-01-10.');
     expect(normText).toContain('Part B: Descendant Collation Advancements (Section 97):');
-    expect(normText).toContain('Collation one [Category: HIGHER_STUDIES]: Advancement of rupees three lakh (₹300000) to descendant Kevin Fernandes (Son) (Medical college tuition fees), subject to mandatory collation under Section 97.');
-    expect(normText).toContain('Collation two [Category: SETTLEMENT_IN_LIFE]: Advancement of rupees four lakh (₹400000) to descendant Kevin Fernandes (Son) (Professional clinic setup), with express statutory dispensation under Section 97(3).');
+    expect(normText).toContain('Collation one [Category: HIGHER_STUDIES]: Advancement of rupees three lakh (Rs. 300000) to descendant Kevin Fernandes (Son) (Medical college tuition fees), subject to mandatory collation under Section 97.');
+    expect(normText).toContain('Collation two [Category: SETTLEMENT_IN_LIFE]: Advancement of rupees four lakh (Rs. 400000) to descendant Kevin Fernandes (Son) (Professional clinic setup), with express statutory dispensation under Section 97(3).');
 
     // 2. Affirmative declarations when declared none
     const noneDeclaredWill = createVerifiedWp43Will({
@@ -1014,11 +1015,11 @@ describe('Stage 4 WP4.3: Statutory Isolation & Template Separation', () => {
     calcSpy.mockRestore();
 
     expect(normText).toContain('SCHEDULE V: SCHEDULE OF FORCED HEIRS AND LEGITIME ALLOCATION (QUOTA LEGÍTIMA)');
-    expect(normText).toContain('Section 89 Estate Net Computation Base: rupees sixty lakh (₹6000000).');
+    expect(normText).toContain('Section 89 Estate Net Computation Base: rupees sixty lakh (Rs. 6000000).');
     expect(normText).toContain('two thirds of the estate to descendants pursuant to substituted Section 83');
-    expect(normText).toContain('Total Compulsory Legitime Value: rupees forty lakh (₹4000000).');
-    expect(normText).toContain('Branch one: Branch Kevin — Collective Branch Share: rupees forty lakh (₹4000000)');
-    expect(normText).toContain('Kevin Fernandes (Son): Net Statutory Legitime Share of rupees thirty seven lakh (₹3700000).');
+    expect(normText).toContain('Total Compulsory Legitime Value: rupees forty lakh (Rs. 4000000).');
+    expect(normText).toContain('Branch one: Branch Kevin — Collective Branch Share: rupees forty lakh (Rs. 4000000)');
+    expect(normText).toContain('Kevin Fernandes (Son): Net Statutory Legitime Share of rupees thirty seven lakh (Rs. 3700000).');
 
     // Section 82 habitation right is conditional on surviving spouse + dwelling house
     expect(normText).toContain("Section 82 of Goa Act 23 of 2016, this instrument explicitly preserves my surviving spouse's preferential statutory right of habitation in the family dwelling house");
@@ -1079,7 +1080,7 @@ describe('Stage 4 WP4.3: Statutory Isolation & Template Separation', () => {
     const { normText } = await generateAndCaptureGoaPdf(validWill);
 
     expect(normText).toContain('SCHEDULE VI: SCHEDULE OF TESTAMENTARY BEQUESTS AND DISPOSABLE QUOTA (QUOTA DISPONÍVEL)');
-    expect(normText).toContain("Testator's Lawful Disposable Quota (Quota Disponível): rupees thirty lakh (₹3000000).");
+    expect(normText).toContain("Testator's Lawful Disposable Quota (Quota Disponível): rupees thirty lakh (Rs. 3000000).");
     expect(normText).toContain('Share of one hundred percent (100 percent) bequeathed to Kevin Fernandes (Son).');
     expect(normText).not.toContain('• Share of one hundred percent bequeathed to Beneficiary');
   });
@@ -1302,9 +1303,9 @@ describe('Stage 4 WP4.3: Statutory Isolation & Template Separation', () => {
         }
       });
       const { normText } = await generateAndCaptureGoaPdf(will);
-      expect(normText).toContain('State Bank Home Loan — Outstanding Liability: rupees four lakh fifty thousand (₹450000)');
-      expect(normText).toContain('Municipal Property Tax Arrears — Outstanding Liability: rupees fifty thousand (₹50000)');
-      expect(normText).toContain('Total Declared Enforceable Liabilities: rupees five lakh (₹500000)');
+      expect(normText).toContain('State Bank Home Loan — Outstanding Liability: rupees four lakh fifty thousand (Rs. 450000)');
+      expect(normText).toContain('Municipal Property Tax Arrears — Outstanding Liability: rupees fifty thousand (Rs. 50000)');
+      expect(normText).toContain('Total Declared Enforceable Liabilities: rupees five lakh (Rs. 500000)');
     });
 
     it('T19.2: Empty debts array with null declaration renders controlled incomplete notice without zero-debt claim', async () => {
@@ -1713,7 +1714,7 @@ describe('Stage 4 WP4.3: Statutory Isolation & Template Separation', () => {
       const { normText } = await generateAndCaptureGoaPdf(will);
       expect(normText).toContain('Part B: Descendant Collation Advancements (Section 97)');
       expect(normText).toContain('Category: HIGHER_STUDIES');
-      expect(normText).toContain('Advancement of rupees two lakh fifty thousand (₹250000) to descendant Kevin Fernandes (Son)');
+      expect(normText).toContain('Advancement of rupees two lakh fifty thousand (Rs. 250000) to descendant Kevin Fernandes (Son)');
       expect(normText).toContain('incurred on 2021-08-10');
       expect(normText).toContain('with express statutory dispensation under Section 97(3) [Deed Ref: NOTARIAL-DISP-SAL-2021/44]');
     });
@@ -1727,7 +1728,7 @@ describe('Stage 4 WP4.3: Statutory Isolation & Template Separation', () => {
       });
       const { normText } = await generateAndCaptureGoaPdf(will);
       expect(normText).toContain('Part A: Lifetime Gifts and Donations Inter Vivos (Section 89(2))');
-      expect(normText).toContain('Hospital equipment donation in favour of Charity Foundation — Declared Valuation: rupees one lakh (₹100000) on date 2020-03-15');
+      expect(normText).toContain('Hospital equipment donation in favour of Charity Foundation — Declared Valuation: rupees one lakh (Rs. 100000) on date 2020-03-15');
       expect(normText).not.toContain('HIGHER_STUDIES in favour of Charity Foundation');
     });
 
