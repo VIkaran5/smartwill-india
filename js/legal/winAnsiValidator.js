@@ -150,7 +150,7 @@ function scanWinAnsiDynamicText(willData = {}, options = {}) {
     const base = `assets[${idx}]`;
     checkFields(asset, base, [
       'type', 'desc', 'category', 'boundaries', 'titleDocType',
-      'registrationNumber', 'subRegistrarOffice', 'registrationDate', 'surveyNo'
+      'registrationNumber', 'registrationNo', 'subRegistrarOffice', 'sro', 'registrationDate', 'surveyNo'
     ]);
     if (asset && asset.details && typeof asset.details === 'object') {
       validateNestedWinAnsiStrings(asset.details, `${base}.details`, new Set(), { normalize, onIssue });
@@ -173,7 +173,7 @@ function scanWinAnsiDynamicText(willData = {}, options = {}) {
 
   (Array.isArray(willData.collations) ? willData.collations : []).forEach((collation, idx) => {
     checkFields(collation, `collations[${idx}]`, [
-      'expenseCategory', 'description', 'incurredDate', 'dispensationEvidenceReference', 'evidenceReference'
+      'beneficiaryId', 'expenseCategory', 'description', 'incurredDate', 'dispensationEvidenceReference', 'evidenceReference'
     ]);
   });
 

@@ -5,6 +5,7 @@
 
 import { describe, it, expect, beforeAll } from 'vitest';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -1529,9 +1530,115 @@ describe('Stage 3 — Client Preflight UX, Server Blocker Rendering & Automated 
     console.log('A2_ORACLE_GENERATOR_REJECTED_VALIDATOR_MISSED=', JSON.stringify(generatorRejectedValidatorMissed));
     console.log('A2_ORACLE_VALIDATOR_ONLY_REPORT=', JSON.stringify(validatorRejectedGeneratorDidNotThrowWinAnsi));
 
-    // Finding 2 oracle discovery: collations[0].beneficiaryId is printed by pdfGoaSection333.js:1088
-    // when unmatched against beneficiaries/children, but winAnsiValidator.js (out of Stage 3 scope)
-    // does not yet include 'beneficiaryId' in collations fields. Report it honestly and assert no other gaps exist.
-    expect(generatorRejectedValidatorMissed).toEqual(['collations[0].beneficiaryId']);
+    // Stage 3.1: collations[].beneficiaryId fixed — ZERO generator-rejected fields missed by validator
+    expect(generatorRejectedValidatorMissed).toEqual([]);
+    // Explicitly assert the 4 justified validator-only entries (enum/timestamp checks fail earlier in generator)
+    expect(validatorRejectedGeneratorDidNotThrowWinAnsi.map(e => e.leafPath).sort()).toEqual([
+      'authoritativeCalculation.matrimonialDetermination.authority',
+      'authoritativeCalculation.matrimonialDetermination.status',
+      'authoritativeCalculation.matrimonialDetermination.verifiedAt',
+      'personal.gender'
+    ]);
   });
+
+  it('15. Alias-injection oracle (Stage 3.1): injects every identifier/key from pdfGoaSection333.js into each fixture container with U+0921', async () => {
+    const genSource = fs.readFileSync(path.resolve('js/services/pdfGoaSection333.js'), 'utf8');
+    const JS_NOISE = new Set([
+      'length', 'trim', 'toLowerCase', 'toUpperCase', 'includes', 'indexOf', 'slice', 'split',
+      'join', 'replace', 'match', 'test', 'push', 'pop', 'shift', 'map', 'filter', 'forEach',
+      'find', 'some', 'every', 'reduce', 'sort', 'has', 'get', 'set', 'add', 'delete', 'clear',
+      'entries', 'keys', 'values', 'isArray', 'isFinite', 'isNaN', 'round', 'floor', 'ceil',
+      'max', 'min', 'abs', 'pow', 'sqrt', 'stringify', 'parse', 'now', 'log', 'warn', 'error',
+      'prototype', 'constructor', 'toString', 'valueOf', 'freeze', 'create', 'assign', 'from',
+      'defineProperty', 'getOwnPropertyDescriptor', 'startsWith', 'endsWith', 'padStart',
+      'text', 'setFont', 'setFontSize', 'setTextColor', 'setDrawColor', 'setFillColor', 'rect',
+      'line', 'splitTextToSize', 'getTextWidth', 'addPage', 'setPage', 'getNumberOfPages',
+      'output', 'recordLine', 'render', 'measure', 'call', 'apply', 'bind', 'then', 'catch',
+      'finally', 'resolve', 'reject', 'all', 'charCodeAt', 'codePointAt', 'fromCodePoint',
+      'message', 'stack', 'code', 'field', 'codePoint', 'claims', 'signature', 'exists', 'data'
+    ]);
+    const vocabSet = new Set();
+    for (const m of genSource.matchAll(/\.([A-Za-z_][A-Za-z0-9_]*)/g)) {
+      if (!JS_NOISE.has(m[1]) && m[1].length >= 2) vocabSet.add(m[1]);
+    }
+    for (const m of genSource.matchAll(/['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*:/g)) {
+      if (!JS_NOISE.has(m[1]) && m[1].length >= 2) vocabSet.add(m[1]);
+    }
+    // Guarantee the two Stage 3.1 legacy alias fields are always present in the scan
+    vocabSet.add('registrationNo');
+    vocabSet.add('sro');
+
+    const vocab = [...vocabSet].sort();
+    const containerSelectors = [
+      { label: 'personal', get: (w) => w.personal },
+      { label: 'executor', get: (w) => w.executor },
+      { label: 'assets[0]', get: (w) => w.assets[0], prep: (w) => { delete w.assets[0].registrationNumber; delete w.assets[0].subRegistrarOffice; } },
+      { label: 'assets[0].details', get: (w) => w.assets[0].details },
+      { label: 'beneficiaries[0]', get: (w) => w.beneficiaries[0] },
+      { label: 'debts[0]', get: (w) => w.debts[0], prep: (w) => { delete w.debts[0].description; delete w.debts[0].creditorName; } },
+      { label: 'lifetimeGifts[0]', get: (w) => w.lifetimeGifts[0], prep: (w) => { delete w.lifetimeGifts[0].recipientName; delete w.lifetimeGifts[0].recipientRelation; } },
+      { label: 'collations[0]', get: (w) => w.collations[0] },
+      { label: 'witnesses[0]', get: (w) => w.witnesses[0] },
+      { label: 'familyStructure.children[0]', get: (w) => w.familyStructure.children[0] }
+    ];
+
+    const aliasMissed = [];
+    let checksRun = 0;
+
+    // Directly test primary-cleared alias fallback pairs for Stage 3.1 assets[0].registrationNo & assets[0].sro
+    for (const aliasSpec of [
+      { key: 'registrationNo', clear: 'registrationNumber' },
+      { key: 'sro', clear: 'subRegistrarOffice' }
+    ]) {
+      const m = createStage2GoaWill({ includeDeclaredEntries: true });
+      delete m.assets[0][aliasSpec.clear];
+      delete m.assets[0].details[aliasSpec.clear];
+      delete m.assets[0].details[aliasSpec.key];
+      m.assets[0][aliasSpec.key] = 'LEGACY-\u0921';
+      expect(findUnsupportedCharacter(m, { normalize: true })).toEqual({
+        ok: false,
+        code: 'ERR_PDF_UNSUPPORTED_CHARACTER',
+        field: `assets[0].${aliasSpec.key}`,
+        codePoint: 'U+0921'
+      });
+      await expect(generateGoaSection333PDF(m)).rejects.toMatchObject({
+        code: 'ERR_PDF_UNSUPPORTED_CHARACTER',
+        codePoint: 'U+0921'
+      });
+    }
+
+    for (const c of containerSelectors) {
+      const sample = createStage2GoaWill({ includeDeclaredEntries: true });
+      if (c.prep) c.prep(sample);
+      const target = c.get(sample);
+      for (const key of vocab) {
+        // Only inject keys absent on the fixture container (existing leaves are covered by Test 14)
+        if (target[key] !== undefined) continue;
+        // Skip keys that would overwrite critical non-data properties or break unrelated preflight checks
+        if (key === 'authenticatedServerContext' || key === 'clauseBEvidence' || key === 'matrimonialDetermination') continue;
+        const mutated = structuredClone(sample);
+        c.get(mutated)[key] = `Alias\u0921`;
+        checksRun += 1;
+
+        const preflight = findUnsupportedCharacter(mutated, { normalize: true });
+        let genThrewWinAnsi = false;
+        try {
+          await generateGoaSection333PDF(mutated);
+        } catch (err) {
+          if (err && err.code === 'ERR_PDF_UNSUPPORTED_CHARACTER') {
+            genThrewWinAnsi = true;
+          }
+        }
+        if (genThrewWinAnsi && preflight.ok) {
+          aliasMissed.push(`${c.label}.${key}`);
+        }
+      }
+    }
+
+    console.log('ALIAS_ORACLE_VOCAB_SIZE=', vocab.length);
+    console.log('ALIAS_ORACLE_CHECKS_RUN=', checksRun);
+    console.log('ALIAS_ORACLE_MISSED=', JSON.stringify(aliasMissed));
+    expect(checksRun).toBeGreaterThan(500);
+    expect(aliasMissed).toEqual([]);
+  }, 180000);
 });
