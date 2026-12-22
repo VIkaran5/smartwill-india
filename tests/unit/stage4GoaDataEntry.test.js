@@ -488,23 +488,59 @@ describe('Stage 4 declarations, record addition, removal & re-declaration', () =
     expect(val.errors.some(e => e.field === 'hasNoEnforceableDebtsDeclared')).toBe(false);
   });
 
-  it('blocks wizard progression via bindings guard when Step 1 or Step 3 Goa validations fail', () => {
+  it('blocks wizard progression via bindings guard when Step 1 or Step 3 Goa validations fail', async () => {
     bindEvents();
+    const flushAsync = () => new Promise(resolve => setTimeout(resolve, 0));
+    const prevSnapshotSpy = globalThis.__authVerificationSnapshotSpy;
+    globalThis.__authVerificationSnapshotSpy = () => ({
+      email: 'antonio@example.com',
+      emailVerified: true
+    });
 
-    // Step 1: Missing Place of Birth
-    updateState({ currentStep: 1, personal: { pob: '', motherName: 'Mother', occupation: 'Lawyer', maritalStatus: 'SINGLE' } });
-    document.getElementById('nextBtn').click();
-    expect(getState().currentStep).toBe(1); // Blocked on step 1
+    try {
+      const basePersonal = {
+        fullName: 'Antonio Fernandes',
+        dob: '1980-01-01',
+        addressLine1: 'House 123',
+        addressCity: 'Margao',
+        addressState: 'Goa',
+        addressPincode: '403601',
+        phone: '9876543210',
+        email: 'antonio@example.com',
+        govtIdType: 'PAN Card',
+        govtIdDigits: '123F',
+        motherName: 'Mother',
+        occupation: 'Lawyer',
+        maritalStatus: 'SINGLE'
+      };
 
-    // Step 1: Valid personal data moves to step 2
-    updateState({ personal: { pob: 'Margao, Goa', motherName: 'Mother', occupation: 'Lawyer', maritalStatus: 'SINGLE' } });
-    document.getElementById('nextBtn').click();
-    expect(getState().currentStep).toBe(2);
+      // Step 1: Missing Place of Birth
+      updateState({
+        currentStep: 1,
+        personal: { ...basePersonal, pob: '' }
+      });
+      document.getElementById('nextBtn').click();
+      await flushAsync();
+      expect(getState().currentStep).toBe(1); // Blocked on step 1
 
-    // Move to step 3
-    updateState({ currentStep: 3, debts: [], hasNoEnforceableDebtsDeclared: null });
-    document.getElementById('nextBtn').click();
-    expect(getState().currentStep).toBe(3); // Blocked on step 3 due to missing declarations
+      // Step 1: Valid personal data moves to step 2
+      updateState({ personal: { ...basePersonal, pob: 'Margao, Goa' } });
+      document.getElementById('nextBtn').click();
+      await flushAsync();
+      expect(getState().currentStep).toBe(2);
+
+      // Move to step 3
+      updateState({ currentStep: 3, debts: [], hasNoEnforceableDebtsDeclared: null });
+      document.getElementById('nextBtn').click();
+      await flushAsync();
+      expect(getState().currentStep).toBe(3); // Blocked on step 3 due to missing declarations
+    } finally {
+      if (prevSnapshotSpy === undefined) {
+        delete globalThis.__authVerificationSnapshotSpy;
+      } else {
+        globalThis.__authVerificationSnapshotSpy = prevSnapshotSpy;
+      }
+    }
   });
 
   describe('Mandatory Adversarial & Real API Integration Scenarios (Findings 1 & 2)', () => {
@@ -1713,10 +1749,18 @@ describe('Stage 4 declarations, record addition, removal & re-declaration', () =
           pob: 'Margao, Goa'
         },
         assets: [
-          { id: 'a1', type: 'Bank Account', description: 'Savings', identifier: '123' }
+          {
+            id: 'a1',
+            type: 'Bank Account / FD',
+            desc: 'Savings Account',
+            value: 100000,
+            ownershipPercentage: 100,
+            details: { bankName: 'SBI', accountNumber: '1234' },
+            allocations: [{ beneficiaryId: 'b1', percentage: 100 }]
+          }
         ],
         beneficiaries: [
-          { id: 'b1', name: 'Child One', relationship: 'Child' }
+          { id: 'b1', name: 'Child One', relation: 'Son', relationship: 'Son' }
         ],
         legalEvaluationLifecycle: {
           status: 'pending',
@@ -1753,10 +1797,18 @@ describe('Stage 4 declarations, record addition, removal & re-declaration', () =
           pob: 'Margao, Goa'
         },
         assets: [
-          { id: 'a1', type: 'Bank Account', description: 'Savings', identifier: '123' }
+          {
+            id: 'a1',
+            type: 'Bank Account / FD',
+            desc: 'Savings Account',
+            value: 100000,
+            ownershipPercentage: 100,
+            details: { bankName: 'SBI', accountNumber: '1234' },
+            allocations: [{ beneficiaryId: 'b1', percentage: 100 }]
+          }
         ],
         beneficiaries: [
-          { id: 'b1', name: 'Child One', relationship: 'Child' }
+          { id: 'b1', name: 'Child One', relation: 'Son', relationship: 'Son' }
         ],
         legalEvaluationLifecycle: {
           status: 'completed',

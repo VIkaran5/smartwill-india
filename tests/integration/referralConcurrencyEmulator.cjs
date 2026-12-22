@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 'use strict';
 
-// Run with:
-// FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 GCLOUD_PROJECT=smartwill-india \
-//   firebase emulators:exec --only firestore "node tests/integration/referralConcurrencyEmulator.cjs"
+// Run via:
+//   npm run test:emu:referral
+//   (or node scripts/firebase-safe.cjs --target=dev -- emulators:exec --only firestore "node tests/integration/referralConcurrencyEmulator.cjs")
 
 const assert = require('node:assert/strict');
 process.env.NODE_ENV = 'test';
@@ -11,15 +11,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const admin = require('firebase-admin');
 const crypto = require('node:crypto');
+const { initIsolatedEmulatorAdmin } = require('./_emulatorGuard.cjs');
 const { canonicalizeWillSnapshot } = require('../../functions/willSnapshotSerializer.cjs');
 
-if (!process.env.FIRESTORE_EMULATOR_HOST) {
-  throw new Error('FIRESTORE_EMULATOR_HOST is required; refusing to run against production.');
-}
-if (!admin.apps.length) {
-  admin.initializeApp({ projectId: process.env.GCLOUD_PROJECT || 'smartwill-india' });
-}
-const db = admin.firestore();
+const { db } = initIsolatedEmulatorAdmin(admin);
 
 // Load handlers only after the emulator environment and Admin app are configured.
 const createOrderHandler = require('../../api/create-order.js');

@@ -2,6 +2,8 @@ import { describe, expect, it, beforeEach } from 'vitest';
 import { jsPDF } from 'jspdf';
 import { renderFieldsHTML, renderAssets } from '../../js/render/assets.js';
 import { serializeDraft, migrateDraft } from '../../js/services/draftSerializer.js';
+import { applyRemoteDraftUpdate } from '../../js/services/cloudSync.js';
+import { verifyPropertyTitle } from '../../js/legal/titleVerification.js';
 import { getState, resetState, updateState } from '../../js/state/store.js';
 import { saveDraft, loadDraft } from '../../js/state/storage.js';
 import * as pdfGoaModule from '../../js/services/pdfGoaSection333.js';
@@ -200,6 +202,95 @@ describe('WP4.3 immovable title capture, event interaction, and draft persistenc
     });
     expect(serialized.assets[0].ownershipPercentage).toBeUndefined();
     expect(serialized.assets[0].details).toEqual({ surveyNo: 'old-1' });
+  });
+
+  it('preserves Goa inheritance, partition, boundary details, and schema title keys without losing unpartitioned fail-closed blockers', () => {
+    const unpartitionedAsset = {
+      id: 15,
+      type: 'Property / Land',
+      desc: 'Plot 77 at Margao',
+      value: 6000000,
+      ownershipPercentage: 100,
+      isInherited: true,
+      isPartitioned: false,
+      hasRegisteredPartitionDeed: false,
+      hasPartitionDeed: false,
+      isAllottedToTestator: false,
+      hasIncommunicabilityClause: true,
+      titleDocType: 'REGISTERED_SALE_DEED',
+      registrationNumber: 'SALE-77/2014',
+      subRegistrarOffice: 'Margao',
+      registrationDate: '2014-06-12',
+      surveyNo: '77/1',
+      details: {
+        propType: 'Plot / Open Land',
+        boundaries: 'East: Nullah; West: Main Road',
+        isInherited: true,
+        hasPartitionDeed: false,
+        isAllottedToTestator: false,
+        partitionDetails: { proceedingNo: 'INV-2014-12' },
+        titleDocType: 'REGISTERED_SALE_DEED',
+        registrationNumber: 'SALE-77/2014',
+        subRegistrarOffice: 'Margao',
+        registrationDate: '2014-06-12',
+        surveyNo: '77/1'
+      },
+      allocations: [{ beneficiaryId: 'b1', percentage: 100 }]
+    };
+
+    const serialized = serializeDraft({
+      assets: [unpartitionedAsset],
+      beneficiaries: [{ id: 'b1', name: 'Beneficiary 1', relation: 'Son' }],
+      executor: { name: 'Exec One', relation: 'Friend' },
+      hasNoCollationsDeclared: true,
+      collations: [],
+      hasNoLifetimeGiftsDeclared: true,
+      lifetimeGifts: []
+    });
+
+    expect(serialized.assets[0].isInherited).toBe(true);
+    expect(serialized.assets[0].isPartitioned).toBe(false);
+    expect(serialized.assets[0].hasIncommunicabilityClause).toBe(true);
+    expect(serialized.assets[0].titleDocType).toBe('REGISTERED_SALE_DEED');
+    expect(serialized.assets[0].details.boundaries).toBe('East: Nullah; West: Main Road');
+    expect(serialized.assets[0].details.isInherited).toBe(true);
+    expect(serialized.assets[0].details.hasPartitionDeed).toBe(false);
+    expect(serialized.assets[0].details.partitionDetails).toEqual({ proceedingNo: 'INV-2014-12' });
+
+    const rehydrated = applyRemoteDraftUpdate(serialized, { currentStep: 2 });
+    expect(rehydrated.assets[0].isInherited).toBe(true);
+    expect(rehydrated.assets[0].isPartitioned).toBe(false);
+    expect(rehydrated.assets[0].hasIncommunicabilityClause).toBe(true);
+    expect(rehydrated.assets[0].details.boundaries).toBe('East: Nullah; West: Main Road');
+
+    const titleAfterReload = verifyPropertyTitle(rehydrated.assets[0], { isGoa: true });
+    expect(titleAfterReload.isPartitioned).toBe(false);
+    expect(titleAfterReload.canBequestSpecificAsset).toBe(false);
+    expect(titleAfterReload.statusText).toBe('UNPARTITIONED INHERITANCE: SPECIFIC BEQUEST PROHIBITED');
+
+    // Existing Goa execution readiness validator also remains fail-closed on unverified titles
+    const readinessMissingTitle = validateExecutionReadiness({
+      ...rehydrated,
+      assets: [{
+        ...rehydrated.assets[0],
+        registrationNumber: '',
+        details: { ...rehydrated.assets[0].details, registrationNumber: '' }
+      }]
+    }, {
+      status: 'COMPLIANT',
+      mathematicalStatus: 'COMPLIANT',
+      matrimonialDetermination: {
+        authority: 'SERVER_AUTHORITATIVE',
+        status: 'VERIFIED',
+        determinationId: 'DET-AUTH-TITLE-TEST-03',
+        regime: 'SEPARATION_OF_ASSETS',
+        verifiedAt: '2026-11-19T10:00:00.000Z',
+        evidenceRefs: [{ evidenceId: 'EV-1', verificationId: 'VER-1' }]
+      },
+      itemizedAssets: [{ id: 15, legalClass: 'INDIVIDUAL_SOLE_OWNERSHIP', testatorPercentage: 100, testatorValue: 6000000 }]
+    });
+    expect(readinessMissingTitle.isValid).toBe(false);
+    expect(readinessMissingTitle.subCode).toBe('ERR_INCOMPLETE_TITLE_PARTICULARS');
   });
 
   describe('Title Verification Boundary Safeguards (Interim Safe Architecture)', () => {

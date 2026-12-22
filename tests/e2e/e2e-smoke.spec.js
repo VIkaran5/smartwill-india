@@ -3,14 +3,49 @@ import { test, expect } from '@playwright/test';
 test.describe('SmartWill India — Full End-to-End Smoke Test & PDF Generation', () => {
   test('Complete 6-Step Journey: Personal -> Assets -> Family -> Allocation -> Review/Draft -> Payment & PDF', async ({ page }) => {
     test.setTimeout(60000);
-    // 1. Launch App
+    // Offline mocks for config + PIN verification matching Stage 4 Step 1 prerequisites
+    await page.route('**/api/public-firebase-config', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          apiKey: 'AIzaSyFakeStagingTestKey1234567890abcdef',
+          authDomain: 'smartwill-india-staging-65a7f.firebaseapp.com',
+          projectId: 'smartwill-india-staging-65a7f',
+          appId: '1:123456789012:web:abcdef123456',
+          messagingSenderId: '123456789012'
+        })
+      });
+    });
+    await page.route('https://api.postalpincode.in/pincode/**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([{ Status: 'Success', PostOffice: [{ District: 'Pune', State: 'Maharashtra' }] }])
+      });
+    });
+
+    // 1. Launch App & attach verified user session
     await page.goto('/app.html');
     await expect(page.locator('#step1')).toHaveClass(/active/);
+    await page.evaluate(() => {
+      const authSnapshot = { email: 'ramesh.sharma@example.com', emailVerified: true };
+      globalThis.__authVerificationSnapshotSpy = () => authSnapshot;
+      globalThis.__reloadAuthUserSpy = async () => authSnapshot;
+      window.currentUser = {
+        uid: 'usr_e2e_smoke_101',
+        email: 'ramesh.sharma@example.com',
+        emailVerified: true,
+        getIdToken: async () => 'mock_firebase_id_token_smoke'
+      };
+    });
 
     // ── STEP 1: Personal Details & DPDP Consent ──
     await page.check('#dpdpConsentCheckbox');
     await page.fill('#fullName', 'Dr. Ramesh Kumar Sharma');
-    await page.fill('#dob', '1980-08-15');
+    await page.selectOption('#dob_day', '15');
+    await page.selectOption('#dob_month', '08');
+    await page.selectOption('#dob_year', '1980');
     await page.selectOption('#gender', 'Male');
     await page.selectOption('#religion', 'Hindu');
     await page.selectOption('#govtIdType', 'PAN Card');
@@ -18,9 +53,15 @@ test.describe('SmartWill India — Full End-to-End Smoke Test & PDF Generation',
     await page.fill('#phone', '9876543210');
     await page.fill('#email', 'ramesh.sharma@example.com');
     await page.fill('#addressLine1', 'Flat 402, Royal Palms, Aundh');
+    await page.fill('#addressPincode', '411007');
+    await page.click('#btnVerifyPincode');
+    await expect(page.locator('#pincodeStatusBadge')).toContainText('Verified');
     await page.fill('#addressCity', 'Pune');
     await page.fill('#addressState', 'Maharashtra');
-    await page.fill('#addressPincode', '411007');
+    await page.fill('#stage4PlaceOfBirth', 'Pune, Maharashtra');
+    await page.fill('#stage4MotherName', 'Sunanda Sharma');
+    await page.fill('#stage4Occupation', 'Physician');
+    await page.selectOption('#stage4MaritalStatus', 'MARRIED');
 
     await page.click('#nextBtn');
     await expect(page.locator('#step2')).toHaveClass(/active/);
@@ -67,13 +108,21 @@ test.describe('SmartWill India — Full End-to-End Smoke Test & PDF Generation',
     await page.locator('.ben-id-type').nth(1).selectOption('PAN Card');
     await page.locator('.ben-id-digits').nth(1).fill('812B');
 
+    await page.selectOption('#stage4DebtDeclaration', 'NONE');
+    await page.selectOption('#stage4GiftDeclaration', 'NONE');
+    await page.selectOption('#stage4CollationDeclaration', 'NONE');
+
     await page.click('#nextBtn');
     await expect(page.locator('#step4')).toHaveClass(/active/);
 
     // ── STEP 4: Allocations ──
-    // In SmartWill, allocations auto-split equally (100% valid by default)
-    // Verify allocation cards are rendered
+    // Explicit allocation required (synthetic auto-split removed): split each asset equally
     await expect(page.locator('.allocation-card').first()).toBeVisible();
+    const splitButtons = page.locator('.allocation-card button:has-text("Split Equally")');
+    const cardCount = await splitButtons.count();
+    for (let i = 0; i < cardCount; i++) {
+      await splitButtons.nth(i).click();
+    }
     await page.click('#nextBtn');
     await expect(page.locator('#step5')).toHaveClass(/active/);
 
@@ -82,8 +131,8 @@ test.describe('SmartWill India — Full End-to-End Smoke Test & PDF Generation',
     await page.selectOption('#executorRelation', 'Brother');
 
     // Open Legal Will Draft Preview Modal
-    const previewBtn = page.locator('#btnPreviewDraft');
-    if (await previewBtn.isVisible()) {
+    const previewBtn = page.locator('#previewDraftBtn');
+    await expect(previewBtn).toBeVisible();
       await previewBtn.click();
       const draftModal = page.locator('#draftPreviewModal');
       await expect(draftModal).not.toHaveClass(/hidden/);
@@ -94,8 +143,8 @@ test.describe('SmartWill India — Full End-to-End Smoke Test & PDF Generation',
       await expect(draftBody).toContainText('Indian Succession Act, 1925');
       await expect(draftBody).toContainText('DR. RAMESH KUMAR SHARMA');
       await expect(draftBody).toContainText('REVOCATION OF ALL FORMER WILLS');
-      await expect(draftBody).toContainText('DECLARATION OF SOUND HEALTH AND FREE WILL');
-      await expect(draftBody).toContainText('APPOINTMENT OF WILL EXECUTOR');
+      await expect(draftBody).toContainText('SECTION II DECLARATION OF SOUND HEALTH AND TESTAMENTARY CAPACITY');
+      await expect(draftBody).toContainText('SECTION IV APPOINTMENT & OPERATIONAL POWERS OF EXECUTOR');
       await expect(draftBody).toContainText('Vikram Malhotra');
 
       // Test Trilingual tabs inside modal
@@ -114,7 +163,6 @@ test.describe('SmartWill India — Full End-to-End Smoke Test & PDF Generation',
       // Close Draft Modal
       await page.click('#closeDraftModalBtn');
       await expect(draftModal).toHaveClass(/hidden/);
-    }
 
     // Check Legal Confirmation Checkbox
     await page.check('#confirmCheckbox');

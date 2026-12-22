@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { createRequire } from 'node:module';
 
 // Ensure signing key and TTL are present in environment
 if (!process.env.SMARTWILL_EVIDENCE_SIGNING_KEY) {
@@ -45,12 +46,19 @@ import { createAttestEvidenceHandler } from '../../api/attest-evidence.js';
 import evaluateLegalHandler, { createEvaluateLegalHandler } from '../../api/evaluate-legal.js';
 import verifyDownloadHandler from '../../api/verify-download.js';
 import verifyPaymentHandler from '../../api/verify-payment.js';
+import { createGeneratePdfHandler } from '../../api/generate-pdf.js';
 import firebaseBackend from '../../api/_lib/firebase.js';
 const { db: emulatorDb } = firebaseBackend;
 import { verifyEvidence } from '../../functions/verifyEvidence.js';
 import { jsPDF } from 'jspdf';
 import snapshotSerializer from '../../functions/willSnapshotSerializer.cjs';
 const { canonicalizeWillSnapshot } = snapshotSerializer;
+const require = createRequire(import.meta.url);
+const {
+  buildApprovalClaims,
+  deterministicCanonicalJson,
+  computeRendererSha256
+} = require('../../api/_lib/validation/releaseApprovalValidator.js');
 import { classifyGoaJurisdiction, JURISDICTION_STATUS } from '../../js/legal/goaJurisdiction.js';
 import { generateEnglishWillPDF, generateWillPDF } from '../../js/services/pdf.js';
 import { updateState, resetState } from '../../js/state/store.js';
@@ -59,6 +67,65 @@ import { updateState, resetState } from '../../js/state/store.js';
 setCryptographicContextVerifier(verifyCryptographicContextToken);
 setCryptographicTicketVerifier(verifyTicketSignature);
 
+const hasFirestoreEmulator = Boolean(process.env.FIRESTORE_EMULATOR_HOST);
+const hasStorageEmulator = Boolean(process.env.FIREBASE_STORAGE_EMULATOR_HOST);
+
+function buildSignedNonGoaApproval33b({
+  approvalId = 'rel_stage1_33b_approval_001',
+  keyId = 'gov_key_stage1_33b_1'
+} = {}) {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString('utf8');
+  const rendererSha256 = computeRendererSha256();
+  const baseDoc = {
+    approvalId,
+    approvedByLegal: true,
+    approvedByProduct: true,
+    keyAlgorithm: 'Ed25519',
+    keyId,
+    legalSignOff: {
+      approved: true,
+      approverUid: 'legal_counsel_33b',
+      approverName: 'Adv. Meera Rao',
+      barEnrollmentNumber: 'MH/1234/2012',
+      writtenOpinionRef: 'OP-STAGE1-33B-01',
+      writtenOpinionSha256: 'a'.repeat(64),
+      approvedAt: '2026-01-01T00:00:00.000Z'
+    },
+    permittedRegimes: ['HINDU'],
+    productSignOff: {
+      approved: true,
+      approverUid: 'product_owner_33b',
+      approverName: 'Rohan Sharma',
+      approverRole: 'PRODUCT_OWNER',
+      releaseChecklistRef: 'CHK-STAGE1-33B-01',
+      releaseChecklistSha256: 'b'.repeat(64),
+      approvedAt: '2026-01-01T00:00:00.000Z'
+    },
+    rendererModule: 'js/services/pdfEnglish.js',
+    rendererSha256,
+    scope: 'NON_GOA_ENGLISH_SERVER_ISSUANCE',
+    status: 'ACTIVE',
+    validFrom: '2025-01-01T00:00:00.000Z',
+    validUntil: '2028-12-31T23:59:59.000Z'
+  };
+  const canonicalJson = deterministicCanonicalJson(buildApprovalClaims(baseDoc));
+  const signature = crypto.sign(null, Buffer.from(canonicalJson, 'utf8'), privateKey).toString('hex');
+  const releaseApprovalHash = crypto.createHash('sha256').update(canonicalJson, 'utf8').digest('hex').toLowerCase();
+  const approvalDoc = { ...baseDoc, signature };
+  const releaseEnv = {
+    SMARTWILL_NON_GOA_ENGLISH_RELEASE_APPROVED: 'true',
+    SMARTWILL_NON_GOA_RELEASE_APPROVAL_ID: approvalId,
+    SMARTWILL_NON_GOA_RELEASE_KEY_ID: keyId,
+    SMARTWILL_NON_GOA_RELEASE_PUBLIC_KEY: publicKeyPem,
+    SMARTWILL_NON_GOA_RELEASE_LEGAL_UID: 'legal_counsel_33b',
+    SMARTWILL_NON_GOA_RELEASE_LEGAL_BAR: 'MH/1234/2012',
+    SMARTWILL_NON_GOA_RELEASE_PRODUCT_UID: 'product_owner_33b',
+    SMARTWILL_NON_GOA_ENGLISH_RENDERER_SHA256: rendererSha256
+  };
+  return { approvalId, approvalDoc, releaseApprovalHash, releaseEnv };
+}
+
 function createMockRes() {
   let statusCode = 200;
   let headers = {};
@@ -66,18 +133,21 @@ function createMockRes() {
   let ended = false;
 
   const res = {
-    setHeader: (k, v) => { headers[k] = v; return res; },
+    setHeader: (k, v) => { headers[String(k).toLowerCase()] = v; return res; },
     status: (code) => { statusCode = code; return res; },
     json: (data) => { bodyData = data; ended = true; return res; },
-    end: () => { ended = true; return res; },
+    send: (data) => { bodyData = data; ended = true; return res; },
+    end: (data) => { if (data !== undefined) bodyData = data; ended = true; return res; },
     getStatus: () => statusCode,
     getBody: () => bodyData,
+    getHeaders: () => headers,
     isEnded: () => ended
   };
   return res;
 }
 
 describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', () => {
+  describe.skipIf(hasFirestoreEmulator)('Non-Emulator Unit & Mock-DB Suite (Groups 1–4, 5a, 6)', () => {
 
   // =========================================================================
   // GROUP 1: Server-Context Cryptographic Verification (Tests 1–8)
@@ -970,6 +1040,7 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
       const mockAdmin = {
         storage: () => ({
           bucket: () => ({
+            name: 'smartwill-india-dev.appspot.com',
             file: (path, opts) => {
               if (opts && opts.generation) passedGeneration = opts.generation;
               return mockFile;
@@ -978,14 +1049,50 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
         })
       };
 
+      const test19Hash = crypto.createHash('sha256').update(Buffer.from('Real Document Content')).digest('hex');
+      const test19Path = 'users/usr-19/wills/will-19/evidence/deed.pdf';
       const mockDb = {
         collection: (col) => ({
           doc: (id) => ({
-            get: async () => ({
-              exists: true,
-              data: () => ({ userId: 'usr-19', willId: 'will-19' })
-            }),
-            set: async () => {}
+            get: async () => {
+              if (col === 'wills' && id === 'will-19') {
+                return { exists: true, data: () => ({ userId: 'usr-19', willId: 'will-19' }) };
+              }
+              return { exists: false };
+            },
+            set: async () => {},
+            create: async () => {},
+            collection: (sub) => ({
+              doc: (subId) => ({
+                get: async () => {
+                  if (col === 'wills' && sub === 'evidence' && subId === 'ev-19') {
+                    return {
+                      exists: true,
+                      data: () => ({
+                        willId: 'will-19',
+                        userId: 'usr-19',
+                        storageBucket: 'smartwill-india-dev.appspot.com',
+                        storagePath: test19Path,
+                        storageGeneration: '987654321',
+                        serverComputedHash: test19Hash,
+                        verifiedByServer: true,
+                        malwareScanStatus: 'CLEAN',
+                        scanRecord: {
+                          scanResult: 'CLEAN',
+                          storageBucket: 'smartwill-india-dev.appspot.com',
+                          storagePath: test19Path,
+                          storageGeneration: '987654321',
+                          verifiedHash: test19Hash,
+                          scannerUid: 'scanner-19',
+                          scannedAt: new Date().toISOString()
+                        }
+                      })
+                    };
+                  }
+                  return { exists: false };
+                }
+              })
+            })
           })
         }),
         batch: () => ({ set: () => {}, commit: async () => {} })
@@ -1003,7 +1110,8 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
         headers: {},
         body: {
           willId: 'will-19',
-          documentStorageId: 'users/usr-19/wills/will-19/evidence/deed.pdf',
+          evidenceId: 'ev-19',
+          documentStorageId: test19Path,
           storageGeneration: '987654321',
           documentMetadata: { documentType: 'TITLE_DEED_REGISTERED' },
           reviewer: { verifiedBy: 'Advocate Carlos Pereira', reviewerRole: 'ADVOCATE', enrollmentNumber: 'GOA/123/2005' }
@@ -1118,6 +1226,7 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
       const mockAdmin = {
         storage: () => ({
           bucket: () => ({
+            name: 'smartwill-india-dev.appspot.com',
             file: () => mockFile
           })
         })
@@ -1181,6 +1290,7 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
       const mockAdmin = {
         storage: () => ({
           bucket: () => ({
+            name: 'smartwill-india-dev.appspot.com',
             file: () => mockFile
           })
         })
@@ -1242,7 +1352,7 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
 
       const mockAdmin = {
         storage: () => ({
-          bucket: () => ({ file: () => mockFile })
+          bucket: () => ({ name: 'smartwill-india-dev.appspot.com', file: () => mockFile })
         })
       };
 
@@ -1293,7 +1403,7 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
 
       const mockAdmin = {
         storage: () => ({
-          bucket: () => ({ file: () => mockFile })
+          bucket: () => ({ name: 'smartwill-india-dev.appspot.com', file: () => mockFile })
         })
       };
 
@@ -1460,7 +1570,7 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
         createReadStream: async function* () { yield testBytes; }
       };
       const handlerSuccess = createRegisterUploadHandler({
-        admin: { storage: () => ({ bucket: () => ({ file: () => mockSuccessFile }) }) },
+        admin: { storage: () => ({ bucket: () => ({ name: 'smartwill-india-dev.appspot.com', file: () => mockSuccessFile }) }) },
         db: mockDb,
         verifyAuth: async () => ({ uid: userId })
       });
@@ -1492,7 +1602,7 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
         }]
       };
       const handlerUnreadable = createRegisterUploadHandler({
-        admin: { storage: () => ({ bucket: () => ({ file: () => mockUnreadableFile }) }) },
+        admin: { storage: () => ({ bucket: () => ({ name: 'smartwill-india-dev.appspot.com', file: () => mockUnreadableFile }) }) },
         db: mockDb,
         verifyAuth: async () => ({ uid: userId })
       });
@@ -1523,7 +1633,7 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
         }
       };
       const handlerFailingStream = createRegisterUploadHandler({
-        admin: { storage: () => ({ bucket: () => ({ file: () => mockFailingStreamFile }) }) },
+        admin: { storage: () => ({ bucket: () => ({ name: 'smartwill-india-dev.appspot.com', file: () => mockFailingStreamFile }) }) },
         db: mockDb,
         verifyAuth: async () => ({ uid: userId })
       });
@@ -2503,12 +2613,15 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
       expect(resMalformedAuth.getStatus()).toBe(401);
     });
 
-    it('33b. Production issuance, dual-path resolution, and end-to-end browser PDF generation flow', async () => {
+    it('33b.1 Dual-path resolution, WP4.3 Goa fail-closed hold, and Non-Goa browser-to-backend PDF generation flow (mockDb)', async () => {
       const now = Date.now();
       const validUntil = now + 100_000;
       const testUid = 'usr-accept-33b';
       const testWillId = 'will-accept-33b';
       const ticketId = 'TICKET-GOA-PROD-33B';
+      const nonGoaGateB = buildSignedNonGoaApproval33b();
+      const releaseApprovalsStore = new Map([[nonGoaGateB.approvalId, nonGoaGateB.approvalDoc]]);
+      const willsAuditStore = new Map();
 
       // Ensure globals for jsdom PDF execution
       if (!globalThis.window.jspdf) {
@@ -2563,13 +2676,50 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
       validTicketData.serverSignature = computeTicketSignature(payload);
       expect(verifyTicketSignature(validTicketData)).toBe(true);
 
+      const attClaims33b = {
+        attestationId: 'ATT-33B',
+        willId: testWillId,
+        evidenceId: 'ev-goa-33b',
+        documentHash: validTicketData.serverComputedHash,
+        claimedStatutoryFact: 'GOA_CIVIL_CODE_PRE_1961',
+        reviewerUid: 'rev-33b',
+        reviewerEnrollmentNumber: 'GOA/888/2005',
+        storagePath: validTicketData.documentStorageId,
+        storageGeneration: '10332',
+        issuerId: 'smartwill-authoritative-server',
+        issuedAt: now,
+        expiresAt: validUntil
+      };
+      const attDoc33b = {
+        ...attClaims33b,
+        storageBucket: 'smartwill-india-dev.appspot.com',
+        keyVersion: 'v1',
+        status: 'ACTIVE',
+        attestationSignature: crypto.createHmac('sha256', process.env.SMARTWILL_EVIDENCE_SIGNING_KEY).update(JSON.stringify(attClaims33b)).digest('hex')
+      };
+
+      const sharedServerContextTokens = new Map();
+      const sharedAuditLogs = new Map();
       const mockDbTicket = {
         collection: (colName) => ({
           doc: (docId) => ({
-            get: async () => ({
-              exists: true,
-              data: () => validTicketData
-            })
+            get: async () => {
+              if (colName === 'evidenceTickets' && docId === ticketId) return { exists: true, data: () => validTicketData };
+              if (colName === 'statutoryAttestations' && docId === 'ATT-33B') return { exists: true, data: () => attDoc33b };
+              if (colName === 'authorizedReviewers' && docId === 'rev-33b') return { exists: true, data: () => ({ status: 'ACTIVE', enrollmentNumber: 'GOA/888/2005' }) };
+              if (colName === 'evidenceReviewAssignments' && docId === `${testWillId}__ev-goa-33b`) return { exists: true, data: () => ({ status: 'COMPLETED', willId: testWillId, evidenceId: 'ev-goa-33b', reviewerUid: 'rev-33b', completedAtMs: now, expiresAtMs: validUntil }) };
+              if (colName === 'serverContextTokens' && sharedServerContextTokens.has(docId)) return { exists: true, data: () => sharedServerContextTokens.get(docId) };
+              return { exists: false };
+            },
+            create: async (data) => {
+              if (colName === 'serverContextTokens') sharedServerContextTokens.set(docId, data);
+              if (colName === 'evidenceAuditLogs') sharedAuditLogs.set(docId, data);
+            },
+            set: async (data, opts) => {
+              if (colName === 'serverContextTokens') {
+                sharedServerContextTokens.set(docId, opts?.merge ? { ...(sharedServerContextTokens.get(docId) || {}), ...data } : data);
+              }
+            }
           })
         })
       };
@@ -2683,8 +2833,16 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
       let userDraftStore = { ...completeWillData };
       let canonicalWillsStore = {}; // Empty wills collection initially
       const mockOrdersStore = {};
+      const evaluationsStore = new Map();
+      const issuancesStore = new Map();
 
       const mockDbDualPath = {
+        runTransaction: async (fn) => fn({
+          get: async (ref) => ref.get(),
+          set: async (ref, data, opts) => ref.set(data, opts),
+          create: async (ref, data) => ref.create(data),
+          update: async (ref, data) => ref.set(data, { merge: true })
+        }),
         collection: (colName) => {
           if (colName === 'users') {
             return {
@@ -2701,9 +2859,14 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
                           if (uid === testUid && docId === 'latest') {
                             userDraftStore = opts?.merge ? { ...userDraftStore, ...data } : data;
                           }
+                        },
+                        create: async (data) => {
+                          if (uid === testUid && docId === 'latest') {
+                            userDraftStore = data;
+                          }
                         }
                       })
-                    }
+                    };
                   }
                   return { doc: () => ({ get: async () => ({ exists: false }) }) };
                 }
@@ -2720,7 +2883,35 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
                 set: async (data, opts) => {
                   canonicalWillsStore[wId] = opts?.merge ? { ...canonicalWillsStore[wId], ...data } : data;
                   return { writeTime: new Date() };
-                }
+                },
+                create: async (data) => {
+                  canonicalWillsStore[wId] = data;
+                  return { writeTime: new Date() };
+                },
+                collection: (subCol) => ({
+                  doc: (subId = `auto_${Math.random().toString(36).slice(2)}`) => ({
+                    get: async () => {
+                      const store = subCol === 'evaluations'
+                        ? evaluationsStore
+                        : (subCol === 'issuances' ? issuancesStore : (subCol === 'audit' ? willsAuditStore : null));
+                      const key = `${wId}__${subId}`;
+                      return { exists: Boolean(store && store.has(key)), data: () => store && store.get(key) };
+                    },
+                    create: async (data) => {
+                      const store = subCol === 'evaluations'
+                        ? evaluationsStore
+                        : (subCol === 'issuances' ? issuancesStore : (subCol === 'audit' ? willsAuditStore : null));
+                      if (store) store.set(`${wId}__${subId}`, data);
+                    },
+                    set: async (data, opts) => {
+                      const store = subCol === 'evaluations'
+                        ? evaluationsStore
+                        : (subCol === 'issuances' ? issuancesStore : (subCol === 'audit' ? willsAuditStore : null));
+                      const key = `${wId}__${subId}`;
+                      if (store) store.set(key, opts?.merge ? { ...(store.get(key) || {}), ...data } : data);
+                    }
+                  })
+                })
               })
             };
           }
@@ -2734,16 +2925,48 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
               })
             };
           }
-          return { doc: () => ({ get: async () => ({ exists: false }), set: async () => {} }) };
+          if (colName === 'serverContextTokens') {
+            return {
+              doc: (jti) => ({
+                get: async () => ({
+                  exists: sharedServerContextTokens.has(jti),
+                  data: () => sharedServerContextTokens.get(jti)
+                }),
+                create: async (data) => sharedServerContextTokens.set(jti, data),
+                set: async (data, opts) => sharedServerContextTokens.set(jti, opts?.merge ? { ...(sharedServerContextTokens.get(jti) || {}), ...data } : data)
+              })
+            };
+          }
+          if (colName === 'releaseApprovals') {
+            return {
+              doc: (approvalId) => ({
+                get: async () => ({
+                  exists: releaseApprovalsStore.has(approvalId),
+                  data: () => releaseApprovalsStore.get(approvalId)
+                })
+              })
+            };
+          }
+          if (colName === 'releaseRevocations') {
+            return {
+              doc: () => ({
+                get: async () => ({ exists: false })
+              })
+            };
+          }
+          return { doc: (dId = `auto_${Math.random().toString(36).slice(2)}`) => ({ get: async () => ({ exists: false }), set: async () => {}, create: async () => {} }) };
         }
       };
 
       const evalHandlerA = createEvaluateLegalHandler({
         db: mockDbDualPath,
-        verifyAuth: async () => ({ uid: testUid })
+        verifyAuth: async () => ({ uid: testUid }),
+        releaseGovernanceConfig: { env: nonGoaGateB.releaseEnv }
       });
 
-      // Call evaluate-legal with saveBeforeEvaluate: true when wills/{willId} does NOT exist
+      // Call evaluate-legal with saveBeforeEvaluate: true when wills/{willId} does NOT exist.
+      // WP4.3 Goa security hold: completeWillData lacks verified matrimonialDetermination, so
+      // evaluation persists canonical record and fails closed (canGenerateWill === false).
       const resDualPath = createMockRes();
       await evalHandlerA({
         method: 'POST',
@@ -2756,7 +2979,8 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
         }
       }, resDualPath, {
         db: mockDbDualPath,
-        auth: { uid: testUid }
+        auth: { uid: testUid },
+        releaseGovernanceConfig: { env: nonGoaGateB.releaseEnv }
       });
 
       expect(resDualPath.getStatus()).toBe(200);
@@ -2764,7 +2988,12 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
       expect(dualPathBody.success).toBe(true);
       expect(dualPathBody.willId).toBe(testWillId);
       expect(dualPathBody.isProvisional).toBe(false);
-      expect(dualPathBody.canGenerateWill).toBe(true);
+      expect(dualPathBody.jurisdiction.status).toBe('GOA_APPLICABLE');
+      expect(dualPathBody.canGenerateWill).toBe(false);
+      expect(dualPathBody.pdfIssuanceToken).toBeNull();
+      expect(dualPathBody.audit.blockers.some(b =>
+        ['ERR_CALCULATION_NOT_COMPLIANT', 'ERR_LEGITIME_BREACH', 'ERR_MATRIMONIAL_DETERMINATION_MISSING'].includes(b.code)
+      )).toBe(true);
       expect(dualPathBody.snapshotHash).toBeDefined();
       expect(dualPathBody.snapshotHash).toMatch(/^[a-f0-9]{64}$/);
 
@@ -2773,8 +3002,8 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
       expect(canonicalWillsStore[testWillId].userId).toBe(testUid);
       expect(canonicalWillsStore[testWillId].willId).toBe(testWillId);
 
-      // Adversarial check: Cross-user will access attempt rejected (403)
-      const resCrossUser = createMockRes();
+      // Adversarial check 1: Cross-user server context token rejected (403 ERR_CROSS_USER_SERVER_CONTEXT)
+      const resCrossUserCtx = createMockRes();
       await evalHandlerA({
         method: 'POST',
         headers: {},
@@ -2782,6 +3011,22 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
         body: {
           willId: testWillId,
           legalEvaluationContext: resBody.legalEvaluationContext
+        }
+      }, resCrossUserCtx, {
+        db: mockDbDualPath,
+        auth: { uid: 'usr-attacker-33b' }
+      });
+      expect(resCrossUserCtx.getStatus()).toBe(403);
+      expect(resCrossUserCtx.getBody().blockerCode).toBe('ERR_CROSS_USER_SERVER_CONTEXT');
+
+      // Adversarial check 2: Direct cross-user Will access rejected (403 ERR_FORBIDDEN_WILL_ACCESS)
+      const resCrossUser = createMockRes();
+      await evalHandlerA({
+        method: 'POST',
+        headers: {},
+        auth: { uid: 'usr-attacker-33b' },
+        body: {
+          willId: testWillId
         }
       }, resCrossUser, {
         db: mockDbDualPath,
@@ -2849,7 +3094,13 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
       localStorage.setItem('sw_last_paid_order_id', 'order-paid-33b');
       localStorage.setItem('sw_current_will_id', testWillId);
 
-      // Wire fetch to route /api/verify-download and /api/evaluate-legal to handlers
+      // Wire fetch to route /api/verify-download, /api/evaluate-legal, and /api/generate-pdf to real handlers
+      const pdfHandlerB = createGeneratePdfHandler({
+        db: mockDbDualPath,
+        verifyAuth: async () => ({ uid: testUid }),
+        releaseGovernanceConfig: { env: nonGoaGateB.releaseEnv },
+        skipRateLimit: true
+      });
       const originalFetch = globalThis.fetch;
       globalThis.fetch = async (url, opts = {}) => {
         const urlStr = String(url);
@@ -2868,12 +3119,12 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
             headers: opts.headers || {},
             auth: { uid: testUid },
             body: {
-              ...parsedBody,
-              legalEvaluationContext: (parsedBody.willId === testWillId) ? resBody.legalEvaluationContext : undefined
+              ...parsedBody
             }
           }, mockRes, {
             db: mockDbDualPath,
-            auth: { uid: testUid }
+            auth: { uid: testUid },
+            releaseGovernanceConfig: { env: nonGoaGateB.releaseEnv }
           });
           return {
             ok: mockRes.getStatus() === 200,
@@ -2881,18 +3132,39 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
             json: async () => mockRes.getBody()
           };
         }
+        if (urlStr.includes('/api/generate-pdf')) {
+          const parsedBody = JSON.parse(opts.body || '{}');
+          const mockRes = createMockRes();
+          await pdfHandlerB({
+            method: 'POST',
+            headers: opts.headers || {},
+            auth: { uid: testUid },
+            body: parsedBody
+          }, mockRes, {
+            db: mockDbDualPath,
+            verifyAuth: async () => ({ uid: testUid }),
+            releaseGovernanceConfig: { env: nonGoaGateB.releaseEnv },
+            skipRateLimit: true
+          });
+          const headersObj = mockRes.getHeaders();
+          const body = mockRes.getBody();
+          return {
+            ok: mockRes.getStatus() === 200,
+            status: mockRes.getStatus(),
+            headers: {
+              get: (name) => headersObj[String(name).toLowerCase()] ?? null
+            },
+            blob: async () => new Blob([body], { type: 'application/pdf' }),
+            json: async () => body
+          };
+        }
         return { ok: false, status: 404, json: async () => ({ error: 'Not found' }) };
       };
 
       try {
-        // Positive Case 1: Valid verified Goa draft produces Goa Section 333 PDF
-        // Seed the global store with completeWillData so the WP4.1 stale-fingerprint check
-        // (isRequestCurrentAndActive) passes. In production, the store always has the current
-        // will data populated before generateWillPDF is called.
+        // Case 1: WP4.3 Goa fail-closed hold without verified matrimonialDetermination
         updateState({ ...completeWillData, willId: testWillId });
-        const generatedFileName = await generateWillPDF({ ...completeWillData, willId: testWillId });
-        expect(generatedFileName).toContain('Goa_Section333_Open_Will.pdf');
-        expect(generatedFileName).toContain('António_Fernandes');
+        await expect(generateWillPDF({ ...completeWillData, willId: testWillId })).rejects.toThrow(/ERR_CANNOT_GENERATE_WILL|ERR_MATRIMONIAL_DETERMINATION_MISSING/);
 
         // Negative Case 2: Undetermined Goa case (domicile in Goa, unverified evidence)
         // fails closed: halts generation and throws ERR_CANNOT_GENERATE_WILL or ERR_GOA_STATUS_UNDETERMINED
@@ -2964,6 +3236,11 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
             fullName: 'Rahul Sharma',
             gender: 'Male',
             religion: 'Hindu',
+            occupation: 'Engineer',
+            maritalStatus: 'Married',
+            age: 46,
+            soundMind: true,
+            freeWill: true,
             placeOfBirth: 'New Delhi',
             fatherPob: 'New Delhi',
             motherPob: 'New Delhi',
@@ -2980,11 +3257,15 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
             dob: '1980-05-15',
             willExecutionDate: '2026-03-31',
             willExecutionPlace: 'New Delhi',
-            assetInventoryDeclaration: genuineCompletenessDecl
+            assetInventoryDeclaration: { ...genuineCompletenessDecl, verificationTicketId: genuineCompletenessDecl.serverVerificationTicket.verificationTicketId }
           },
           executor: { name: 'Vikram Sharma', relation: 'Brother', address: 'New Delhi' },
-          beneficiaries: [{ id: 'b-delhi-1', name: 'Pooja Sharma', relation: 'Spouse', share: 100 }],
-          assets: [{ id: 'a-delhi-1', type: 'Bank Account', description: 'Savings Account', value: 1000000, ownershipType: 'SELF_ACQUIRED', isPartitioned: true, allocations: [{ beneficiaryId: 'b-delhi-1', percentage: 100 }] }],
+          beneficiaries: [{ id: 'b-delhi-1', name: 'Pooja Sharma', relation: 'Spouse', age: 40, share: 100 }],
+          assets: [{ id: 'a-delhi-1', type: 'Bank Account / FD', description: 'Savings Account', value: 1000000, ownershipPercentage: 100, ownershipType: 'SELF_ACQUIRED', isPartitioned: true, allocations: [{ beneficiaryId: 'b-delhi-1', percentage: 100 }] }],
+          witnesses: [
+            { name: 'Arun Mehta', address: 'Connaught Place, New Delhi', age: 45 },
+            { name: 'Neha Verma', address: 'Karol Bagh, New Delhi', age: 38 }
+          ],
           debts: [],
           hasNoEnforceableDebtsDeclared: true,
           lifetimeGifts: [],
@@ -3013,16 +3294,10 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
         };
 
         // Seed store with delhiWillData so WP4.1 stale-fingerprint check passes
-        updateState({
-          ...delhiWillData,
-          personal: {
-            ...delhiWillData.personal,
-            occupation: '',
-            maritalStatus: ''
-          }
-        });
+        updateState({ ...delhiWillData });
         const delhiFileName = await generateWillPDF({ ...delhiWillData, paidOrderId: 'order-paid-delhi-33b' });
         expect(delhiFileName).toContain('Rahul_Sharma_EN.pdf');
+        expect(issuancesStore.size).toBe(1);
 
         // Backend Failure Case 4: Server failure (500) fails closed and aborts PDF generation
         globalThis.fetch = async () => ({
@@ -3040,27 +3315,50 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
       }
 
       // ── Subtest C: Unconditional Pre-Flight Audit Blocker Enforcement ──
+      const blockerWillDoc = {
+        userId: testUid,
+        willId: testWillId,
+        personal: personalData,
+        assets: [
+          {
+            id: 'asset-defect-1',
+            type: 'PROPERTY',
+            ownershipType: 'LEASEHOLD_RESTRICTED',
+            description: 'Restricted inalienable leasehold property'
+          }
+        ],
+        familyStructure: {}
+      };
       const mockDbWithBlockers = {
+        runTransaction: async (fn) => fn({
+          get: async (ref) => ref.get(),
+          set: async (ref, data, opts) => ref.set(data, opts),
+          create: async (ref, data) => ref.create(data),
+          update: async (ref, data) => ref.set(data, { merge: true })
+        }),
         collection: (colName) => ({
-          doc: (docId) => ({
-            get: async () => ({
-              exists: true,
-              data: () => ({
-                userId: testUid,
-                willId: testWillId,
-                personal: personalData,
-                assets: [
-                  {
-                    id: 'asset-defect-1',
-                    type: 'PROPERTY',
-                    ownershipType: 'LEASEHOLD_RESTRICTED',
-                    description: 'Restricted inalienable leasehold property'
-                  }
-                ],
-                familyStructure: {}
-              })
-            })
-          })
+          doc: (docId = `auto_${Math.random().toString(36).slice(2)}`) => {
+            if (colName === 'wills') {
+              return {
+                get: async () => ({ exists: true, data: () => blockerWillDoc }),
+                set: async () => ({ writeTime: new Date() }),
+                create: async () => ({ writeTime: new Date() }),
+                collection: () => ({
+                  doc: () => ({
+                    get: async () => ({ exists: false }),
+                    set: async () => {},
+                    create: async () => {}
+                  })
+                })
+              };
+            }
+            return {
+              get: async () => ({ exists: false }),
+              set: async () => {},
+              create: async () => {},
+              collection: () => ({ doc: () => ({ get: async () => ({ exists: false }), set: async () => {}, create: async () => {} }) })
+            };
+          }
         })
       };
 
@@ -3075,8 +3373,7 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
         headers: {},
         auth: { uid: testUid },
         body: {
-          willId: testWillId,
-          legalEvaluationContext: resBody.legalEvaluationContext
+          willId: testWillId
         }
       }, resBlockers, {
         db: mockDbWithBlockers,
@@ -3146,172 +3443,9 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
       // Part 1: Pre-payment / no-orderId path:
       // When orderId is absent, evaluation succeeds for compliance review but pdfIssuanceToken is strictly null
       expect(dualPathBody.pdfIssuanceToken).toBeNull();
-
-      // Part 2: Real Firestore Emulator integration: evaluate-legal -> verify-download.
-      // The order is persisted in the emulator with the same verified fields written by verify-payment.
-      expect(process.env.FIRESTORE_EMULATOR_HOST, 'Test 33b requires the Firestore Emulator').toBeTruthy();
-      expect(emulatorDb, 'Firebase Admin Firestore client must be initialized').toBeDefined();
-
-      const genuinePaidOrderId = 'SW_ORD_DUAL_PATH_33B';
-      const pendingOrderId = 'SW_ORD_DUAL_PATH_33B_PENDING';
-      const wrongOwnerOrderId = 'SW_ORD_DUAL_PATH_33B_WRONG_OWNER';
-      const wrongWillOrderId = 'SW_ORD_DUAL_PATH_33B_WRONG_WILL';
-      const orderIdsForCleanup = [genuinePaidOrderId, pendingOrderId, wrongOwnerOrderId, wrongWillOrderId];
-      const emulatorWillRef = emulatorDb.collection('wills').doc(testWillId);
-      const ordersCollection = emulatorDb.collection('orders');
-
-      const pendingPaidOrder = {
-        orderId: genuinePaidOrderId,
-        uid: testUid,
-        willId: testWillId,
-        amount: 299,
-        expectedAmount: 299,
-        currency: 'INR',
-        status: 'PENDING',
-        creditRedeemed: 0,
-        referredBy: null
-      };
-
-      const runEvaluateWithOrder = async (orderId) => {
-        const response = createMockRes();
-        await evalHandlerPaid({
-          method: 'POST',
-          headers: {},
-          body: { willId: testWillId, orderId, legalEvaluationContext: resBody.legalEvaluationContext }
-        }, response, { db: emulatorDb, auth: { uid: testUid } });
-        return response;
-      };
-
-      const runVerifyDownload = async (orderId, token, snapshotHash) => {
-        const response = createMockRes();
-        await verifyDownloadHandler({
-          method: 'POST',
-          headers: {},
-          body: { orderId, willId: testWillId, snapshotHash, pdfIssuanceToken: token }
-        }, response, {
-          db: emulatorDb,
-          verifyAuth: async () => ({ uid: testUid }),
-          skipRateLimit: true
-        });
-        return response;
-      };
-
-      const evalHandlerPaid = createEvaluateLegalHandler({
-        db: emulatorDb,
-        verifyAuth: async () => ({ uid: testUid })
-      });
-
-      try {
-        // Clear prior emulator state so reruns are deterministic.
-        await Promise.all(orderIdsForCleanup.map((id) => ordersCollection.doc(id).delete()));
-        const oldIssuances = await emulatorWillRef.collection('issuances').get();
-        await Promise.all(oldIssuances.docs.map((doc) => doc.ref.delete()));
-        await emulatorWillRef.set(JSON.parse(JSON.stringify({ ...completeWillData, userId: testUid, willId: testWillId })));
-        await ordersCollection.doc(genuinePaidOrderId).set(pendingPaidOrder);
-
-        // Exercise the real payment-verification handler with a controlled Cashfree response.
-        // Firestore receives PAID only through the production verification transaction.
-        const paymentVerificationResponse = createMockRes();
-        await verifyPaymentHandler({
-          method: 'POST',
-          headers: {},
-          body: { order_id: genuinePaidOrderId }
-        }, paymentVerificationResponse, {
-          db: emulatorDb,
-          verifyAuth: async () => ({ uid: testUid }),
-          cashfree: { appId: 'emulator-test-app', secretKey: 'emulator-test-secret' },
-          fetch: async () => ({
-            ok: true,
-            status: 200,
-            json: async () => ({
-              order_id: genuinePaidOrderId,
-              order_amount: 299,
-              order_currency: 'INR',
-              order_status: 'PAID',
-              customer_details: { customer_id: testUid }
-            })
-          }),
-          skipRateLimit: true
-        });
-        expect(paymentVerificationResponse.getStatus()).toBe(200);
-        expect(paymentVerificationResponse.getBody().is_paid).toBe(true);
-
-        const persistedPaidOrderDoc = await ordersCollection.doc(genuinePaidOrderId).get();
-        const persistedPaidOrder = persistedPaidOrderDoc.data();
-        expect(persistedPaidOrder.status).toBe('PAID');
-        expect(persistedPaidOrder.amount_paid).toBe(299);
-        expect(persistedPaidOrder.cashfreeOrderId).toBe(genuinePaidOrderId);
-        expect(persistedPaidOrder.cashfreeCustomerId).toBe(testUid);
-        expect(persistedPaidOrder.paidAt).toBeTruthy();
-        expect(persistedPaidOrder.verifiedAt).toBeTruthy();
-
-        const resPaidIssuance = await runEvaluateWithOrder(genuinePaidOrderId);
-        expect(resPaidIssuance.getStatus()).toBe(200);
-        const paidIssuanceBody = resPaidIssuance.getBody();
-        expect(paidIssuanceBody.success).toBe(true);
-        expect(paidIssuanceBody.pdfIssuanceToken).toBeDefined();
-        expect(paidIssuanceBody.pdfIssuanceToken.claims.version).toBe(2);
-        expect(paidIssuanceBody.pdfIssuanceToken.claims.purpose).toBe('PDF_ISSUANCE');
-        expect(paidIssuanceBody.pdfIssuanceToken.claims.orderId).toBe(genuinePaidOrderId);
-        expect(paidIssuanceBody.pdfIssuanceToken.claims.willId).toBe(testWillId);
-        expect(paidIssuanceBody.pdfIssuanceToken.claims.canGenerateWill).toBe(true);
-        expect(paidIssuanceBody.pdfIssuanceToken.claims.snapshotHash).toBe(paidIssuanceBody.snapshotHash);
-
-        const verifiedClaims = verifyCryptographicContextToken(paidIssuanceBody.pdfIssuanceToken, 'PDF_ISSUANCE');
-        expect(verifiedClaims.orderId).toBe(genuinePaidOrderId);
-        expect(verifiedClaims.willId).toBe(testWillId);
-        expect(verifiedClaims.version).toBe(2);
-
-        // Consume the actual API-issued token at the real final authorization endpoint.
-        const authorizedResponse = await runVerifyDownload(genuinePaidOrderId, paidIssuanceBody.pdfIssuanceToken, paidIssuanceBody.snapshotHash);
-        expect(authorizedResponse.getStatus()).toBe(200);
-        expect(authorizedResponse.getBody().authorized).toBe(true);
-        expect(authorizedResponse.getBody().orderId).toBe(genuinePaidOrderId);
-
-        // Invalid order variants must not receive an issuance token from evaluate-legal.
-        await ordersCollection.doc(pendingOrderId).set({ ...persistedPaidOrder, orderId: pendingOrderId, status: 'PENDING', amount_paid: 0, paidAt: null, verifiedAt: null, cashfreeOrderId: pendingOrderId });
-        await ordersCollection.doc(wrongOwnerOrderId).set({ ...persistedPaidOrder, orderId: wrongOwnerOrderId, uid: 'usr-other-33b', cashfreeCustomerId: 'usr-other-33b', cashfreeOrderId: wrongOwnerOrderId });
-        await ordersCollection.doc(wrongWillOrderId).set({ ...persistedPaidOrder, orderId: wrongWillOrderId, willId: 'will-other-33b', cashfreeOrderId: wrongWillOrderId });
-
-        for (const invalidOrderId of ['SW_ORD_DUAL_PATH_33B_MISSING', pendingOrderId, wrongOwnerOrderId, wrongWillOrderId]) {
-          const invalidEvaluation = await runEvaluateWithOrder(invalidOrderId);
-          expect(invalidEvaluation.getStatus()).toBe(200);
-          expect(invalidEvaluation.getBody().pdfIssuanceToken).toBeNull();
-        }
-
-        // Exercise final download authorization with correctly signed tokens for each hostile order.
-        const negativeCases = [
-          { orderId: 'SW_ORD_DUAL_PATH_33B_MISSING', expectedCode: 'ERR_ORDER_NOT_FOUND' },
-          { orderId: pendingOrderId, expectedCode: 'ERR_PAYMENT_NOT_VERIFIED' },
-          { orderId: wrongOwnerOrderId, expectedCode: 'ERR_ORDER_OWNER_MISMATCH' },
-          { orderId: wrongWillOrderId, expectedCode: 'ERR_ORDER_WILL_MISMATCH' }
-        ];
-
-        for (const negativeCase of negativeCases) {
-          const signedToken = await issuePdfIssuanceToken({
-            auth: { uid: testUid },
-            willId: testWillId,
-            orderId: negativeCase.orderId,
-            db: emulatorDb,
-            snapshotHash: paidIssuanceBody.snapshotHash,
-            canGenerateWill: true
-          });
-          const rejectedResponse = await runVerifyDownload(negativeCase.orderId, signedToken, paidIssuanceBody.snapshotHash);
-          expect(rejectedResponse.getStatus()).toBe(403);
-          expect(rejectedResponse.getBody().code).toBe(negativeCase.expectedCode);
-        }
-      } finally {
-        resetState();
-        const issuanceDocs = await emulatorWillRef.collection('issuances').get();
-        await Promise.all(issuanceDocs.docs.map((doc) => doc.ref.delete()));
-        const auditDocs = await emulatorDb.collection('auditLogs').where('orderId', 'in', orderIdsForCleanup).get();
-        await Promise.all(auditDocs.docs.map((doc) => doc.ref.delete()));
-        await Promise.all(orderIdsForCleanup.map((id) => ordersCollection.doc(id).delete()));
-        await emulatorWillRef.delete();
-      }
     }, 60_000);
 
-    it('34. Concurrent upload registration & Storage overwrite/delete restrictions: serializes race conditions and enforces immutable storage rules', async () => {
+    it('34a. Concurrent upload registration & static Storage rules immutability checks (mockDb)', async () => {
       // Part A: Genuinely concurrent upload registration via Promise.all
       // Simulates two concurrent upload registration requests hitting Firestore transaction
       let concurrentLockAcquiredCount = 0;
@@ -3348,6 +3482,7 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
       const mockAdmin = {
         storage: () => ({
           bucket: () => ({
+            name: 'smartwill-india.appspot.com',
             file: () => ({
               exists: async () => [true],
               getMetadata: async () => [{
@@ -3394,109 +3529,7 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
       const errorRes = res1.getStatus() === 500 ? res1 : res2;
       expect(errorRes.getBody().blockerCode).toBe('ERR_PERSISTENCE_FAILED');
 
-      // Part B: Storage emulator client security tests (Live Emulator Execution)
-      const storageHost = process.env.FIREBASE_STORAGE_EMULATOR_HOST || '127.0.0.1:9199';
-      const bucket = 'smartwill-india.appspot.com';
-      const ownerUid = 'usr-accept-34';
-      const attackerUid = 'usr-attacker-34';
-      const willId = 'will-accept-34';
-      const testPath = `users/${ownerUid}/wills/${willId}/evidence/deed_${Date.now()}.pdf`;
-      const encodedPath = encodeURIComponent(testPath);
-
-      function createMockFirebaseToken(uid) {
-        const header = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
-        const payload = Buffer.from(JSON.stringify({
-          sub: uid,
-          user_id: uid,
-          uid: uid,
-          aud: "smartwill-india",
-          iss: "https://securetoken.google.com/smartwill-india"
-        })).toString("base64url");
-        return `Firebase ${header}.${payload}.`;
-      }
-
-      let emulatorLive = false;
-      try {
-        const pingRes = await fetch(`http://${storageHost}/v0/b/${bucket}/o`, { signal: AbortSignal.timeout(10000) });
-        emulatorLive = pingRes.status === 403 || pingRes.status === 200 || pingRes.status === 501;
-      } catch {
-        emulatorLive = false;
-      }
-
-      if (!emulatorLive) {
-        throw new Error(`ERR_STORAGE_EMULATOR_UNAVAILABLE: Firebase Storage emulator is not reachable at ${storageHost}. Storage security checks cannot be skipped.`);
-      }
-        // 1. Unauthorized upload attempt (unauthenticated / no auth token) -> rejected 403 Forbidden
-        const resNoAuth = await fetch(`http://${storageHost}/v0/b/${bucket}/o?name=${encodedPath}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/pdf' },
-          body: 'Unauthorized content'
-        });
-        expect(resNoAuth.status).toBe(403);
-
-        // 2. Unauthorized upload attempt (wrong user / attacker) -> rejected 403 Forbidden
-        const resWrongUser = await fetch(`http://${storageHost}/v0/b/${bucket}/o?name=${encodedPath}`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/pdf',
-            'Authorization': createMockFirebaseToken(attackerUid)
-          },
-          body: 'Attacker upload content'
-        });
-        expect(resWrongUser.status).toBe(403);
-
-        // 3. Authorized initial upload by legitimate owner (resource == null) -> succeeds 200 OK
-        const resAuthorizedCreate = await fetch(`http://${storageHost}/v0/b/${bucket}/o?name=${encodedPath}`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/pdf',
-            'Authorization': createMockFirebaseToken(ownerUid)
-          },
-          body: 'Authentic Immutable Evidence PDF Content'
-        });
-        expect(resAuthorizedCreate.status).toBe(200);
-
-        // 4. Overwrite attempt on existing file (resource != null) -> rejected 403 Forbidden
-        const resOverwrite = await fetch(`http://${storageHost}/v0/b/${bucket}/o?name=${encodedPath}`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/pdf',
-            'Authorization': createMockFirebaseToken(ownerUid)
-          },
-          body: 'Tampered Overwrite Attempt'
-        });
-        expect(resOverwrite.status).toBe(403);
-
-        // 5. Deletion attempt by client -> rejected 403 Forbidden
-        const resDelete = await fetch(`http://${storageHost}/v0/b/${bucket}/o/${encodedPath}`, {
-          method: 'DELETE',
-          headers: {
-            'Authorization': createMockFirebaseToken(ownerUid)
-          }
-        });
-        expect(resDelete.status).toBe(403);
-
-        // 6. Unauthorized read attempt by non-owner -> rejected 403 Forbidden
-        const resAttackerRead = await fetch(`http://${storageHost}/v0/b/${bucket}/o/${encodedPath}?alt=media`, {
-          method: 'GET',
-          headers: {
-            'Authorization': createMockFirebaseToken(attackerUid)
-          }
-        });
-        expect(resAttackerRead.status).toBe(403);
-
-        // 7. Authorized read by legitimate owner -> succeeds 200 OK
-        const resOwnerRead = await fetch(`http://${storageHost}/v0/b/${bucket}/o/${encodedPath}?alt=media`, {
-          method: 'GET',
-          headers: {
-            'Authorization': createMockFirebaseToken(ownerUid)
-          }
-        });
-        expect(resOwnerRead.status).toBe(200);
-        const downloadedBytes = await resOwnerRead.text();
-        expect(downloadedBytes).toBe('Authentic Immutable Evidence PDF Content');
-
-      // Part C: Storage rules immutability specification
+      // Part C: Storage rules immutability specification (live Storage emulator tests moved to 34b)
       const storageRules = fs.readFileSync(path.resolve(process.cwd(), 'storage.rules'), 'utf8');
       expect(storageRules).toContain('allow update, delete: if false;');
       expect(storageRules).toContain('resource == null');
@@ -3547,11 +3580,23 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
                       exists: eid === evidenceId,
                       data: () => ({
                         willId,
+                        userId: ownerUid,
+                        storageBucket: 'smartwill-india-dev.appspot.com',
                         storagePath,
                         storageGeneration,
                         serverComputedHash: documentHash,
                         documentHash,
-                        verifiedByServer: true
+                        verifiedByServer: true,
+                        malwareScanStatus: 'CLEAN',
+                        scanRecord: {
+                          scanResult: 'CLEAN',
+                          storageBucket: 'smartwill-india-dev.appspot.com',
+                          storagePath,
+                          storageGeneration,
+                          verifiedHash: documentHash,
+                          scannerUid: 'scanner-prod-36',
+                          scannedAt: new Date().toISOString()
+                        }
                       })
                     })
                   })
@@ -3585,6 +3630,7 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
       };
 
       const mockBucket = {
+        name: 'smartwill-india-dev.appspot.com',
         file: (p, opts = {}) => ({
           exists: async () => [p === storagePath],
           getMetadata: async () => [{
@@ -3781,12 +3827,12 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
       const apiResWrongEvidence = createMockRes();
       await handler(apiReqWrongEvidence, apiResWrongEvidence);
 
-      expect(apiResWrongEvidence.getStatus()).toBe(200);
-      expect(apiResWrongEvidence.getBody().ticket.statutoryFactEstablished).toBe(false);
-      expect(apiResWrongEvidence.getBody().ticket.statutoryAttestation).toBe(null);
+      expect(apiResWrongEvidence.getStatus()).toBe(404);
+      expect(apiResWrongEvidence.getBody().success).toBe(false);
+      expect(apiResWrongEvidence.getBody().blockerCode).toBe('ERR_EVIDENCE_NOT_FOUND');
 
-      // Part B: Callable function with incorrect evidenceId
-      const callableWrongEvidence = await verifyEvidence.run({
+      // Part B: Callable function with incorrect evidenceId fails closed
+      await expect(verifyEvidence.run({
         willId: fix.willId,
         documentStorageId: fix.storagePath,
         evidenceId: 'ev-different-unmatched-id', // Incorrect evidence ID
@@ -3802,10 +3848,7 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
         auth: { uid: fix.ownerUid, token: {} },
         db: fix.mockDb,
         bucket: fix.mockBucket
-      });
-
-      expect(callableWrongEvidence.ticket.statutoryFactEstablished).toBe(false);
-      expect(callableWrongEvidence.ticket.statutoryAttestation).toBe(null);
+      })).rejects.toThrow(/ERR_EVIDENCE_NOT_FOUND/);
     });
 
     it('38. Correct evidence ID but incorrect Storage path or generation never establishes statutory fact', async () => {
@@ -3813,6 +3856,7 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
 
       // Bucket with mismatched generation '9999' instead of '5036'
       const mockBucketWrongGeneration = {
+        name: 'smartwill-india-dev.appspot.com',
         file: (p, opts = {}) => ({
           exists: async () => [p === fix.storagePath],
           getMetadata: async () => [{
@@ -3857,12 +3901,12 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
       const apiResWrongGen = createMockRes();
       await handler(apiReqWrongGen, apiResWrongGen);
 
-      expect(apiResWrongGen.getStatus()).toBe(200);
-      expect(apiResWrongGen.getBody().ticket.statutoryFactEstablished).toBe(false);
-      expect(apiResWrongGen.getBody().ticket.statutoryAttestation).toBe(null);
+      expect(apiResWrongGen.getStatus()).toBe(403);
+      expect(apiResWrongGen.getBody().success).toBe(false);
+      expect(apiResWrongGen.getBody().blockerCode).toBe('ERR_STORED_EVIDENCE_MISMATCH');
 
-      // Part B: Callable function with mismatched storage generation
-      const callableWrongGen = await verifyEvidence.run({
+      // Part B: Callable function with mismatched storage generation fails closed
+      await expect(verifyEvidence.run({
         willId: fix.willId,
         documentStorageId: fix.storagePath,
         evidenceId: fix.evidenceId, // Correct evidenceId
@@ -3878,10 +3922,7 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
         auth: { uid: fix.ownerUid, token: {} },
         db: fix.mockDb,
         bucket: mockBucketWrongGeneration
-      });
-
-      expect(callableWrongGen.ticket.statutoryFactEstablished).toBe(false);
-      expect(callableWrongGen.ticket.statutoryAttestation).toBe(null);
+      })).rejects.toThrow(/ERR_STORED_EVIDENCE_MISMATCH/);
     });
 
     it('38b. Storage path mismatch scenario: Evidence ID is correct, storage object is valid for user/will, but storage path differs from attested path; statutoryFactEstablished is strictly false', async () => {
@@ -3891,6 +3932,7 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
       const alternateStoragePath = `users/${fix.ownerUid}/wills/${fix.willId}/evidence/different_deed.pdf`;
 
       const mockBucketAltPath = {
+        name: 'smartwill-india-dev.appspot.com',
         file: (p, opts = {}) => ({
           exists: async () => [true],
           getMetadata: async () => [{
@@ -3935,12 +3977,12 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
       const apiResAltPath = createMockRes();
       await handler(apiReqAltPath, apiResAltPath);
 
-      expect(apiResAltPath.getStatus()).toBe(200);
-      expect(apiResAltPath.getBody().ticket.statutoryFactEstablished).toBe(false);
-      expect(apiResAltPath.getBody().ticket.statutoryAttestation).toBe(null);
+      expect(apiResAltPath.getStatus()).toBe(403);
+      expect(apiResAltPath.getBody().success).toBe(false);
+      expect(apiResAltPath.getBody().blockerCode).toBe('ERR_STORED_EVIDENCE_MISMATCH');
 
-      // Part B: Callable function with mismatched storagePath
-      const callableAltPath = await verifyEvidence.run({
+      // Part B: Callable function with mismatched storagePath fails closed
+      await expect(verifyEvidence.run({
         willId: fix.willId,
         documentStorageId: alternateStoragePath, // Differs from attested fix.storagePath
         evidenceId: fix.evidenceId, // Correct evidenceId
@@ -3956,19 +3998,459 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
         auth: { uid: fix.ownerUid, token: {} },
         db: fix.mockDb,
         bucket: mockBucketAltPath
-      });
-
-      expect(callableAltPath.ticket.statutoryFactEstablished).toBe(false);
-      expect(callableAltPath.ticket.statutoryAttestation).toBe(null);
+      })).rejects.toThrow(/ERR_STORED_EVIDENCE_MISMATCH/);
     });
   });
 
+  }); // End Non-Emulator Unit & Mock-DB Suite (Groups 1–4, 5a, 6)
+
   // =========================================================================
-  // GROUP 7: Live Firebase Security Rules & Emulator Verification (Tests 39–41)
+  // LIVE FIREBASE EMULATOR SUITE (Tests 33b.2, 34b & Group 7: Tests 39–43)
+  // Runs ONLY when FIRESTORE_EMULATOR_HOST is configured (e.g., npm run test:emu:stage1).
   // =========================================================================
-  describe('Group 7: Live Firebase Security Rules & Emulator Verification (Tests 39–41)', () => {
-    const firestoreHost = process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8080';
-    const projectId = 'smartwill-india';
+  describe.runIf(hasFirestoreEmulator)('Live Firebase Emulator Integration Suite (33b.2, 34b, Group 7)', () => {
+    it('33b.2 Real Firestore Emulator integration: Goa WP4.3 fail-closed hold and Non-Goa Gate B verify-payment -> evaluate-legal -> verify-download', async () => {
+      expect(process.env.FIRESTORE_EMULATOR_HOST, 'Test 33b.2 requires the Firestore Emulator').toBeTruthy();
+      expect(emulatorDb, 'Firebase Admin Firestore client must be initialized').toBeDefined();
+
+      const now = Date.now();
+      const testUid = 'usr-accept-33b-emu';
+      const goaWillId = 'will-accept-33b-goa-emu';
+      const nonGoaWillId = 'will-accept-33b-delhi-emu';
+      const nonGoaGateB = buildSignedNonGoaApproval33b({
+        approvalId: 'rel_stage1_33b_emu_approval',
+        keyId: 'gov_key_stage1_33b_emu'
+      });
+
+      const genuinePaidOrderId = 'SW_ORD_DUAL_PATH_33B_DELHI';
+      const pendingOrderId = 'SW_ORD_DUAL_PATH_33B_PENDING';
+      const wrongOwnerOrderId = 'SW_ORD_DUAL_PATH_33B_WRONG_OWNER';
+      const wrongWillOrderId = 'SW_ORD_DUAL_PATH_33B_WRONG_WILL';
+      const orderIdsForCleanup = [genuinePaidOrderId, pendingOrderId, wrongOwnerOrderId, wrongWillOrderId];
+      const goaWillRef = emulatorDb.collection('wills').doc(goaWillId);
+      const nonGoaWillRef = emulatorDb.collection('wills').doc(nonGoaWillId);
+      const ordersCollection = emulatorDb.collection('orders');
+      const approvalRef = emulatorDb.collection('releaseApprovals').doc(nonGoaGateB.approvalId);
+
+      const sampleRoiEvidence = createTrustedServerEvidenceFixture({
+        userId: testUid,
+        willId: nonGoaWillId,
+        documentType: 'REST_OF_INDIA_DOMICILE_CERTIFICATE',
+        documentRef: 'ROI-DOM-DEL-33B-EMU',
+        issuingAuthority: 'District Magistrate of Delhi',
+        issueDate: '1970-07-15',
+        verifiedParties: 'Parents Dev & Kanta Sharma',
+        reviewerRole: 'ADVOCATE',
+        enrollmentNumber: 'D/567/2008',
+        verifiedBy: 'Advocate Sunita Sharma, Bar Council of Delhi',
+        claimedStatutoryFact: 'REST_OF_INDIA_DOMICILE',
+        statutoryFactEstablished: true,
+        statutoryAttestation: {
+          attestationId: 'ATT-ROI-DEL-33B-EMU',
+          evidenceId: 'ev-roi-del-33b-emu',
+          statutoryFact: 'REST_OF_INDIA_DOMICILE',
+          reviewerEnrollment: 'D/567/2008'
+        }
+      });
+
+      const goaPre1961Evidence = createTrustedServerEvidenceFixture({
+        userId: testUid,
+        willId: goaWillId,
+        documentType: 'PORTUGUESE_BIRTH_REGISTRATION_ASSENTO',
+        documentRef: 'ASSENTO-GOA-33B-EMU',
+        issuingAuthority: 'Conservatória do Registo Civil',
+        issueDate: '1955-04-12',
+        verifiedParties: 'António Fernandes',
+        reviewerRole: 'ADVOCATE',
+        enrollmentNumber: 'GOA/888/2005',
+        verifiedBy: 'Advocate Raul Dias',
+        claimedStatutoryFact: 'GOA_CIVIL_CODE_PRE_1961',
+        statutoryFactEstablished: true,
+        statutoryAttestation: {
+          attestationId: 'ATT-GOA-33B-EMU',
+          evidenceId: 'ev-goa-33b-emu',
+          statutoryFact: 'GOA_CIVIL_CODE_PRE_1961',
+          reviewerEnrollment: 'GOA/888/2005'
+        }
+      });
+
+      const goaWillDoc = {
+        userId: testUid,
+        willId: goaWillId,
+        personal: {
+          fullName: 'António Fernandes',
+          placeOfBirth: 'Panaji, Goa',
+          isBornGoa: true,
+          claimsParentsPortuguese: false,
+          pre1961PortugueseRegime: true,
+          pre1961Evidence: goaPre1961Evidence,
+          parentsRestOfIndiaGoverned: false,
+          dob: '1955-04-12',
+          fatherName: 'Manuel Fernandes',
+          motherName: 'Maria Fernandes',
+          gender: 'Male',
+          maritalStatus: 'SINGLE',
+          occupation: 'Architect',
+          religion: 'Christian',
+          addressLine1: 'Rua de Ourem',
+          addressCity: 'Panaji',
+          addressState: 'Goa',
+          pincode: '403001'
+        },
+        matrimonial: {
+          regimeType: 'UNKNOWN',
+          isMarried: false,
+          isCustomAntenuptial: false
+        },
+        familyStructure: {
+          maritalStatus: 'SINGLE',
+          children: []
+        },
+        assetInventoryDeclaration: {
+          hasAncestralProperty: false,
+          hasSelfAcquiredProperty: true
+        },
+        executor: { fullName: 'Advocate Silva', name: 'Advocate Silva', relation: 'Advocate', address: 'Panaji, Goa' },
+        beneficiaries: [{ id: 'ben-1', name: 'Maria Fernandes', relation: 'Sister', relationship: 'OTHER', share: 100 }],
+        assets: [{
+          id: 'asset-1',
+          type: 'Bank Account / FD',
+          description: 'Goa Savings Account',
+          details: { bankName: 'State Bank of India', last4: '4455' },
+          ownershipPercentage: 100,
+          ownershipType: 'SOLE_OWNERSHIP',
+          propertyNature: 'MOIETY',
+          value: 5000000,
+          allocations: [{ beneficiaryId: 'ben-1', percentage: 100 }]
+        }],
+        witnesses: [
+          { fullName: 'Witness One', name: 'Witness One', address: 'Panaji, Goa' },
+          { fullName: 'Witness Two', name: 'Witness Two', address: 'Margao, Goa' }
+        ],
+        debts: [],
+        hasNoEnforceableDebtsDeclared: true,
+        lifetimeGifts: [],
+        hasNoLifetimeGiftsDeclared: true,
+        collations: [],
+        hasNoCollationsDeclared: true,
+        residuary: { allocations: [{ beneficiaryId: 'ben-1', percentage: 100 }] }
+      };
+
+      const nonGoaCompletenessDecl = createTestCompletenessDeclaration({
+        userId: testUid,
+        willId: nonGoaWillId,
+        testatorName: 'Rahul Sharma'
+      });
+
+      const nonGoaWillDoc = {
+        userId: testUid,
+        willId: nonGoaWillId,
+        personal: {
+          fullName: 'Rahul Sharma',
+          gender: 'Male',
+          religion: 'Hindu',
+          occupation: 'Engineer',
+          maritalStatus: 'Married',
+          age: 46,
+          soundMind: true,
+          freeWill: true,
+          placeOfBirth: 'New Delhi',
+          fatherPob: 'New Delhi',
+          motherPob: 'New Delhi',
+          fatherName: 'Dev Sharma',
+          motherName: 'Kanta Sharma',
+          isBornGoa: false,
+          parentsPortugueseRegime: false,
+          parentsRestOfIndiaGoverned: true,
+          parentsRestOfIndiaEvidence: sampleRoiEvidence,
+          addressLine1: 'Connaught Place',
+          addressCity: 'New Delhi',
+          addressState: 'Delhi',
+          pincode: '110001',
+          dob: '1980-05-15',
+          willExecutionDate: '2026-03-31',
+          willExecutionPlace: 'New Delhi',
+          assetInventoryDeclaration: { ...nonGoaCompletenessDecl, verificationTicketId: nonGoaCompletenessDecl.serverVerificationTicket.verificationTicketId }
+        },
+        executor: { name: 'Vikram Sharma', relation: 'Brother', address: 'New Delhi' },
+        beneficiaries: [{ id: 'b-delhi-1', name: 'Pooja Sharma', relation: 'Spouse', age: 40, share: 100 }],
+        assets: [{ id: 'a-delhi-1', type: 'Bank Account / FD', description: 'Savings Account', value: 1000000, ownershipPercentage: 100, ownershipType: 'SELF_ACQUIRED', isPartitioned: true, allocations: [{ beneficiaryId: 'b-delhi-1', percentage: 100 }] }],
+        witnesses: [
+          { name: 'Arun Mehta', address: 'Connaught Place, New Delhi', age: 45 },
+          { name: 'Neha Verma', address: 'Karol Bagh, New Delhi', age: 38 }
+        ],
+        debts: [],
+        hasNoEnforceableDebtsDeclared: true,
+        lifetimeGifts: [],
+        hasNoLifetimeGiftsDeclared: true,
+        collations: [],
+        hasNoCollationsDeclared: true,
+        residuary: { allocations: [{ beneficiaryId: 'b-delhi-1', percentage: 100 }] }
+      };
+
+      const evalHandlerPaid = createEvaluateLegalHandler({
+        verifyAuth: async () => ({ uid: testUid }),
+        releaseGovernanceConfig: { env: nonGoaGateB.releaseEnv }
+      });
+
+      const runEvaluate = async (willId, orderId = undefined) => {
+        const response = createMockRes();
+        await evalHandlerPaid({
+          method: 'POST',
+          headers: {},
+          body: orderId ? { willId, orderId } : { willId }
+        }, response, { auth: { uid: testUid }, releaseGovernanceConfig: { env: nonGoaGateB.releaseEnv } });
+        return response;
+      };
+
+      const runVerifyDownload = async (orderId, willId, token, snapshotHash) => {
+        const response = createMockRes();
+        await verifyDownloadHandler({
+          method: 'POST',
+          headers: {},
+          body: { orderId, willId, snapshotHash, pdfIssuanceToken: token }
+        }, response, {
+          verifyAuth: async () => ({ uid: testUid }),
+          skipRateLimit: true
+        });
+        return response;
+      };
+
+      try {
+        await Promise.all(orderIdsForCleanup.map((id) => ordersCollection.doc(id).delete()));
+        for (const ref of [goaWillRef, nonGoaWillRef]) {
+          const oldIssuances = await ref.collection('issuances').get();
+          await Promise.all(oldIssuances.docs.map((doc) => doc.ref.delete()));
+          const oldEvals = await ref.collection('evaluations').get();
+          await Promise.all(oldEvals.docs.map((doc) => doc.ref.delete()));
+        }
+
+        await goaWillRef.set(JSON.parse(JSON.stringify(goaWillDoc)));
+        await nonGoaWillRef.set(JSON.parse(JSON.stringify(nonGoaWillDoc)));
+        await approvalRef.set(JSON.parse(JSON.stringify(nonGoaGateB.approvalDoc)));
+
+        // 1. Goa WP4.3 fail-closed hold without verified matrimonialDetermination
+        const resGoaEval = await runEvaluate(goaWillId);
+        expect(resGoaEval.getStatus()).toBe(200);
+        const goaEvalBody = resGoaEval.getBody();
+        expect(goaEvalBody.jurisdiction.status).toBe('GOA_APPLICABLE');
+        expect(goaEvalBody.canGenerateWill).toBe(false);
+        expect(goaEvalBody.pdfIssuanceToken).toBeNull();
+        expect(goaEvalBody.audit.blockers.some(b => b.code === 'ERR_MATRIMONIAL_DETERMINATION_MISSING')).toBe(true);
+
+        // 2. Real verify-payment -> evaluate-legal -> verify-download flow for Non-Goa Gate B Will
+        await ordersCollection.doc(genuinePaidOrderId).set({
+          orderId: genuinePaidOrderId,
+          uid: testUid,
+          willId: nonGoaWillId,
+          amount: 299,
+          expectedAmount: 299,
+          currency: 'INR',
+          status: 'PENDING',
+          creditRedeemed: 0,
+          referredBy: null
+        });
+
+        const paymentVerificationResponse = createMockRes();
+        await verifyPaymentHandler({
+          method: 'POST',
+          headers: {},
+          body: { order_id: genuinePaidOrderId }
+        }, paymentVerificationResponse, {
+          verifyAuth: async () => ({ uid: testUid }),
+          cashfree: { appId: 'TEST_emulator-app', secretKey: 'emulator-test-secret' },
+          fetch: async () => ({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              order_id: genuinePaidOrderId,
+              order_amount: 299,
+              order_currency: 'INR',
+              order_status: 'PAID',
+              customer_details: { customer_id: testUid }
+            })
+          }),
+          skipRateLimit: true
+        });
+        expect(paymentVerificationResponse.getStatus()).toBe(200);
+        expect(paymentVerificationResponse.getBody().is_paid).toBe(true);
+
+        const persistedPaidOrderDoc = await ordersCollection.doc(genuinePaidOrderId).get();
+        const persistedPaidOrder = persistedPaidOrderDoc.data();
+        expect(persistedPaidOrder.status).toBe('PAID');
+        expect(persistedPaidOrder.amount_paid).toBe(299);
+        expect(persistedPaidOrder.cashfreeOrderId).toBe(genuinePaidOrderId);
+        expect(persistedPaidOrder.cashfreeCustomerId).toBe(testUid);
+        expect(persistedPaidOrder.paidAt).toBeTruthy();
+        expect(persistedPaidOrder.verifiedAt).toBeTruthy();
+
+        const resPaidIssuance = await runEvaluate(nonGoaWillId, genuinePaidOrderId);
+        expect(resPaidIssuance.getStatus()).toBe(200);
+        const paidIssuanceBody = resPaidIssuance.getBody();
+        expect(paidIssuanceBody.success).toBe(true);
+        expect(paidIssuanceBody.canGenerateWill).toBe(true);
+        expect(paidIssuanceBody.pdfIssuanceToken).toBeDefined();
+        expect(paidIssuanceBody.pdfIssuanceToken.claims.version).toBe(2);
+        expect(paidIssuanceBody.pdfIssuanceToken.claims.purpose).toBe('PDF_ISSUANCE');
+        expect(paidIssuanceBody.pdfIssuanceToken.claims.orderId).toBe(genuinePaidOrderId);
+        expect(paidIssuanceBody.pdfIssuanceToken.claims.willId).toBe(nonGoaWillId);
+        expect(paidIssuanceBody.pdfIssuanceToken.claims.canGenerateWill).toBe(true);
+        expect(paidIssuanceBody.pdfIssuanceToken.claims.snapshotHash).toBe(paidIssuanceBody.snapshotHash);
+
+        const verifiedClaims = verifyCryptographicContextToken(paidIssuanceBody.pdfIssuanceToken, 'PDF_ISSUANCE');
+        expect(verifiedClaims.orderId).toBe(genuinePaidOrderId);
+        expect(verifiedClaims.willId).toBe(nonGoaWillId);
+        expect(verifiedClaims.version).toBe(2);
+
+        const authorizedResponse = await runVerifyDownload(genuinePaidOrderId, nonGoaWillId, paidIssuanceBody.pdfIssuanceToken, paidIssuanceBody.snapshotHash);
+        expect(authorizedResponse.getStatus()).toBe(200);
+        expect(authorizedResponse.getBody().authorized).toBe(true);
+        expect(authorizedResponse.getBody().orderId).toBe(genuinePaidOrderId);
+
+        // Invalid order variants must not receive an issuance token from evaluate-legal.
+        await ordersCollection.doc(pendingOrderId).set({ ...persistedPaidOrder, orderId: pendingOrderId, status: 'PENDING', amount_paid: 0, paidAt: null, verifiedAt: null, cashfreeOrderId: pendingOrderId });
+        await ordersCollection.doc(wrongOwnerOrderId).set({ ...persistedPaidOrder, orderId: wrongOwnerOrderId, uid: 'usr-other-33b', cashfreeCustomerId: 'usr-other-33b', cashfreeOrderId: wrongOwnerOrderId });
+        await ordersCollection.doc(wrongWillOrderId).set({ ...persistedPaidOrder, orderId: wrongWillOrderId, willId: 'will-other-33b', cashfreeOrderId: wrongWillOrderId });
+
+        for (const invalidOrderId of ['SW_ORD_DUAL_PATH_33B_MISSING', pendingOrderId, wrongOwnerOrderId, wrongWillOrderId]) {
+          const invalidEvaluation = await runEvaluate(nonGoaWillId, invalidOrderId);
+          expect(invalidEvaluation.getStatus()).toBe(200);
+          expect(invalidEvaluation.getBody().pdfIssuanceToken).toBeNull();
+        }
+
+        const negativeCases = [
+          { orderId: 'SW_ORD_DUAL_PATH_33B_MISSING', expectedCode: 'ERR_ORDER_NOT_FOUND' },
+          { orderId: pendingOrderId, expectedCode: 'ERR_PAYMENT_NOT_VERIFIED' },
+          { orderId: wrongOwnerOrderId, expectedCode: 'ERR_ORDER_OWNER_MISMATCH' },
+          { orderId: wrongWillOrderId, expectedCode: 'ERR_ORDER_WILL_MISMATCH' }
+        ];
+
+        for (const negativeCase of negativeCases) {
+          const signedToken = await issuePdfIssuanceToken({
+            auth: { uid: testUid },
+            willId: nonGoaWillId,
+            orderId: negativeCase.orderId,
+            db: emulatorDb,
+            snapshotHash: paidIssuanceBody.snapshotHash,
+            evaluationId: paidIssuanceBody.pdfIssuanceToken.claims.evaluationId,
+            canGenerateWill: true
+          });
+          const rejectedResponse = await runVerifyDownload(negativeCase.orderId, nonGoaWillId, signedToken, paidIssuanceBody.snapshotHash);
+          expect(rejectedResponse.getStatus()).toBe(403);
+          expect(rejectedResponse.getBody().code).toBe(negativeCase.expectedCode);
+        }
+      } finally {
+        for (const ref of [goaWillRef, nonGoaWillRef]) {
+          const issuanceDocs = await ref.collection('issuances').get();
+          await Promise.all(issuanceDocs.docs.map((doc) => doc.ref.delete()));
+          const evalDocs = await ref.collection('evaluations').get();
+          await Promise.all(evalDocs.docs.map((doc) => doc.ref.delete()));
+          await ref.delete();
+        }
+        const auditDocs = await emulatorDb.collection('auditLogs').where('orderId', 'in', orderIdsForCleanup).get();
+        await Promise.all(auditDocs.docs.map((doc) => doc.ref.delete()));
+        await Promise.all(orderIdsForCleanup.map((id) => ordersCollection.doc(id).delete()));
+        await approvalRef.delete();
+      }
+    }, 60_000);
+
+    it.runIf(hasStorageEmulator)('34b. Storage emulator client security tests: overwrite/delete restrictions and owner isolation', async () => {
+      const storageHost = process.env.FIREBASE_STORAGE_EMULATOR_HOST || '127.0.0.1:9199';
+      const projectId = process.env.GCLOUD_PROJECT || 'smartwill-india-dev';
+      const bucket = `${projectId}.appspot.com`;
+      const ownerUid = 'usr-accept-34';
+      const attackerUid = 'usr-attacker-34';
+      const willId = 'will-accept-34';
+      const testPath = `users/${ownerUid}/wills/${willId}/evidence/deed_${Date.now()}.pdf`;
+      const encodedPath = encodeURIComponent(testPath);
+
+      function createMockFirebaseToken(uid) {
+        const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+        const payload = Buffer.from(JSON.stringify({
+          sub: uid,
+          user_id: uid,
+          uid,
+          aud: projectId,
+          iss: `https://securetoken.google.com/${projectId}`
+        })).toString('base64url');
+        return `Firebase ${header}.${payload}.`;
+      }
+
+      let emulatorLive = false;
+      try {
+        const pingRes = await fetch(`http://${storageHost}/v0/b/${bucket}/o`, { signal: AbortSignal.timeout(10000) });
+        emulatorLive = pingRes.status === 403 || pingRes.status === 200 || pingRes.status === 501;
+      } catch {
+        emulatorLive = false;
+      }
+
+      if (!emulatorLive) {
+        throw new Error(`ERR_STORAGE_EMULATOR_UNAVAILABLE: Firebase Storage emulator is not reachable at ${storageHost}.`);
+      }
+
+      const resNoAuth = await fetch(`http://${storageHost}/v0/b/${bucket}/o?name=${encodedPath}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/pdf' },
+        body: 'Unauthorized content'
+      });
+      expect(resNoAuth.status).toBe(403);
+
+      const resWrongUser = await fetch(`http://${storageHost}/v0/b/${bucket}/o?name=${encodedPath}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/pdf',
+          'Authorization': createMockFirebaseToken(attackerUid)
+        },
+        body: 'Attacker upload content'
+      });
+      expect(resWrongUser.status).toBe(403);
+
+      const resAuthorizedCreate = await fetch(`http://${storageHost}/v0/b/${bucket}/o?name=${encodedPath}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/pdf',
+          'Authorization': createMockFirebaseToken(ownerUid)
+        },
+        body: 'Authentic Immutable Evidence PDF Content'
+      });
+      expect(resAuthorizedCreate.status).toBe(200);
+
+      const resOverwrite = await fetch(`http://${storageHost}/v0/b/${bucket}/o?name=${encodedPath}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/pdf',
+          'Authorization': createMockFirebaseToken(ownerUid)
+        },
+        body: 'Tampered Overwrite Attempt'
+      });
+      expect(resOverwrite.status).toBe(403);
+
+      const resDelete = await fetch(`http://${storageHost}/v0/b/${bucket}/o/${encodedPath}`, {
+        method: 'DELETE',
+        headers: { 'Authorization': createMockFirebaseToken(ownerUid) }
+      });
+      expect(resDelete.status).toBe(403);
+
+      const resAttackerRead = await fetch(`http://${storageHost}/v0/b/${bucket}/o/${encodedPath}?alt=media`, {
+        method: 'GET',
+        headers: { 'Authorization': createMockFirebaseToken(attackerUid) }
+      });
+      expect(resAttackerRead.status).toBe(403);
+
+      const resOwnerRead = await fetch(`http://${storageHost}/v0/b/${bucket}/o/${encodedPath}?alt=media`, {
+        method: 'GET',
+        headers: { 'Authorization': createMockFirebaseToken(ownerUid) }
+      });
+      expect(resOwnerRead.status).toBe(200);
+      expect(await resOwnerRead.text()).toBe('Authentic Immutable Evidence PDF Content');
+    });
+
+    // =========================================================================
+    // GROUP 7: Live Firebase Security Rules & Emulator Verification (Tests 39–43)
+    // =========================================================================
+    describe('Group 7: Live Firebase Security Rules & Emulator Verification (Tests 39–43)', () => {
+      const firestoreHost = process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8080';
+      const projectId = process.env.GCLOUD_PROJECT || 'smartwill-india-dev';
 
     function createMockJwt(uid) {
       const header = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
@@ -4099,6 +4581,7 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
       });
       expect(readRes.status).toBe(403);
     });
-  });
+    }); // End Group 7
+  }); // End Live Firebase Emulator Integration Suite
 
 });

@@ -14,24 +14,20 @@
  *    the entire Firestore transaction is aborted by the Emulator, ensuring ZERO issuance documents
  *    and ZERO audit log entries are committed.
  *
- * Run with:
- *   firebase emulators:exec --only firestore "node tests/integration/stage4WP42BConcurrencyEmulator.cjs"
+ * Run via:
+ *   npm run test:emu:wp42b
+ *   (or node scripts/firebase-safe.cjs --target=dev -- emulators:exec --only firestore,storage "node tests/integration/stage4WP42BConcurrencyEmulator.cjs")
  */
 
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const admin = require('firebase-admin');
+const { initIsolatedEmulatorAdmin } = require('./_emulatorGuard.cjs');
 
 process.env.NODE_ENV = 'test';
+delete process.env.VERCEL_ENV;
 
-if (!process.env.FIRESTORE_EMULATOR_HOST) {
-  throw new Error('FIRESTORE_EMULATOR_HOST is required; refusing to run against production.');
-}
-
-if (!admin.apps.length) {
-  admin.initializeApp({ projectId: process.env.GCLOUD_PROJECT || 'smartwill-india' });
-}
-const db = admin.firestore();
+const { db } = initIsolatedEmulatorAdmin(admin, process.env, { requiredServices: ['firestore', 'storage'] });
 
 if (!process.env.SMARTWILL_EVIDENCE_SIGNING_KEY) {
   process.env.SMARTWILL_EVIDENCE_SIGNING_KEY = crypto.randomBytes(32).toString('hex');
@@ -78,8 +74,15 @@ async function runTest() {
     willId,
     personal: { fullName: 'Dr. Joseph Fernandes', city: 'Panaji', state: 'Goa' },
     familyStructure: { maritalStatus: 'MARRIED' },
-    beneficiaries: [{ name: 'Maria Fernandes', share: 50 }],
-    assets: [{ type: 'BANK', accountNo: '1122334455' }]
+    beneficiaries: [{ id: 'b1', name: 'Maria Fernandes', relation: 'Spouse', share: 100 }],
+    assets: [{
+      id: 'asset-bank-1',
+      type: 'Bank Account / FD',
+      desc: 'Panaji Savings Account',
+      value: 500000,
+      ownershipPercentage: 100,
+      allocations: [{ beneficiaryId: 'b1', percentage: 100 }]
+    }]
   };
 
   const canonicalSnapshot = canonicalizeWillSnapshot({ ...testWill, willId, userId: testUid });
@@ -301,7 +304,6 @@ async function runTest() {
   };
 
   await evaluateLegalHandler(reqEvalCollision, resEvalCollision, {
-    db,
     verifyAuth: async () => ({ uid: testUid })
   });
   console.error = origErr2;

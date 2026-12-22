@@ -16,6 +16,7 @@ const createEvaluateLegalHandler = evaluateLegalModule.createEvaluateLegalHandle
 import middleware from '../../api/_lib/middleware.js';
 import { issuePdfIssuanceToken } from '../../functions/evidenceVerificationEngine.cjs';
 import { canonicalizeWillSnapshot } from '../../functions/willSnapshotSerializer.cjs';
+import releaseApprovalValidator from '../../api/_lib/validation/releaseApprovalValidator.js';
 import { generateGoaSection333PDF } from '../../js/services/pdfGoaSection333.js';
 import * as inheritanceCalculatorModule from '../../js/legal/inheritanceCalculator.js';
 import * as goaJurisdictionModule from '../../js/legal/goaJurisdiction.js';
@@ -313,6 +314,8 @@ function createMockFirestore(initialData = {}, options = {}) {
     wills: new Map(Object.entries(initialData.wills !== undefined ? initialData.wills : defaultWills)),
     evaluations: new Map(Object.entries(initialData.evaluations !== undefined ? initialData.evaluations : defaultEvaluations)),
     issuances: new Map(Object.entries(initialData.issuances || {})),
+    releaseApprovals: new Map(Object.entries(initialData.releaseApprovals || {})),
+    releaseRevocations: new Map(Object.entries(initialData.releaseRevocations || {})),
     audit: new Map(Object.entries(initialData.audit || {})),
     auditLogs: [],
     _auditLogsMap: new Map()
@@ -3502,6 +3505,513 @@ describe('Stage 4 WP4.2-C: Backend PDF Generation Endpoint (Unit Tests)', () => 
       // JTI NOT consumed
       const compositeJtiKey = `${defaultWillId}_${jti}`;
       expect(db._store.issuances.has(compositeJtiKey) || db._store.issuances.has(jti)).toBe(false);
+    });
+
+    it('IT-PDF-07: Genuine Non-Goa signed Ed25519 Gate B end-to-end flow: evaluates, generates real English binary PDF, consumes JTI atomically, blocks replay, and fails closed on revocation', async () => {
+      const {
+        buildApprovalClaims,
+        deterministicCanonicalJson,
+        computeRendererSha256
+      } = releaseApprovalValidator;
+
+      const roiUid = 'usr_roi_gateb_e2e';
+      const roiWillId = 'will_roi_gateb_e2e';
+      const roiOrderId = 'SW_ORDER_ROI_GATEB_01';
+      const approvalId = 'rel_wp4_optA_e2e_001';
+      const keyId = 'gov_key_wp4_optA_1';
+
+      const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+      const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString('utf8');
+      const rendererSha256 = computeRendererSha256();
+      const baseApprovalDoc = {
+        approvalId,
+        approvedByLegal: true,
+        approvedByProduct: true,
+        keyAlgorithm: 'Ed25519',
+        keyId,
+        legalSignOff: {
+          approved: true,
+          approverUid: 'legal_counsel_wp4',
+          approverName: 'Adv. Meera Rao',
+          barEnrollmentNumber: 'MH/1234/2012',
+          writtenOpinionRef: 'OP-WP4-2026-01',
+          writtenOpinionSha256: 'a'.repeat(64),
+          approvedAt: '2026-01-01T00:00:00.000Z'
+        },
+        permittedRegimes: ['HINDU'],
+        productSignOff: {
+          approved: true,
+          approverUid: 'product_owner_wp4',
+          approverName: 'Rohan Sharma',
+          approverRole: 'PRODUCT_OWNER',
+          releaseChecklistRef: 'CHK-WP4-2026-01',
+          releaseChecklistSha256: 'b'.repeat(64),
+          approvedAt: '2026-01-01T00:00:00.000Z'
+        },
+        rendererModule: 'js/services/pdfEnglish.js',
+        rendererSha256,
+        scope: 'NON_GOA_ENGLISH_SERVER_ISSUANCE',
+        status: 'ACTIVE',
+        validFrom: '2025-01-01T00:00:00.000Z',
+        validUntil: '2028-12-31T23:59:59.000Z'
+      };
+      const approvalCanonical = deterministicCanonicalJson(buildApprovalClaims(baseApprovalDoc));
+      const signature = crypto.sign(null, Buffer.from(approvalCanonical, 'utf8'), privateKey).toString('hex');
+      const approvalDoc = { ...baseApprovalDoc, signature };
+      const releaseEnv = {
+        SMARTWILL_NON_GOA_ENGLISH_RELEASE_APPROVED: 'true',
+        SMARTWILL_NON_GOA_RELEASE_APPROVAL_ID: approvalId,
+        SMARTWILL_NON_GOA_RELEASE_KEY_ID: keyId,
+        SMARTWILL_NON_GOA_RELEASE_PUBLIC_KEY: publicKeyPem,
+        SMARTWILL_NON_GOA_RELEASE_LEGAL_UID: 'legal_counsel_wp4',
+        SMARTWILL_NON_GOA_RELEASE_LEGAL_BAR: 'MH/1234/2012',
+        SMARTWILL_NON_GOA_RELEASE_PRODUCT_UID: 'product_owner_wp4',
+        SMARTWILL_NON_GOA_ENGLISH_RENDERER_SHA256: rendererSha256
+      };
+
+      const parentsRoiEvidence = createTrustedServerEvidenceFixture({
+        userId: roiUid,
+        willId: roiWillId,
+        documentType: 'REST_OF_INDIA_DOMICILE_CERTIFICATE',
+        documentRef: 'ROI-DOM-MH-2026',
+        issuingAuthority: 'Tahsildar Pune',
+        issueDate: '2020-01-10',
+        verifiedParties: 'Parents Narasimha Rao & Lakshmi Rao',
+        claimedStatutoryFact: 'REST_OF_INDIA_DOMICILE',
+        statutoryFactEstablished: true,
+        statutoryAttestation: {
+          attestationId: 'ATT-ROI-MH-02',
+          evidenceId: 'ev_roi_mh_02',
+          statutoryFact: 'REST_OF_INDIA_DOMICILE'
+        }
+      });
+
+      const nonGoaWill = {
+        userId: roiUid,
+        willId: roiWillId,
+        personal: {
+          fullName: 'Venkatesh Rao',
+          dob: '1980-05-14',
+          dateOfBirth: '1980-05-14',
+          willExecutionDate: '2026-01-15',
+          willExecutionPlace: 'Pune, Maharashtra',
+          soundMind: true,
+          gender: 'Male',
+          religion: 'Hindu',
+          pob: 'Pune, Maharashtra',
+          placeOfBirth: 'Pune, Maharashtra',
+          addressLine1: 'Flat 401, Prabhat Road',
+          addressCity: 'Pune',
+          addressState: 'Maharashtra',
+          addressPincode: '411004',
+          motherName: 'Lakshmi Rao',
+          fatherName: 'Narasimha Rao',
+          occupation: 'Engineer',
+          maritalStatus: 'MARRIED',
+          parentsPortugueseRegime: false,
+          parentsRestOfIndiaGoverned: true,
+          parentsRestOfIndiaEvidence: parentsRoiEvidence
+        },
+        assets: [
+          {
+            id: 'ast-1',
+            type: 'Bank Account / FD',
+            desc: 'HDFC Bank Savings Account',
+            ownershipPercentage: 100,
+            value: 1500000,
+            details: { bankName: 'HDFC Bank', last4: '4321' },
+            allocations: [{ beneficiaryId: 'ben-1', percentage: 100 }]
+          }
+        ],
+        beneficiaries: [
+          { id: 'ben-1', name: 'Anita Rao', relation: 'Spouse', phone: '9848011122' },
+          { id: 'ben-2', name: 'Kiran Rao', relation: 'Son', age: 24 }
+        ],
+        residuary: {
+          allocations: [
+            { beneficiaryId: 'ben-1', percentage: 70 },
+            { beneficiaryId: 'ben-2', percentage: 30 }
+          ]
+        },
+        debts: [],
+        hasNoEnforceableDebtsDeclared: true,
+        lifetimeGifts: [],
+        hasNoLifetimeGiftsDeclared: true,
+        collations: [],
+        hasNoCollationsDeclared: true,
+        executor: { name: 'Suresh Rao', fullName: 'Suresh Rao', relation: 'Brother', address: 'Pune, Maharashtra' },
+        witnesses: [
+          { name: 'Witness Alpha', fullName: 'Witness Alpha', address: 'Pune, Maharashtra' },
+          { name: 'Witness Beta', fullName: 'Witness Beta', address: 'Mumbai, Maharashtra' }
+        ]
+      };
+
+      const db = createMockFirestore({
+        orders: {
+          [roiOrderId]: {
+            uid: roiUid,
+            willId: roiWillId,
+            status: 'PAID',
+            currency: 'INR',
+            expectedAmount: 299,
+            amount: 299,
+            amount_paid: 299,
+            cashfreeOrderId: roiOrderId,
+            cashfreeCustomerId: roiUid,
+            paidAt: '2026-11-10T06:00:00.000Z',
+            verifiedAt: '2026-11-10T06:00:01.000Z'
+          }
+        },
+        wills: { [roiWillId]: JSON.parse(JSON.stringify(nonGoaWill)) },
+        evaluations: {},
+        releaseApprovals: { [approvalId]: approvalDoc }
+      });
+
+      const releaseGovernanceConfig = { env: releaseEnv };
+      const legalEvaluationContext = createTestAuthContext({
+        userId: roiUid,
+        willId: roiWillId,
+        purpose: 'LEGAL_EVALUATION'
+      });
+
+      // Step 1: Real server evaluation
+      const evalHandler = createEvaluateLegalHandler({
+        db,
+        verifyAuth: async () => ({ uid: roiUid, email: 'venkatesh@example.com' }),
+        releaseGovernanceConfig
+      });
+      const { req: evalReq, res: evalRes } = createMockReqRes('POST', {}, {
+        willId: roiWillId,
+        orderId: roiOrderId,
+        saveBeforeEvaluate: true,
+        willData: nonGoaWill,
+        legalEvaluationContext
+      }, { uid: roiUid });
+      await evalHandler(evalReq, evalRes);
+
+      expect(evalRes.statusCode).toBe(200);
+      expect(evalRes.body.canGenerateWill).toBe(true);
+      expect(evalRes.body.nonGoaReleaseApproved).toBe(true);
+      expect(evalRes.body.jurisdiction.status).toBe('GOA_NOT_APPLICABLE');
+      expect(evalRes.body.pdfIssuanceToken).toBeTruthy();
+
+      const { evaluationId, pdfIssuanceToken, snapshotHash } = evalRes.body;
+      const jti = pdfIssuanceToken.claims.jti;
+
+      // Step 2: Real /api/generate-pdf with real js/services/pdfEnglish.js (NO renderer mock)
+      const pdfHandler = generatePdfHandler.createGeneratePdfHandler({
+        db,
+        skipRateLimit: true,
+        verifyAuth: async () => ({ uid: roiUid }),
+        releaseGovernanceConfig
+      });
+      const { req: pdfReq, res: pdfRes } = createMockReqRes('POST', {}, {
+        orderId: roiOrderId,
+        willId: roiWillId,
+        snapshotHash,
+        pdfIssuanceToken,
+        language: 'en'
+      }, { uid: roiUid });
+      await pdfHandler(pdfReq, pdfRes);
+
+      expect(pdfRes.statusCode).toBe(200);
+      expect(pdfRes.headers['Content-Type']).toBe('application/pdf');
+      expect(pdfRes.headers['X-Evaluation-Id']).toBe(evaluationId);
+      expect(pdfRes.headers['X-Issuance-JTI']).toBe(jti);
+      expect(Buffer.isBuffer(pdfRes.pdfBuffer)).toBe(true);
+      expect(pdfRes.pdfBuffer.subarray(0, 5).toString('utf8')).toBe('%PDF-');
+      expect(pdfRes.pdfBuffer.toString('utf8')).toContain('%%EOF');
+
+      // Single-use JTI and Gate B metadata persisted atomically
+      const storedIssuance = db._store.issuances.get(`${roiWillId}_${jti}`) || db._store.issuances.get(jti);
+      expect(storedIssuance).toBeDefined();
+      expect(storedIssuance.status).toBe('PDF_AUTHORIZED_AND_ISSUED');
+      expect(storedIssuance.releaseApprovalId).toBe(approvalId);
+
+      // Step 3: Replay with identical token/JTI fails closed
+      const { req: replayReq, res: replayRes } = createMockReqRes('POST', {}, {
+        orderId: roiOrderId,
+        willId: roiWillId,
+        snapshotHash,
+        pdfIssuanceToken,
+        language: 'en'
+      }, { uid: roiUid });
+      await pdfHandler(replayReq, replayRes);
+      expect(replayRes.statusCode).toBe(409);
+      expect(replayRes.body.code).toBe('ERR_TOKEN_ALREADY_CONSUMED');
+
+      // Step 4: Fresh token fails closed if Gate B approval is revoked in Firestore before issuance
+      const { req: evalReq2, res: evalRes2 } = createMockReqRes('POST', {}, {
+        willId: roiWillId,
+        orderId: roiOrderId,
+        saveBeforeEvaluate: true,
+        willData: nonGoaWill,
+        legalEvaluationContext
+      }, { uid: roiUid });
+      await evalHandler(evalReq2, evalRes2);
+      expect(evalRes2.statusCode).toBe(200);
+      expect(evalRes2.body.pdfIssuanceToken).toBeTruthy();
+
+      const freshToken = evalRes2.body.pdfIssuanceToken;
+      const freshJti = freshToken.claims.jti;
+      db._store.releaseRevocations.set(approvalId, { approvalId, revoked: true, reason: 'Post-release hold' });
+
+      const { req: revokedReq, res: revokedRes } = createMockReqRes('POST', {}, {
+        orderId: roiOrderId,
+        willId: roiWillId,
+        snapshotHash: evalRes2.body.snapshotHash,
+        pdfIssuanceToken: freshToken,
+        language: 'en'
+      }, { uid: roiUid });
+      await pdfHandler(revokedReq, revokedRes);
+
+      expect(revokedRes.statusCode).toBe(403);
+      expect(revokedRes.body.code).toBe('ERR_NON_GOA_LEGAL_APPROVAL_REQUIRED');
+      expect(revokedRes.pdfBuffer).toBeNull();
+      expect(db._store.issuances.has(`${roiWillId}_${freshJti}`) || db._store.issuances.has(freshJti)).toBe(false);
+    });
+
+    it('IT-PDF-08: Fail-closed Non-Goa minor-bequest safeguard: blocks evaluation and PDF issuance without consuming JTI even if client passes guardian or raw trustees', async () => {
+      const {
+        buildApprovalClaims,
+        deterministicCanonicalJson,
+        computeRendererSha256
+      } = releaseApprovalValidator;
+
+      const minorUid = 'usr_roi_minor_blocked';
+      const minorWillId = 'will_roi_minor_blocked';
+      const minorOrderId = 'SW_ORDER_ROI_MINOR_01';
+      const approvalId = 'rel_wp4_rev2_minor_001';
+      const keyId = 'gov_key_wp4_rev2_1';
+
+      const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+      const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString('utf8');
+      const rendererSha256 = computeRendererSha256();
+      const baseApprovalDoc = {
+        approvalId,
+        approvedByLegal: true,
+        approvedByProduct: true,
+        keyAlgorithm: 'Ed25519',
+        keyId,
+        legalSignOff: {
+          approved: true,
+          approverUid: 'legal_counsel_wp4',
+          approverName: 'Adv. Meera Rao',
+          barEnrollmentNumber: 'MH/1234/2012',
+          writtenOpinionRef: 'OP-WP4-2026-01',
+          writtenOpinionSha256: 'a'.repeat(64),
+          approvedAt: '2026-01-01T00:00:00.000Z'
+        },
+        permittedRegimes: ['HINDU'],
+        productSignOff: {
+          approved: true,
+          approverUid: 'product_owner_wp4',
+          approverName: 'Rohan Sharma',
+          approverRole: 'PRODUCT_OWNER',
+          releaseChecklistRef: 'CHK-WP4-2026-01',
+          releaseChecklistSha256: 'b'.repeat(64),
+          approvedAt: '2026-01-01T00:00:00.000Z'
+        },
+        rendererModule: 'js/services/pdfEnglish.js',
+        rendererSha256,
+        scope: 'NON_GOA_ENGLISH_SERVER_ISSUANCE',
+        status: 'ACTIVE',
+        validFrom: '2025-01-01T00:00:00.000Z',
+        validUntil: '2028-12-31T23:59:59.000Z'
+      };
+      const approvalCanonical = deterministicCanonicalJson(buildApprovalClaims(baseApprovalDoc));
+      const signature = crypto.sign(null, Buffer.from(approvalCanonical, 'utf8'), privateKey).toString('hex');
+      const releaseEnv = {
+        SMARTWILL_NON_GOA_ENGLISH_RELEASE_APPROVED: 'true',
+        SMARTWILL_NON_GOA_RELEASE_APPROVAL_ID: approvalId,
+        SMARTWILL_NON_GOA_RELEASE_KEY_ID: keyId,
+        SMARTWILL_NON_GOA_RELEASE_PUBLIC_KEY: publicKeyPem,
+        SMARTWILL_NON_GOA_RELEASE_LEGAL_UID: 'legal_counsel_wp4',
+        SMARTWILL_NON_GOA_RELEASE_LEGAL_BAR: 'MH/1234/2012',
+        SMARTWILL_NON_GOA_RELEASE_PRODUCT_UID: 'product_owner_wp4',
+        SMARTWILL_NON_GOA_ENGLISH_RENDERER_SHA256: rendererSha256
+      };
+
+      const parentsRoiEvidence = createTrustedServerEvidenceFixture({
+        userId: minorUid,
+        willId: minorWillId,
+        documentType: 'REST_OF_INDIA_DOMICILE_CERTIFICATE',
+        documentRef: 'ROI-DOM-MH-2026',
+        issuingAuthority: 'Tahsildar Pune',
+        issueDate: '2020-01-10',
+        verifiedParties: 'Parents Narasimha Rao & Lakshmi Rao',
+        claimedStatutoryFact: 'REST_OF_INDIA_DOMICILE',
+        statutoryFactEstablished: true,
+        statutoryAttestation: {
+          attestationId: 'ATT-ROI-MINOR-01',
+          evidenceId: 'ev_roi_minor_01',
+          statutoryFact: 'REST_OF_INDIA_DOMICILE'
+        }
+      });
+
+      const minorWill = {
+        userId: minorUid,
+        willId: minorWillId,
+        personal: {
+          fullName: 'Venkatesh Rao',
+          dob: '1980-05-14',
+          dateOfBirth: '1980-05-14',
+          willExecutionDate: '2026-01-15',
+          willExecutionPlace: 'Pune, Maharashtra',
+          soundMind: true,
+          gender: 'Male',
+          religion: 'Hindu',
+          pob: 'Pune, Maharashtra',
+          placeOfBirth: 'Pune, Maharashtra',
+          addressLine1: 'Flat 401, Prabhat Road',
+          addressCity: 'Pune',
+          addressState: 'Maharashtra',
+          addressPincode: '411004',
+          motherName: 'Lakshmi Rao',
+          fatherName: 'Narasimha Rao',
+          occupation: 'Engineer',
+          maritalStatus: 'MARRIED',
+          parentsPortugueseRegime: false,
+          parentsRestOfIndiaGoverned: true,
+          parentsRestOfIndiaEvidence: parentsRoiEvidence
+        },
+        assets: [
+          {
+            id: 'ast-1',
+            type: 'Bank Account / FD',
+            desc: 'HDFC Bank Savings Account',
+            ownershipPercentage: 100,
+            value: 1500000,
+            details: { bankName: 'HDFC Bank', last4: '4321' },
+            allocations: [
+              { beneficiaryId: 'ben-1', percentage: 60 },
+              { beneficiaryId: 'ben-2', percentage: 40 }
+            ]
+          }
+        ],
+        beneficiaries: [
+          { id: 'ben-1', name: 'Anita Rao', relation: 'Spouse', phone: '9848011122' },
+          { id: 'ben-2', name: 'Kiran Rao', relation: 'Minor Son (Under 18)', guardian: 'Anita Rao' }
+        ],
+        residuary: {
+          allocations: [{ beneficiaryId: 'ben-1', percentage: 100 }]
+        },
+        trustees: { primaryName: 'Adv. Priya Rao' }, // Option A strips top-level trustees at schema/whitelist
+        debts: [],
+        hasNoEnforceableDebtsDeclared: true,
+        lifetimeGifts: [],
+        hasNoLifetimeGiftsDeclared: true,
+        collations: [],
+        hasNoCollationsDeclared: true,
+        executor: { name: 'Suresh Rao', fullName: 'Suresh Rao', relation: 'Brother', address: 'Pune, Maharashtra' },
+        witnesses: [
+          { name: 'Witness Alpha', fullName: 'Witness Alpha', address: 'Pune, Maharashtra' },
+          { name: 'Witness Beta', fullName: 'Witness Beta', address: 'Mumbai, Maharashtra' }
+        ]
+      };
+
+      const persistedMinorWill = JSON.parse(JSON.stringify(minorWill));
+      delete persistedMinorWill.trustees;
+
+      const db = createMockFirestore({
+        orders: {
+          [minorOrderId]: {
+            uid: minorUid,
+            willId: minorWillId,
+            status: 'PAID',
+            currency: 'INR',
+            expectedAmount: 299,
+            amount: 299,
+            amount_paid: 299,
+            cashfreeOrderId: minorOrderId,
+            cashfreeCustomerId: minorUid,
+            paidAt: '2026-11-10T06:00:00.000Z',
+            verifiedAt: '2026-11-10T06:00:01.000Z'
+          }
+        },
+        wills: { [minorWillId]: persistedMinorWill },
+        evaluations: {},
+        releaseApprovals: { [approvalId]: { ...baseApprovalDoc, signature } }
+      });
+
+      const releaseGovernanceConfig = { env: releaseEnv };
+      const legalEvaluationContext = createTestAuthContext({
+        userId: minorUid,
+        willId: minorWillId,
+        purpose: 'LEGAL_EVALUATION'
+      });
+
+      // Step 1: Real /api/evaluate-legal fails closed (UI minor relation, guardian present, trustees stripped under Option A)
+      const evalHandler = createEvaluateLegalHandler({
+        db,
+        verifyAuth: async () => ({ uid: minorUid, email: 'venkatesh@example.com' }),
+        releaseGovernanceConfig
+      });
+      const { req: evalReq, res: evalRes } = createMockReqRes('POST', {}, {
+        willId: minorWillId,
+        orderId: minorOrderId,
+        saveBeforeEvaluate: true,
+        willData: minorWill,
+        legalEvaluationContext
+      }, { uid: minorUid });
+      await evalHandler(evalReq, evalRes);
+
+      expect(evalRes.statusCode).toBe(200);
+      expect(evalRes.body.canGenerateWill).toBe(false);
+      expect(evalRes.body.blockerCode).toBe('ERR_TESTAMENTARY_TRUSTEE_REQUIRED');
+      expect(evalRes.body.pdfIssuanceToken).toBeNull();
+      expect(evalRes.body.audit.isExecutionReady).toBe(false);
+
+      // Step 2: Even if an attacker tries /api/generate-pdf using a pre-seeded evaluation bypassing evaluate-legal,
+      // generate-pdf Phase B independently re-validates persisted will and fails closed without issuing bytes or consuming JTI.
+      const savedWill = db._store.wills.get(minorWillId);
+      expect(savedWill.trustees).toBeUndefined();
+      const snapshotHash = crypto.createHash('sha256').update(canonicalizeWillSnapshot(savedWill), 'utf8').digest('hex');
+      const forgedEvalId = 'eval_forged_minor_bypass_01';
+      const forgedToken = await issuePdfIssuanceToken({
+        auth: { uid: minorUid },
+        willId: minorWillId,
+        orderId: minorOrderId,
+        db,
+        snapshotHash,
+        jurisdictionStatus: 'GOA_NOT_APPLICABLE',
+        canGenerateWill: true,
+        evaluationId: forgedEvalId
+      });
+      db._store.evaluations.set(forgedEvalId, {
+        evaluationId: forgedEvalId,
+        userId: minorUid,
+        willId: minorWillId,
+        orderId: minorOrderId,
+        snapshotHash,
+        jurisdictionStatus: 'GOA_NOT_APPLICABLE',
+        personalLaw: evalRes.body.personalLaw,
+        canGenerateWill: true,
+        isProvisional: false,
+        audit: { isExecutionReady: true, blockers: [] }
+      });
+
+      const pdfHandler = generatePdfHandler.createGeneratePdfHandler({
+        db,
+        skipRateLimit: true,
+        verifyAuth: async () => ({ uid: minorUid }),
+        releaseGovernanceConfig
+      });
+      const { req: pdfReq, res: pdfRes } = createMockReqRes('POST', {}, {
+        orderId: minorOrderId,
+        willId: minorWillId,
+        snapshotHash,
+        pdfIssuanceToken: forgedToken,
+        language: 'en'
+      }, { uid: minorUid });
+      await pdfHandler(pdfReq, pdfRes);
+
+      expect(pdfRes.statusCode).toBe(403);
+      expect(pdfRes.body.code).toBe('ERR_EXECUTION_READINESS_FAILED');
+      expect(pdfRes.body.subCode).toBe('ERR_TESTAMENTARY_TRUSTEE_REQUIRED');
+      expect(pdfRes.pdfBuffer).toBeNull();
+      const jti = forgedToken.claims.jti;
+      expect(db._store.issuances.has(`${minorWillId}_${jti}`) || db._store.issuances.has(jti)).toBe(false);
     });
   });
 });

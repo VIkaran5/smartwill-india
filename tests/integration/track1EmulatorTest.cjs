@@ -1,0 +1,1007 @@
+#!/usr/bin/env node
+'use strict';
+
+/**
+ * SmartWill India — Track 1 Revision 16 Live Firebase Emulator Integration & Security Rules Suite
+ *
+ * Verifies against REAL Firestore & Storage Emulators (LOCAL_EMULATOR tier, allowTestDouble = false):
+ *  1. Hardened firestore.rules & storage.rules enforcement via Emulator HTTP API
+ *  2. CF-01: INIT_WILL_SHELL creation, empty-shell 409 rejection, atomic WILL_DRAFT_ACTIVE promotion
+ *  3. CF-02: Real Phase A -> Phase B concurrent modification 409 rejection
+ *  4. Flow B end-to-end (Storage upload -> register -> verify-evidence -> validate-ticket -> evaluate-legal)
+ *     plus real Firestore transaction contention on single-use LEGAL_EVALUATION v1 (ACTIVE -> CONSUMED)
+ *  5. CF-06: Signing key revocation enforcement against real Firestore
+ *  6. CF-07: Dispatcher 3-way separation & reassignment lockout against real Firestore
+ *
+ * Run with:
+ *   firebase emulators:exec --only firestore,storage "node tests/integration/track1EmulatorTest.cjs"
+ */
+
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const { execFileSync } = require('node:child_process');
+const path = require('node:path');
+
+process.env.NODE_ENV = 'test';
+delete process.env.VERCEL_ENV;
+
+if (!process.env.FIRESTORE_EMULATOR_HOST || !process.env.FIREBASE_STORAGE_EMULATOR_HOST) {
+  throw new Error('FIRESTORE_EMULATOR_HOST and FIREBASE_STORAGE_EMULATOR_HOST are required; run via firebase emulators:exec.');
+}
+
+const projectId = process.env.GCLOUD_PROJECT || 'smartwill-india-dev';
+const firestoreHost = process.env.FIRESTORE_EMULATOR_HOST;
+const storageHost = process.env.FIREBASE_STORAGE_EMULATOR_HOST;
+const bucketName = `${projectId}.appspot.com`;
+
+// Configure test key ring & ticket TTL for LOCAL_EMULATOR
+const v2Secret = 'emu-v2-active-signing-secret-0123456789abcdef0123456789abcdef';
+process.env.SMARTWILL_EVIDENCE_SIGNING_KEY = v2Secret;
+process.env.SMARTWILL_EVIDENCE_SIGNING_KEYS = JSON.stringify({
+  v2: { secret: v2Secret, status: 'ACTIVE_SIGN_AND_VERIFY' }
+});
+process.env.SMARTWILL_EVIDENCE_TICKET_TTL_MS = String(365 * 24 * 60 * 60 * 1000);
+
+const { admin, db } = require('../../api/_lib/firebase.js');
+const persistence = require('../../functions/track1Persistence.internal.cjs');
+const scannerTrigger = require('../../functions/scanUploadedEvidence.js');
+const { createEvaluateLegalHandler } = require('../../api/evaluate-legal.js');
+const { createValidateTicketHandler } = require('../../api/validate-ticket.js');
+const { createVerifyEvidenceHandler } = require('../../api/verify-evidence.js');
+const { createRegisterUploadHandler } = require('../../api/register-upload.js');
+
+function makeJwt(uid) {
+  const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({
+    sub: uid,
+    user_id: uid,
+    uid,
+    aud: projectId,
+    iss: `https://securetoken.google.com/${projectId}`
+  })).toString('base64url');
+  return `Bearer ${header}.${payload}.`;
+}
+
+function makeRes() {
+  const headers = {};
+  return {
+    statusCode: 200,
+    headers,
+    body: null,
+    setHeader(k, v) { headers[String(k).toLowerCase()] = v; },
+    end(b) { if (b !== undefined) this.body = b; return this; },
+    status(c) {
+      this.statusCode = c;
+      return {
+        json: (j) => { this.body = j; return this; },
+        send: (b) => { this.body = b; return this; },
+        end: (b) => { if (b !== undefined) this.body = b; return this; }
+      };
+    }
+  };
+}
+
+function makeCompleteWill(uid, willId) {
+  return {
+    willId,
+    userId: uid,
+    personal: {
+      fullName: 'Vikram Fernandes',
+      religion: 'Catholic',
+      age: 48,
+      dateOfBirth: '1978-03-14',
+      state: 'Goa',
+      city: 'Panaji',
+      domicile: 'Goa',
+      origin: 'Goa',
+      placeOfBirth: 'Panaji, Goa',
+      isBornGoa: true,
+      pre1961PortugueseRegime: true,
+      motherName: 'Maria Fernandes',
+      fatherName: 'Manuel Fernandes',
+      occupation: 'Architect',
+      maritalStatus: 'SINGLE'
+    },
+    matrimonial: { regimeType: 'UNKNOWN', isMarried: false, isCustomAntenuptial: false },
+    familyStructure: { maritalStatus: 'SINGLE', children: [] },
+    assetInventoryDeclaration: { hasAncestralProperty: false, hasSelfAcquiredProperty: true },
+    assets: [{
+      id: 'ast-1',
+      type: 'Bank Account / FD',
+      ownershipPercentage: 100,
+      details: { bankName: 'State Bank of India', last4: '4455' },
+      bankName: 'State Bank of India',
+      accountNumber: '1122334455',
+      accountType: 'SAVINGS',
+      ownershipType: 'SOLE_OWNERSHIP',
+      propertyNature: 'MOIETY',
+      value: 1000000,
+      allocations: [{ beneficiaryId: 'ben-1', percentage: 100 }]
+    }],
+    debts: [],
+    hasNoEnforceableDebtsDeclared: true,
+    lifetimeGifts: [],
+    hasNoLifetimeGiftsDeclared: true,
+    collations: [],
+    hasNoCollationsDeclared: true,
+    beneficiaries: [{ id: 'ben-1', name: 'Maria Fernandes', relationship: 'OTHER', share: 100 }],
+    residuary: {
+      beneficiaries: [{ id: 'ben-1', name: 'Maria Fernandes', share: 100 }],
+      allocations: [{ beneficiaryId: 'ben-1', percentage: 100 }]
+    },
+    executor: { fullName: 'Advocate Silva', name: 'Advocate Silva', address: 'Panaji, Goa' },
+    witnesses: [
+      { fullName: 'Witness One', address: 'Panaji, Goa' },
+      { fullName: 'Witness Two', address: 'Margao, Goa' }
+    ]
+  };
+}
+
+async function runTests() {
+  console.log(`=== Track 1 Revision 16 Live Emulator Suite (project=${projectId}) ===`);
+
+  // 0. Runtime Policy under Emulator
+  const policy = persistence.resolveRuntimeDeploymentPolicy();
+  assert.equal(policy.tier, 'LOCAL_EMULATOR');
+  assert.equal(policy.allowTestDouble, false);
+  assert.throws(() => persistence.registerIsolatedTestEnv({ db }), /ERR_TEST_DOUBLE_FORBIDDEN/);
+  console.log('PASS [0]: Runtime policy is LOCAL_EMULATOR with allowTestDouble=false');
+
+  // Seed active signing key in real Firestore
+  await db.collection('evidenceSigningKeys').doc('v2').set({
+    keyVersion: 'v2',
+    status: 'ACTIVE_SIGN_AND_VERIFY',
+    createdAt: new Date().toISOString()
+  });
+
+  // 1. Firestore Security Rules Verification
+  const ownerUid = `emu-owner-${Date.now()}`;
+  const attackerUid = `emu-attacker-${Date.now()}`;
+  const conflictWillId = `will-conflict-${Date.now()}`;
+  const validRuleWillId = `will-rule-${Date.now()}`;
+
+  await db.collection('wills').doc(validRuleWillId).set({ userId: ownerUid, title: 'Owned Will' });
+  await db.collection('wills').doc(validRuleWillId).collection('evaluations').doc('eval-1').set({ evaluationId: 'eval-1', userId: ownerUid });
+  await db.collection('wills').doc(validRuleWillId).collection('issuances').doc('jti-1').set({ jti: 'jti-1' });
+  await db.collection('wills').doc(conflictWillId).set({ userId: ownerUid, uid: attackerUid });
+
+  // Client read own will -> 200; attacker read -> 403; conflicting owner read -> 403; client write will -> 403
+  let r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/wills/${validRuleWillId}`, {
+    headers: { Authorization: makeJwt(ownerUid) }
+  });
+  assert.equal(r.status, 200, 'Owner read of matching /wills/{willId} must succeed');
+
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/wills/${validRuleWillId}`, {
+    headers: { Authorization: makeJwt(attackerUid) }
+  });
+  assert.equal(r.status, 403, 'Non-owner read of /wills/{willId} must be denied');
+
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/wills/${conflictWillId}`, {
+    headers: { Authorization: makeJwt(ownerUid) }
+  });
+  assert.equal(r.status, 403, 'CF-10 conflicting owner fields must fail closed in firestore.rules');
+
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/wills?documentId=client-forged-will`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: makeJwt(ownerUid) },
+    body: JSON.stringify({ fields: { userId: { stringValue: ownerUid } } })
+  });
+  assert.equal(r.status, 403, 'Direct client creation of /wills/{willId} must be denied');
+
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/wills/${validRuleWillId}/evaluations/eval-1`, {
+    headers: { Authorization: makeJwt(ownerUid) }
+  });
+  assert.equal(r.status, 200, 'Owner read of /evaluations/{evalId} must succeed');
+
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/wills/${validRuleWillId}/issuances/jti-1`, {
+    headers: { Authorization: makeJwt(ownerUid) }
+  });
+  assert.equal(r.status, 403, '/issuances subcollection must deny client read');
+
+  for (const col of [
+    'authorizedDispatchers',
+    'authorizedGovernanceAdmins',
+    'trustedScanners',
+    'evidenceReviewAssignments',
+    'evidenceSigningKeys',
+    'serverContextTokens',
+    'evidenceTickets',
+    'evidenceAuditLogs'
+  ]) {
+    const cr = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/${col}`, {
+      headers: { Authorization: makeJwt(ownerUid) }
+    });
+    assert.equal(cr.status, 403, `Server-only collection /${col} must reject client list with 403`);
+  }
+  console.log('PASS [1]: Hardened firestore.rules verified against live Firestore Emulator');
+
+  // 2. Storage Security Rules Verification (Size / MIME / Metadata / Create-Only)
+  const storagePath = `users/${ownerUid}/wills/${validRuleWillId}/evidence/deed_${Date.now()}.pdf`;
+  const encPath = encodeURIComponent(storagePath);
+
+  // Wrong MIME (text/plain) -> 403
+  r = await fetch(`http://${storageHost}/v0/b/${bucketName}/o?name=${encPath}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain', Authorization: makeJwt(ownerUid) },
+    body: 'Not a PDF'
+  });
+  assert.equal(r.status, 403, 'Storage rules must reject non-PDF/image MIME');
+
+  // Client custom metadata attempting to spoof CLEAN scan (multipart metadata) must be rejected by Storage Rules (403)
+  const boundary = 'sw_meta_boundary_123';
+  const spoofMetaJson = JSON.stringify({
+    contentType: 'application/pdf',
+    metadata: { userId: ownerUid, willId: validRuleWillId, malwareScanStatus: 'CLEAN' }
+  });
+  const spoofMultipartBody = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${spoofMetaJson}\r\n--${boundary}\r\nContent-Type: application/pdf\r\n\r\n%PDF-1.4\nSpoofAttempt\n%%EOF\r\n--${boundary}--`;
+  r = await fetch(`http://${storageHost}/v0/b/${bucketName}/o?uploadType=multipart&name=${encodeURIComponent(storagePath + '.spoof.pdf')}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': `multipart/related; boundary=${boundary}`,
+      Authorization: makeJwt(ownerUid)
+    },
+    body: spoofMultipartBody
+  });
+  assert.equal(r.status, 403, 'Storage rules must reject client-supplied malwareScanStatus custom metadata');
+
+  // Valid PDF -> 200
+  const pdfBytes = Buffer.from('%PDF-1.4\nAuthentic Goa Land Record Bytes 2026\n%%EOF');
+  r = await fetch(`http://${storageHost}/v0/b/${bucketName}/o?name=${encPath}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/pdf', Authorization: makeJwt(ownerUid) },
+    body: pdfBytes
+  });
+  assert.equal(r.status, 200, 'Valid owner PDF create must succeed');
+
+  // Overwrite -> 403, Delete -> 403
+  r = await fetch(`http://${storageHost}/v0/b/${bucketName}/o?name=${encPath}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/pdf', Authorization: makeJwt(ownerUid) },
+    body: 'Overwrite attempt'
+  });
+  assert.equal(r.status, 403, 'Storage rules must deny overwrite');
+
+  r = await fetch(`http://${storageHost}/v0/b/${bucketName}/o/${encPath}`, {
+    method: 'DELETE',
+    headers: { Authorization: makeJwt(ownerUid) }
+  });
+  assert.equal(r.status, 403, 'Storage rules must deny delete');
+  console.log('PASS [2]: Hardened storage.rules verified against live Storage Emulator');
+
+  // 3. CF-01 + Flow B Full End-to-End Pipeline & Concurrent Replay Contention against Live Emulators
+  const flowUid = `emu-flow-${Date.now()}`;
+  const flowWillId = `will-${flowUid}`;
+  const flowPath = `users/${flowUid}/wills/${flowWillId}/evidence/assento_${Date.now()}.pdf`;
+
+  const bucket = admin.storage().bucket(bucketName);
+  const gcsFile = bucket.file(flowPath);
+  const flowPdfBytes = Buffer.from('%PDF-1.4\nConservatoria Nascimento Assento 1955\n%%EOF');
+  await gcsFile.save(flowPdfBytes, {
+    contentType: 'application/pdf',
+    metadata: { metadata: { userId: flowUid, willId: flowWillId, evidenceId: 'ev-flow-1' } }
+  });
+  const [gcsMeta] = await gcsFile.getMetadata();
+  const realGen = String(gcsMeta.generation);
+
+  const regHandler = createRegisterUploadHandler({ verifyAuth: async () => ({ uid: flowUid }) });
+  const evalHandler = createEvaluateLegalHandler({ verifyAuth: async () => ({ uid: flowUid }) });
+  const verifyEvHandler = createVerifyEvidenceHandler({ verifyAuth: async () => ({ uid: flowUid }) });
+  const validateTicketHandler = createValidateTicketHandler({ verifyAuth: async () => ({ uid: flowUid }) });
+
+  // CF-01 step A: INIT_WILL_SHELL
+  const resShell = makeRes();
+  await regHandler({ method: 'POST', headers: {}, body: { action: 'INIT_WILL_SHELL', willId: flowWillId } }, resShell);
+  assert.equal(resShell.statusCode, 200);
+  assert.equal(resShell.body.status, 'CREATED_INTAKE_SHELL');
+
+  // CF-01 step B: evaluating empty shell fails closed 409 ERR_WILL_DRAFT_NOT_INITIALIZED
+  const resEmpty = makeRes();
+  await evalHandler({ method: 'POST', headers: {}, body: { willId: flowWillId } }, resEmpty);
+  assert.equal(resEmpty.statusCode, 409);
+  assert.equal(resEmpty.body.blockerCode, 'ERR_WILL_DRAFT_NOT_INITIALIZED');
+
+  // CF-01 step C: promote empty shell with complete draft
+  const resPromote = makeRes();
+  await evalHandler({
+    method: 'POST',
+    headers: {},
+    body: { willId: flowWillId, saveBeforeEvaluate: true, willData: makeCompleteWill(flowUid, flowWillId) }
+  }, resPromote);
+  assert.equal(resPromote.statusCode, 200);
+  const willSnapAfterPromote = await db.collection('wills').doc(flowWillId).get();
+  assert.equal(willSnapAfterPromote.data().lifecycleState, 'WILL_DRAFT_ACTIVE');
+  assert.equal(willSnapAfterPromote.data().isLegalDraftInitialized, true);
+
+  // Flow B: REAL HTTP register-upload -> server scan clearance -> verify-evidence -> validate-ticket -> evaluate-legal race
+  const expectedHash = crypto.createHash('sha256').update(flowPdfBytes).digest('hex');
+
+  const resRegUpload = makeRes();
+  await regHandler({
+    method: 'POST',
+    headers: {},
+    body: { willId: flowWillId, storagePath: flowPath }
+  }, resRegUpload);
+  assert.equal(resRegUpload.statusCode, 200, `register-upload must succeed against live Emulators, got ${JSON.stringify(resRegUpload.body)}`);
+  assert.equal(resRegUpload.body.serverComputedHash, expectedHash);
+  assert.equal(resRegUpload.body.storageGeneration, realGen);
+  const flowEvidenceId = resRegUpload.body.evidenceId || resRegUpload.body.uploadId;
+  assert.ok(flowEvidenceId, 'register-upload must return non-empty evidenceId');
+
+  const pendingEvSnap = await db.collection('wills').doc(flowWillId).collection('evidence').doc(flowEvidenceId).get();
+  assert.equal(pendingEvSnap.data().malwareScanStatus, 'PENDING_SCAN');
+  assert.equal(pendingEvSnap.data().scanRecord, null);
+
+  // Verification BEFORE trusted server malware scan must fail closed (403 ERR_EVIDENCE_MALWARE_NOT_CLEARED)
+  const resVerifyPreScan = makeRes();
+  await verifyEvHandler({
+    method: 'POST',
+    headers: {},
+    body: {
+      willId: flowWillId,
+      evidenceId: flowEvidenceId,
+      documentStorageId: flowPath,
+      storageGeneration: realGen,
+      documentMetadata: { documentType: 'TITLE_DEED_REGISTERED' },
+      reviewer: { verifiedBy: 'Advocate Carlos Pereira', reviewerRole: 'ADVOCATE', enrollmentNumber: 'GOA/123/2005' }
+    }
+  }, resVerifyPreScan);
+  assert.equal(resVerifyPreScan.statusCode, 403);
+  assert.equal(resVerifyPreScan.body.blockerCode, 'ERR_EVIDENCE_MALWARE_NOT_CLEARED');
+
+  // Fail closed when NO external AV engine is configured
+  const emuScannerUid = `scanner-${Date.now()}`;
+  process.env.SMARTWILL_TRUSTED_SCANNER_UID = emuScannerUid;
+  await db.collection('trustedScanners').doc(emuScannerUid).set({ status: 'ACTIVE' });
+  delete process.env.CLAMAV_HOST;
+  delete process.env.CLAMAV_PORT;
+  delete process.env.SMARTWILL_AV_WEBHOOK_URL;
+  await assert.rejects(
+    scannerTrigger.processUploadedEvidenceObject({
+      name: flowPath,
+      bucket: bucketName,
+      generation: realGen,
+      contentType: 'application/pdf'
+    }),
+    /ERR_AV_ENGINE_UNAVAILABLE/
+  );
+
+  // Start real local TCP ClamAV zINSTREAM\0 daemon & promote exact generation/hash to CLEAN
+  const net = require('node:net');
+  const clamServer = net.createServer((socket) => {
+    let buf = Buffer.alloc(0);
+    let parsedHeader = false;
+    const chunks = [];
+    socket.on('data', (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      if (!parsedHeader) {
+        const nul = buf.indexOf(0);
+        if (nul < 0) return;
+        parsedHeader = true;
+        buf = buf.subarray(nul + 1);
+      }
+      while (buf.length >= 4) {
+        const len = buf.readUInt32BE(0);
+        if (len === 0) {
+          socket.end('stream: OK\0');
+          return;
+        }
+        if (buf.length < 4 + len) break;
+        chunks.push(buf.subarray(4, 4 + len));
+        buf = buf.subarray(4 + len);
+      }
+    });
+  });
+  await new Promise((resolve) => clamServer.listen(0, '127.0.0.1', resolve));
+  process.env.CLAMAV_HOST = '127.0.0.1';
+  process.env.CLAMAV_PORT = String(clamServer.address().port);
+
+  try {
+    const emuScanRes = await scannerTrigger.processUploadedEvidenceObject({
+      name: flowPath,
+      bucket: bucketName,
+      generation: realGen,
+      contentType: 'application/pdf'
+    });
+    assert.equal(emuScanRes.status, 'CLEAN', 'Cloud Storage scanner trigger + ClamAV must mark valid uploaded PDF as CLEAN');
+    assert.equal(emuScanRes.scanEngine, 'CLAMAV_INSTREAM');
+
+    // Also test EICAR infected upload -> register -> scanner trigger -> INFECTED -> verify-evidence 403
+    const eicarPath = `users/${flowUid}/wills/${flowWillId}/evidence/infected_${Date.now()}.pdf`;
+    const eicarPdfBytes = Buffer.from('%PDF-1.4\nX5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*\n%%EOF');
+    const eicarFile = bucket.file(eicarPath);
+    await eicarFile.save(eicarPdfBytes, {
+      contentType: 'application/pdf',
+      metadata: { metadata: { userId: flowUid, willId: flowWillId } }
+    });
+    const [eicarMeta] = await eicarFile.getMetadata();
+    const resRegInfected = makeRes();
+    await regHandler({ method: 'POST', headers: {}, body: { willId: flowWillId, storagePath: eicarPath } }, resRegInfected);
+    assert.equal(resRegInfected.statusCode, 200);
+    const infectedScanRes = await scannerTrigger.processUploadedEvidenceObject({
+      name: eicarPath,
+      bucket: bucketName,
+      generation: String(eicarMeta.generation),
+      contentType: 'application/pdf'
+    });
+    assert.equal(infectedScanRes.status, 'INFECTED');
+    const resVerifyInfected = makeRes();
+    await verifyEvHandler({
+      method: 'POST',
+      headers: {},
+      body: {
+        willId: flowWillId,
+        evidenceId: resRegInfected.body.evidenceId,
+        documentStorageId: eicarPath,
+        storageGeneration: String(eicarMeta.generation),
+        documentMetadata: { documentType: 'TITLE_DEED_REGISTERED' },
+        reviewer: { verifiedBy: 'Advocate Carlos Pereira', reviewerRole: 'ADVOCATE', enrollmentNumber: 'GOA/123/2005' }
+      }
+    }, resVerifyInfected);
+    assert.equal(resVerifyInfected.statusCode, 403);
+    assert.equal(resVerifyInfected.body.blockerCode, 'ERR_EVIDENCE_MALWARE_NOT_CLEARED');
+  } finally {
+    clamServer.close();
+    delete process.env.CLAMAV_HOST;
+    delete process.env.CLAMAV_PORT;
+  }
+
+  // Read-only DRAFT_PREVIEW against live Emulators creates ZERO evaluation docs
+  const evalsBeforePreview = await db.collection('wills').doc(flowWillId).collection('evaluations').get();
+  const resPreviewOnly = makeRes();
+  await evalHandler({
+    method: 'POST',
+    headers: {},
+    body: {
+      willId: flowWillId,
+      purpose: 'DRAFT_PREVIEW',
+      saveBeforeEvaluate: true,
+      willData: makeCompleteWill(flowUid, flowWillId)
+    }
+  }, resPreviewOnly);
+  assert.equal(resPreviewOnly.statusCode, 200);
+  assert.equal(resPreviewOnly.body.isPreviewOnly, true);
+  assert.equal(resPreviewOnly.body.pdfIssuanceToken, null);
+  const evalsAfterPreview = await db.collection('wills').doc(flowWillId).collection('evaluations').get();
+  assert.equal(evalsAfterPreview.size, evalsBeforePreview.size, 'DRAFT_PREVIEW must perform 0 Firestore evaluation writes');
+
+  const resVerifyEv = makeRes();
+  await verifyEvHandler({
+    method: 'POST',
+    headers: {},
+    body: {
+      willId: flowWillId,
+      evidenceId: flowEvidenceId,
+      documentStorageId: flowPath,
+      storageGeneration: realGen,
+      documentMetadata: { documentType: 'TITLE_DEED_REGISTERED' },
+      reviewer: { verifiedBy: 'Advocate Carlos Pereira', reviewerRole: 'ADVOCATE', enrollmentNumber: 'GOA/123/2005' }
+    }
+  }, resVerifyEv);
+  assert.equal(resVerifyEv.statusCode, 200, `verify-evidence must succeed against live Emulators, got ${JSON.stringify(resVerifyEv.body)}`);
+  const veTicket = resVerifyEv.body.ticket;
+  assert.ok(veTicket && veTicket.verificationTicketId.startsWith('TICKET-'));
+
+  const resVt = makeRes();
+  await validateTicketHandler({
+    method: 'POST',
+    headers: {},
+    body: { verificationTicketId: veTicket.verificationTicketId }
+  }, resVt);
+  assert.equal(resVt.statusCode, 200);
+  const singleUseContext = resVt.body.legalEvaluationContext;
+  assert.equal(singleUseContext.claims.version, 1);
+  assert.equal(singleUseContext.claims.purpose, 'LEGAL_EVALUATION');
+
+  // Fire TWO concurrent evaluate-legal calls with the SAME single-use LEGAL_EVALUATION v1 token
+  const resRace1 = makeRes();
+  const resRace2 = makeRes();
+  await Promise.all([
+    evalHandler({ method: 'POST', headers: {}, body: { willId: flowWillId, legalEvaluationContext: singleUseContext } }, resRace1),
+    evalHandler({ method: 'POST', headers: {}, body: { willId: flowWillId, legalEvaluationContext: singleUseContext } }, resRace2)
+  ]);
+  const raceStatuses = [resRace1.statusCode, resRace2.statusCode].sort();
+  assert.deepEqual(raceStatuses, [200, 403], `Single-use LEGAL_EVALUATION v1 race must yield [200, 403], got ${JSON.stringify(raceStatuses)}`);
+  const errRace = resRace1.statusCode === 403 ? resRace1 : resRace2;
+  assert.equal(errRace.body.blockerCode, 'ERR_CONTEXT_TOKEN_REPLAYED');
+
+  // Sequential replay must also return 403 ERR_CONTEXT_TOKEN_REPLAYED
+  const resSeqReplay = makeRes();
+  await evalHandler({ method: 'POST', headers: {}, body: { willId: flowWillId, legalEvaluationContext: singleUseContext } }, resSeqReplay);
+  assert.equal(resSeqReplay.statusCode, 403);
+  assert.equal(resSeqReplay.body.blockerCode, 'ERR_CONTEXT_TOKEN_REPLAYED');
+  console.log('PASS [3]: CF-01, Flow B, and single-use LEGAL_EVALUATION v1 race contention passed against live Emulators');
+
+  // 4. CF-02 Concurrent Modification Race against Real Firestore
+  const phaseA = await persistence.readEvaluateLegalPhaseASource({
+    authenticatedUid: flowUid,
+    willId: flowWillId
+  });
+  await db.collection('wills').doc(flowWillId).update({ concurrentMutatedAt: new Date().toISOString() });
+  await assert.rejects(
+    persistence.commitEvaluateLegalPhaseB({
+      authenticatedUid: flowUid,
+      willId: flowWillId,
+      expectedSourceHash: phaseA.willSource.canonicalStateHash,
+      evaluationId: `eval_cf02_${Date.now()}`,
+      evaluationRecord: { evaluationId: 'x', userId: flowUid, willId: flowWillId },
+      snapshotHash: 'a'.repeat(64),
+      jurisdictionStatus: 'GOA_APPLICABLE'
+    }),
+    /ERR_CONCURRENT_WILL_MODIFICATION/
+  );
+  console.log('PASS [4]: CF-02 Phase A -> Phase B concurrent mutation conflict detected in real Firestore transaction');
+
+  // 5. CF-06 Revoked Signing Key Lockout & Governance Admin Enforcement in Real Firestore
+  await assert.rejects(
+    persistence.commitKeyGovernanceRevocation({
+      actorUid: 'ordinary-unprivileged-user',
+      action: 'REVOKE_SIGNING_KEY',
+      targetId: 'v2',
+      reason: 'Unauthorized attack'
+    }),
+    /ERR_GOVERNANCE_NOT_AUTHORIZED/
+  );
+  await db.collection('authorizedGovernanceAdmins').doc('security-admin-1').set({
+    status: 'ACTIVE',
+    permissions: ['REVOKE_SIGNING_KEY', 'REVOKE_REVIEWER', 'REVOKE_ATTESTATION']
+  });
+  // Mint PDF_ISSUANCE token under v2 BEFORE revoking v2, then assert api/verify-download & api/generate-pdf reject it cross-process
+  const engineMod = require('../../functions/evidenceVerificationEngine.cjs');
+  const pdfTokenV2 = await engineMod.issuePdfIssuanceToken({
+    auth: { uid: flowUid },
+    willId: flowWillId,
+    orderId: 'ORD_EMU_V2',
+    db,
+    snapshotHash: 'c'.repeat(64),
+    canGenerateWill: true,
+    evaluationId: 'eval-emu-v2'
+  });
+
+  await persistence.commitKeyGovernanceRevocation({
+    actorUid: 'security-admin-1',
+    action: 'REVOKE_SIGNING_KEY',
+    targetId: 'v2',
+    reason: 'Routine key compromise drill'
+  });
+  const resRevokedKey = makeRes();
+  await validateTicketHandler({
+    method: 'POST',
+    headers: {},
+    body: { verificationTicketId: veTicket.verificationTicketId }
+  }, resRevokedKey);
+  assert.equal(resRevokedKey.statusCode, 403);
+  assert.equal(resRevokedKey.body.blockerCode, 'ERR_SIGNING_KEY_REVOKED');
+
+  // Independent fresh Node subprocess tests verifyTicketSignatureDistributed + api/verify-download + api/generate-pdf against live Firestore Emulator
+  const enginePath = path.resolve(__dirname, '../../functions/evidenceVerificationEngine.cjs');
+  const vdPath = path.resolve(__dirname, '../../api/verify-download.js');
+  const gpPath = path.resolve(__dirname, '../../api/generate-pdf.js');
+  const distCheckOut = execFileSync(process.execPath, [
+    '-e',
+    `const eng = require(${JSON.stringify(enginePath)});
+     const vd = require(${JSON.stringify(vdPath)});
+     const gp = require(${JSON.stringify(gpPath)});
+     const ticket = JSON.parse(process.argv[1]);
+     const pdfCtx = JSON.parse(process.argv[2]);
+     const uid = process.argv[3];
+     const wid = process.argv[4];
+     const makeR = () => ({ statusCode: 200, body: null, status(c){ this.statusCode = c; return this; }, json(b){ this.body = b; return this; }, end(){ return this; }, setHeader(){ return this; } });
+     (async () => {
+       const out = {};
+       try { await eng.verifyTicketSignatureDistributed(ticket); out.ticket = 'UNEXPECTED_ALLOW'; } catch (e) { out.ticket = e.message; }
+       const r1 = makeR();
+       await vd({ method: 'POST', headers: {}, body: { orderId: 'ORD_EMU_V2', willId: wid, snapshotHash: 'c'.repeat(64), pdfIssuanceToken: pdfCtx } }, r1, { verifyAuth: async () => ({ uid }), skipRateLimit: true });
+       out.vd = r1.statusCode + ':' + (r1.body && r1.body.code);
+       const r2 = makeR();
+       await gp({ method: 'POST', headers: {}, body: { orderId: 'ORD_EMU_V2', willId: wid, snapshotHash: 'c'.repeat(64), pdfIssuanceToken: pdfCtx, language: 'en' } }, r2, { verifyAuth: async () => ({ uid }), skipRateLimit: true });
+       out.gp = r2.statusCode + ':' + (r2.body && r2.body.code);
+       process.stdout.write(JSON.stringify(out));
+       process.exit(0);
+     })().catch(e => { console.error(e); process.exit(1); });`,
+    JSON.stringify(veTicket),
+    JSON.stringify(pdfTokenV2),
+    flowUid,
+    flowWillId
+  ], { env: { ...process.env }, encoding: 'utf8', timeout: 30000 });
+  const distParsed = JSON.parse(distCheckOut);
+  assert.match(distParsed.ticket, /ERR_SIGNING_KEY_REVOKED/, 'Fresh Node process must see revoked v2 key in Firestore');
+  assert.equal(distParsed.vd, '403:ERR_SIGNING_KEY_REVOKED', 'Fresh Node process api/verify-download must reject revoked key');
+  assert.equal(distParsed.gp, '403:ERR_SIGNING_KEY_REVOKED', 'Fresh Node process api/generate-pdf must reject revoked key');
+  console.log('PASS [5]: CF-06 Key revocation immediately blocks validation across validate-ticket, verify-download, and generate-pdf in real Firestore & independent Node processes');
+
+  // 6. CF-07 Dispatcher Reassignment Lockout in Real Firestore
+  const dispUid = `disp-${Date.now()}`;
+  const revA = `revA-${Date.now()}`;
+  const revB = `revB-${Date.now()}`;
+  const evId = 'ev-emu-disp-1';
+  await db.collection('authorizedDispatchers').doc(dispUid).set({ status: 'ACTIVE' });
+  await db.collection('authorizedReviewers').doc(revA).set({ status: 'ACTIVE', enrollmentNumber: 'GOA/111/2008' });
+  await db.collection('authorizedReviewers').doc(revB).set({ status: 'ACTIVE', enrollmentNumber: 'GOA/222/2009' });
+  await db.collection('wills').doc(flowWillId).collection('evidence').doc(evId).set({
+    userId: flowUid,
+    willId: flowWillId,
+    storageBucket: bucketName,
+    storagePath: flowPath,
+    storageGeneration: realGen,
+    serverComputedHash: expectedHash,
+    verifiedByServer: true,
+    malwareScanStatus: 'CLEAN',
+    scanRecord: {
+      scanResult: 'CLEAN',
+      scannerUid: emuScannerUid,
+      scannedAt: new Date().toISOString(),
+      storageBucket: bucketName,
+      storagePath: flowPath,
+      storageGeneration: realGen,
+      verifiedHash: expectedHash
+    }
+  });
+
+  await persistence.commitDispatcherAssignmentOp({
+    action: 'ASSIGN_REVIEWER',
+    dispatcherUid: dispUid,
+    willId: flowWillId,
+    evidenceId: evId,
+    reviewerUid: revA
+  });
+  const dlOk = await persistence.authorizeEvidenceDownloadRead({
+    reviewerUid: revA,
+    willId: flowWillId,
+    evidenceId: evId
+  });
+  assert.equal(dlOk.authorized, true);
+
+  await persistence.commitDispatcherAssignmentOp({
+    action: 'REASSIGN_REVIEWER',
+    dispatcherUid: dispUid,
+    willId: flowWillId,
+    evidenceId: evId,
+    reviewerUid: revB
+  });
+  await assert.rejects(
+    persistence.authorizeEvidenceDownloadRead({ reviewerUid: revA, willId: flowWillId, evidenceId: evId }),
+    /ERR_ASSIGNMENT_REVIEWER_MISMATCH|ERR_REVIEWER/
+  );
+  console.log('PASS [6]: CF-07 Dispatcher reassignment locks out previous reviewer in real Firestore');
+
+  // 7. Live Emulator Managed AV Webhook auth/timeout/success + Embedded-Ticket Fail-Closed checks on api/generate-pdf.js
+  const httpMod = require('node:http');
+  const { canonicalizeWillSnapshot } = require('../../functions/willSnapshotSerializer.cjs');
+  const avSecret = 'emu-av-secret-0123456789';
+  let avReqCount = 0;
+  let avDelayMs = 0;
+  const avWebhook = httpMod.createServer((req, res) => {
+    avReqCount += 1;
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', async () => {
+      if (avDelayMs > 0) await new Promise((r) => setTimeout(r, avDelayMs));
+      const raw = Buffer.concat(chunks).toString('utf8');
+      const sig = req.headers['x-smartwill-av-signature'];
+      const expectedSig = crypto.createHmac('sha256', avSecret).update(raw).digest('hex');
+      if (sig !== expectedSig) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'INVALID_AV_CREDENTIAL' }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ verdict: 'CLEAN', engineVersion: 'EmuManagedAV-1.0' }));
+    });
+  });
+  await new Promise((r) => avWebhook.listen(0, '127.0.0.1', r));
+  const avPort = avWebhook.address().port;
+  const avPath = `users/${flowUid}/wills/${flowWillId}/evidence/managed_av_${Date.now()}.pdf`;
+  const avBytes = Buffer.from('%PDF-1.4\nManaged AV Live Emulator Deed\n%%EOF');
+  const avFile = bucket.file(avPath);
+  await avFile.save(avBytes, { contentType: 'application/pdf', metadata: { metadata: { userId: flowUid, willId: flowWillId } } });
+  const [avMeta] = await avFile.getMetadata();
+  const avRegRes = makeRes();
+  await regHandler({ method: 'POST', headers: {}, body: { willId: flowWillId, storagePath: avPath } }, avRegRes);
+  assert.equal(avRegRes.statusCode, 200);
+
+  try {
+    delete process.env.CLAMAV_HOST;
+    process.env.SMARTWILL_AV_WEBHOOK_URL = `http://127.0.0.1:${avPort}/scan`;
+    delete process.env.SMARTWILL_AV_WEBHOOK_SECRET;
+    delete process.env.SMARTWILL_AV_BEARER_TOKEN;
+
+    // 7a. Missing credentials -> fails closed BEFORE network call
+    await assert.rejects(
+      scannerTrigger.processUploadedEvidenceObject({ name: avPath, bucket: bucketName, generation: String(avMeta.generation), contentType: 'application/pdf' }),
+      /ERR_AV_ENGINE_UNAVAILABLE/
+    );
+    assert.equal(avReqCount, 0);
+
+    // 7b. Invalid credential -> server HTTP 401 -> fails closed
+    process.env.SMARTWILL_AV_WEBHOOK_SECRET = 'wrong-av-secret';
+    await assert.rejects(
+      scannerTrigger.processUploadedEvidenceObject({ name: avPath, bucket: bucketName, generation: String(avMeta.generation), contentType: 'application/pdf' }),
+      /ERR_AV_ENGINE_UNAVAILABLE/
+    );
+
+    // 7c. Timeout -> fails closed
+    process.env.SMARTWILL_AV_WEBHOOK_SECRET = avSecret;
+    process.env.SMARTWILL_AV_TIMEOUT_MS = '60';
+    avDelayMs = 200;
+    await assert.rejects(
+      scannerTrigger.processUploadedEvidenceObject({ name: avPath, bucket: bucketName, generation: String(avMeta.generation), contentType: 'application/pdf' }),
+      /ERR_AV_ENGINE_UNAVAILABLE/
+    );
+
+    // 7d. Valid HMAC credential -> CLEAN
+    avDelayMs = 0;
+    process.env.SMARTWILL_AV_TIMEOUT_MS = '5000';
+    const avClean = await scannerTrigger.processUploadedEvidenceObject({
+      name: avPath, bucket: bucketName, generation: String(avMeta.generation), contentType: 'application/pdf'
+    });
+    assert.equal(avClean.status, 'CLEAN');
+    assert.equal(avClean.scanEngine, 'MANAGED_AV_WEBHOOK');
+  } finally {
+    avWebhook.close();
+    delete process.env.SMARTWILL_AV_WEBHOOK_URL;
+    delete process.env.SMARTWILL_AV_WEBHOOK_SECRET;
+    delete process.env.SMARTWILL_AV_TIMEOUT_MS;
+  }
+
+  // 7e. api/generate-pdf.js embedded-ticket fail-closed against live Firestore Emulator (unrecognized key status & malformed ticket)
+  const gpHandler = require('../../api/generate-pdf.js');
+  const prevEmuRing = process.env.SMARTWILL_EVIDENCE_SIGNING_KEYS;
+  try {
+    const k1 = 'a'.repeat(64);
+    const k4 = 'd'.repeat(64);
+    process.env.SMARTWILL_EVIDENCE_SIGNING_KEYS = JSON.stringify({
+      v1: { secret: k1, status: 'ACTIVE_SIGN_AND_VERIFY' },
+      v4: { secret: k4, status: 'ACTIVE_SIGN_AND_VERIFY' }
+    });
+    await db.collection('evidenceSigningKeys').doc('v1').set({ status: 'ACTIVE_SIGN_AND_VERIFY' });
+    await db.collection('evidenceSigningKeys').doc('v4').set({ status: 'BAD_UNKNOWN_STATUS' });
+
+    const gpUid = `gp-${Date.now()}`;
+    const gpWillId = `w-gp-${Date.now()}`;
+    const gpOrdId = `ORD_GP_${Date.now()}`;
+    const gpEvalId = `eval-gp-${Date.now()}`;
+    const embeddedWeirdTicket = {
+      schemaVersion: 2,
+      verificationTicketId: 'TICKET-V4-WEIRD',
+      documentStorageId: `users/${gpUid}/wills/${gpWillId}/evidence/deed.pdf`,
+      evidenceId: 'ev-gp-1',
+      userId: gpUid,
+      willId: gpWillId,
+      subjectId: 'Father',
+      parcelId: 'P1',
+      documentType: 'PARENTS_PORTUGUESE_CIVIL_REGISTRATION',
+      documentRef: 'REG-GP',
+      issuingAuthority: 'Salcete',
+      issueDate: '1960-01-01',
+      verifiedParties: 'Father',
+      serverComputedHash: 'e'.repeat(64),
+      documentVersion: 1,
+      storageGeneration: '1',
+      claimedStatutoryFact: 'PORTUGUESE_CIVIL_CODE_APPLICABLE',
+      statutoryFactEstablished: true,
+      statutoryAttestation: { attestationId: 'ATT-GP', evidenceId: 'ev-gp-1' },
+      reviewer: { verifiedBy: 'Adv GP', reviewerRole: 'ADVOCATE', enrollmentNumber: 'GOA/1/2020' },
+      verifiedAt: new Date().toISOString(),
+      expiresAt: Date.now() + 3600_000,
+      keyVersion: 'v4'
+    };
+    embeddedWeirdTicket.serverSignature = crypto.createHmac('sha256', k4).update(engineMod.canonicalizeTicketPayload(embeddedWeirdTicket, 2)).digest('hex');
+
+    const makeEmuClauseB = (nested, parentIdOverride = undefined) => {
+      const rec = {
+        documentType: 'PARENTS_PORTUGUESE_CIVIL_REGISTRATION',
+        evidenceId: 'ev-gp-1',
+        documentStorageId: `users/${gpUid}/wills/${gpWillId}/evidence/deed.pdf`,
+        documentHash: 'e'.repeat(64),
+        serverVerified: true,
+        documentBytesSha256Verified: true,
+        reviewerVerified: true,
+        statutoryFactEstablished: true,
+        ...(nested !== undefined ? { serverVerificationTicket: nested } : {})
+      };
+      if (parentIdOverride !== Symbol.for('OMIT_PARENT_ID')) {
+        rec.verificationTicketId = parentIdOverride !== undefined ? parentIdOverride : nested.verificationTicketId;
+      }
+      return rec;
+    };
+
+    const gpWill = {
+      userId: gpUid,
+      willId: gpWillId,
+      hasNoCollationsDeclared: true,
+      collations: [],
+      hasNoLifetimeGiftsDeclared: true,
+      lifetimeGifts: [],
+      hasNoEnforceableDebtsDeclared: true,
+      debts: [],
+      personal: {
+        fullName: 'Dr Joseph Emu',
+        fatherName: 'Antonio Fernandes',
+        motherName: "Maria D'Souza",
+        occupation: 'Medical Doctor',
+        maritalStatus: 'Married',
+        gender: 'Male',
+        age: 62,
+        dob: '1964-05-15',
+        pob: 'Margao, Goa',
+        fatherPob: 'Margao, Goa',
+        motherPob: 'Margao, Goa',
+        parentsPortugueseRegime: true,
+        addressLine1: 'House No. 45/A, Borda',
+        addressCity: 'Margao',
+        addressState: 'Goa',
+        pincode: '403601',
+        clauseBEvidence: makeEmuClauseB(embeddedWeirdTicket)
+      },
+      familyStructure: { children: [{ id: 'child_1', name: 'Kevin', age: 30, gender: 'MALE' }] },
+      assets: [{
+        id: 'a1',
+        type: 'Property / Land',
+        desc: 'Flat',
+        ownershipType: 'INDIVIDUAL_SOLE_OWNERSHIP',
+        ownershipPercentage: 100,
+        value: 5000000,
+        netValue: 5000000,
+        titleDocType: 'REGISTERED_SALE_DEED',
+        isDocumentVerified: true,
+        registrationNumber: 'SAL-1234/2015',
+        subRegistrarOffice: 'Sub-Registrar of Salcete at Margao',
+        registrationDate: '2015-08-20',
+        surveyNo: '45/2-A',
+        details: {
+          titleDocType: 'REGISTERED_SALE_DEED',
+          registrationNumber: 'SAL-1234/2015',
+          subRegistrarOffice: 'Sub-Registrar of Salcete at Margao',
+          registrationDate: '2015-08-20',
+          surveyNo: '45/2-A'
+        },
+        allocations: [{ beneficiaryId: 'b1', percentage: 100 }]
+      }],
+      beneficiaries: [{ id: 'b1', name: 'Kevin', relation: 'Son' }],
+      executor: { name: 'Exec GP', relation: 'Family Advocate' },
+      witnesses: [{ name: 'W1', address: 'Margao, Goa', idProof: 'Aadhaar' }, { name: 'W2', address: 'Margao, Goa', idProof: 'Passport' }]
+    };
+    const gpSnap = engineMod.computeSha256(Buffer.from(canonicalizeWillSnapshot(gpWill), 'utf8'));
+    await db.collection('orders').doc(gpOrdId).set({
+      uid: gpUid, willId: gpWillId, status: 'PAID', currency: 'INR',
+      expectedAmount: 999, amount: 999, amount_paid: 999,
+      cashfreeOrderId: gpOrdId, cashfreeCustomerId: gpUid,
+      paidAt: '2026-11-10T06:00:00.000Z', verifiedAt: '2026-11-10T06:00:01.000Z'
+    });
+    await db.collection('wills').doc(gpWillId).set(gpWill);
+    await db.collection('wills').doc(gpWillId).collection('evaluations').doc(gpEvalId).set({
+      evaluationId: gpEvalId, userId: gpUid, willId: gpWillId, orderId: gpOrdId, snapshotHash: gpSnap,
+      isProvisional: false, canGenerateWill: true, jurisdictionStatus: 'GOA_APPLICABLE',
+      audit: { isExecutionReady: true, blockers: [] },
+      inheritanceCalculation: {
+        status: 'COMPLIANT', mathematicalStatus: 'COMPLIANT',
+        matrimonialDetermination: {
+          authority: 'SERVER_AUTHORITATIVE', status: 'VERIFIED',
+          determinationId: 'DET-GP', regime: 'SEPARATION_OF_ASSETS',
+          antenuptialDeedRef: 'PACT-GP', verifiedAt: '2026-11-19T10:00:00.000Z',
+          evidenceRefs: [{ evidenceId: 'ev-gp-1', verificationId: 'VER-GP' }]
+        },
+        legitimeDescription: '1/2', statutoryLegitimeValue: 2500000, statutoryDisposableQuota: 2500000,
+        section89ComputationBase: 5000000,
+        itemizedAssets: gpWill.assets.map((a) => ({ id: a.id, desc: a.desc, grossValue: a.netValue, testatorPercentage: 100, testatorValue: a.netValue, legalClass: a.ownershipType, restrictions: [] }))
+      }
+    });
+
+    process.env.SMARTWILL_EVIDENCE_SIGNING_KEYS = JSON.stringify({ v1: { secret: k1, status: 'ACTIVE_SIGN_AND_VERIFY' } });
+    const outerToken = await engineMod.issuePdfIssuanceToken({
+      auth: { uid: gpUid }, willId: gpWillId, orderId: gpOrdId, db, snapshotHash: gpSnap, canGenerateWill: true, evaluationId: gpEvalId
+    });
+    process.env.SMARTWILL_EVIDENCE_SIGNING_KEYS = JSON.stringify({
+      v1: { secret: k1, status: 'ACTIVE_SIGN_AND_VERIFY' },
+      v4: { secret: k4, status: 'ACTIVE_SIGN_AND_VERIFY' }
+    });
+
+    const gpWeirdRes = makeRes();
+    await gpHandler({
+      method: 'POST', headers: {},
+      body: { orderId: gpOrdId, willId: gpWillId, snapshotHash: gpSnap, pdfIssuanceToken: outerToken, language: 'en' }
+    }, gpWeirdRes, { verifyAuth: async () => ({ uid: gpUid }), skipRateLimit: true });
+    assert.equal(gpWeirdRes.statusCode, 403);
+    assert.equal(gpWeirdRes.body.code, 'ERR_SIGNING_KEY_UNRECOGNIZED_STATUS');
+
+    // Mismatched parent/nested verificationTicketId in live Firestore -> ERR_EMBEDDED_TICKET_ID_MISMATCH
+    const gpWillMismatch = {
+      ...gpWill,
+      personal: { ...gpWill.personal, clauseBEvidence: makeEmuClauseB({ ...embeddedWeirdTicket, keyVersion: 'v1', serverSignature: crypto.createHmac('sha256', k1).update(engineMod.canonicalizeTicketPayload({ ...embeddedWeirdTicket, keyVersion: 'v1' }, 2)).digest('hex') }, 'TICKET-MISMATCH-999') }
+    };
+    const gpSnapMismatch = engineMod.computeSha256(Buffer.from(canonicalizeWillSnapshot(gpWillMismatch), 'utf8'));
+    await db.collection('wills').doc(gpWillId).set(gpWillMismatch);
+    await db.collection('wills').doc(gpWillId).collection('evaluations').doc(gpEvalId).update({ snapshotHash: gpSnapMismatch });
+    process.env.SMARTWILL_EVIDENCE_SIGNING_KEYS = JSON.stringify({ v1: { secret: k1, status: 'ACTIVE_SIGN_AND_VERIFY' } });
+    const outerTokenMismatch = await engineMod.issuePdfIssuanceToken({
+      auth: { uid: gpUid }, willId: gpWillId, orderId: gpOrdId, db, snapshotHash: gpSnapMismatch, canGenerateWill: true, evaluationId: gpEvalId
+    });
+    const gpMismatchRes = makeRes();
+    await gpHandler({
+      method: 'POST', headers: {},
+      body: { orderId: gpOrdId, willId: gpWillId, snapshotHash: gpSnapMismatch, pdfIssuanceToken: outerTokenMismatch, language: 'en' }
+    }, gpMismatchRes, { verifyAuth: async () => ({ uid: gpUid }), skipRateLimit: true });
+    assert.equal(gpMismatchRes.statusCode, 403);
+    assert.equal(gpMismatchRes.body.code, 'ERR_EMBEDDED_TICKET_ID_MISMATCH');
+
+    // Missing parent verificationTicketId in live Firestore -> ERR_EMBEDDED_TICKET_ID_MISMATCH
+    const validNestedV1 = { ...embeddedWeirdTicket, keyVersion: 'v1' };
+    validNestedV1.serverSignature = crypto.createHmac('sha256', k1).update(engineMod.canonicalizeTicketPayload(validNestedV1, 2)).digest('hex');
+    const gpWillMissingParentId = {
+      ...gpWill,
+      personal: { ...gpWill.personal, clauseBEvidence: makeEmuClauseB(validNestedV1, Symbol.for('OMIT_PARENT_ID')) }
+    };
+    const gpSnapMissingParentId = engineMod.computeSha256(Buffer.from(canonicalizeWillSnapshot(gpWillMissingParentId), 'utf8'));
+    await db.collection('wills').doc(gpWillId).set(gpWillMissingParentId);
+    await db.collection('wills').doc(gpWillId).collection('evaluations').doc(gpEvalId).update({ snapshotHash: gpSnapMissingParentId });
+    const outerTokenMissingParentId = await engineMod.issuePdfIssuanceToken({
+      auth: { uid: gpUid }, willId: gpWillId, orderId: gpOrdId, db, snapshotHash: gpSnapMissingParentId, canGenerateWill: true, evaluationId: gpEvalId
+    });
+    const gpMissingParentIdRes = makeRes();
+    await gpHandler({
+      method: 'POST', headers: {},
+      body: { orderId: gpOrdId, willId: gpWillId, snapshotHash: gpSnapMissingParentId, pdfIssuanceToken: outerTokenMissingParentId, language: 'en' }
+    }, gpMissingParentIdRes, { verifyAuth: async () => ({ uid: gpUid }), skipRateLimit: true });
+    assert.equal(gpMissingParentIdRes.statusCode, 403);
+    assert.equal(gpMissingParentIdRes.body.code, 'ERR_EMBEDDED_TICKET_ID_MISMATCH');
+
+    // Valid nested production evidence structure in live Firestore -> reaches & generates real %PDF- (HTTP 200)
+    const gpWillValid = {
+      ...gpWill,
+      personal: { ...gpWill.personal, clauseBEvidence: makeEmuClauseB(validNestedV1) }
+    };
+    const gpSnapValid = engineMod.computeSha256(Buffer.from(canonicalizeWillSnapshot(gpWillValid), 'utf8'));
+    await db.collection('wills').doc(gpWillId).set(gpWillValid);
+    await db.collection('wills').doc(gpWillId).collection('evaluations').doc(gpEvalId).update({ snapshotHash: gpSnapValid });
+    const outerTokenValid = await engineMod.issuePdfIssuanceToken({
+      auth: { uid: gpUid }, willId: gpWillId, orderId: gpOrdId, db, snapshotHash: gpSnapValid, canGenerateWill: true, evaluationId: gpEvalId
+    });
+    const gpValidRes = makeRes();
+    await gpHandler({
+      method: 'POST', headers: {},
+      body: { orderId: gpOrdId, willId: gpWillId, snapshotHash: gpSnapValid, pdfIssuanceToken: outerTokenValid, language: 'en' }
+    }, gpValidRes, {
+      verifyAuth: async () => ({ uid: gpUid }),
+      skipRateLimit: true,
+      generatePdf: async () => ({ output: () => Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF'), getNumberOfPages: () => 2 })
+    });
+    assert.equal(gpValidRes.statusCode, 200, `Valid nested clauseBEvidence must pass generate-pdf, got ${JSON.stringify(gpValidRes.body)}`);
+
+    // Malformed nested ticket signature in Firestore will -> ERR_INVALID_EMBEDDED_EVIDENCE_TICKET (update snapshot hash so request reaches Phase C)
+    const gpWillMalformed = {
+      ...gpWill,
+      personal: {
+        ...gpWill.personal,
+        clauseBEvidence: makeEmuClauseB({ ...embeddedWeirdTicket, keyVersion: 'v1', serverSignature: 'f'.repeat(64) })
+      }
+    };
+    const gpSnapMalformed = engineMod.computeSha256(Buffer.from(canonicalizeWillSnapshot(gpWillMalformed), 'utf8'));
+    await db.collection('wills').doc(gpWillId).set(gpWillMalformed);
+    await db.collection('wills').doc(gpWillId).collection('evaluations').doc(gpEvalId).update({ snapshotHash: gpSnapMalformed });
+    const outerTokenMalformed = await engineMod.issuePdfIssuanceToken({
+      auth: { uid: gpUid }, willId: gpWillId, orderId: gpOrdId, db, snapshotHash: gpSnapMalformed, canGenerateWill: true, evaluationId: gpEvalId
+    });
+    const gpMalformedRes = makeRes();
+    await gpHandler({
+      method: 'POST', headers: {},
+      body: { orderId: gpOrdId, willId: gpWillId, snapshotHash: gpSnapMalformed, pdfIssuanceToken: outerTokenMalformed, language: 'en' }
+    }, gpMalformedRes, { verifyAuth: async () => ({ uid: gpUid }), skipRateLimit: true });
+    assert.equal(gpMalformedRes.statusCode, 403);
+    assert.equal(gpMalformedRes.body.code, 'ERR_INVALID_EMBEDDED_EVIDENCE_TICKET');
+    console.log('PASS [7]: Managed AV webhook auth/timeout/CLEAN & api/generate-pdf embedded-ticket fail-closed verified against live Emulators');
+  } finally {
+    if (prevEmuRing !== undefined) process.env.SMARTWILL_EVIDENCE_SIGNING_KEYS = prevEmuRing;
+    else delete process.env.SMARTWILL_EVIDENCE_SIGNING_KEYS;
+  }
+
+  // Keep reference to verifyEvHandler used above cleanly verified
+  assert.equal(typeof verifyEvHandler, 'function');
+  console.log('\nALL LIVE EMULATOR INTEGRATION CHECKS PASSED (7/7).');
+  await admin.app().delete();
+}
+
+runTests().catch(async (err) => {
+  console.error('\nFAIL Track 1 Live Emulator Test:', err);
+  try { await admin.app().delete(); } catch {}
+  process.exit(1);
+});

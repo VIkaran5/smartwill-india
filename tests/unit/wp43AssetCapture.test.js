@@ -78,4 +78,16 @@ describe('WP4.3-D wizard asset capture and draft persistence', () => {
       surveyNo: '42/A'
     }));
   });
+
+  it('does not render duplicate Step 2 Collation UI inside assetsContainer', () => {
+    updateState({
+      assets: [{ id: 1, type: 'Bank Account / FD', details: { bankName: 'SBI' }, value: 1000 }],
+      beneficiaries: [{ id: 1, name: 'Test Heir', relation: 'Son' }]
+    });
+    renderAssets();
+
+    expect(document.querySelector('.collation-section')).toBeNull();
+    expect(document.querySelector('#collationDeclaration')).toBeNull();
+    expect(document.querySelector('.collation-add')).toBeNull();
+  });
 });

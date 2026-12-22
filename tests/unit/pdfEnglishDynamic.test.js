@@ -265,8 +265,10 @@ describe('Stage 4.2C: Dynamic English Will PDF Generator (Phase 1)', () => {
 
     const pages = plan.pages;
     const lastPageBlocks = pages[pages.length - 1];
-    const executionElement = lastPageBlocks.find(b => b instanceof CompoundBlock);
+    const lastPageCompoundBlocks = lastPageBlocks.filter(b => b instanceof CompoundBlock);
+    const executionElement = lastPageCompoundBlocks[lastPageCompoundBlocks.length - 1];
     expect(executionElement).toBeDefined();
+    expect(executionElement).toBe(lastPageBlocks[lastPageBlocks.length - 1]);
     expect(executionElement.isSplittable).toBe(false);
   });
 
@@ -492,7 +494,7 @@ describe('Stage 4.2C: Dynamic English Will PDF Generator (Phase 1)', () => {
   });
 
   // ── TEST 22: MINOR TESTAMENTARY TRUST ─────────────────────
-  it('22. renders minor beneficiary testamentary trust provisions when minor beneficiaries exist', async () => {
+  it('22. renders minor beneficiary testamentary trust provisions when minor receives bequest with express trustee', async () => {
     const willData = createStandardWillFixture();
     willData.beneficiaries.push({
       id: 3,
@@ -501,12 +503,23 @@ describe('Stage 4.2C: Dynamic English Will PDF Generator (Phase 1)', () => {
       age: 10,
       isMinor: true
     });
+    willData.residuary = {
+      allocations: [
+        { beneficiaryId: 1, percentage: 70 },
+        { beneficiaryId: 3, percentage: 30 }
+      ]
+    };
+    willData.trustees = {
+      primaryName: 'Adv. Priya Rao'
+    };
 
     const { capturedTexts } = await captureRenderedTexts(willData);
 
     const allText = capturedTexts.join(' ');
     expect(allText).toContain("Minority Protection & Statutory Capacity Separation");
+    expect(allText).toContain("Primary Testamentary Trustee, Adv. Priya Rao");
     expect(allText).toContain("until said minor attains eighteen (18) years of age");
+    expect(allText).not.toContain('Indian Trusts Act');
   });
 
   // ── TEST 23: ALTERNATE EXECUTOR APPOINTMENT ──────────────
@@ -696,5 +709,234 @@ describe('Stage 4.2C: Dynamic English Will PDF Generator (Phase 1)', () => {
     expect(allText).toContain('ATTESTATION BY TWO WITNESSES');
     expect(allText).not.toContain('INDEPENDENT WITNESSES');
     expect(allText).not.toContain('ATTESTATION  ATTESTATION');
+  });
+
+  // ── WP4 OPTION A REGRESSION TESTS (RESIDUARY, TRUSTEE, ASSET ALLOCATION) ──
+  it('40. renders explicit unequal residuary allocations deterministically for both input orders without replacing with equal shares', async () => {
+    const willOrderA = createStandardWillFixture();
+    willOrderA.residuary = {
+      allocations: [
+        { beneficiaryId: 1, percentage: 70 },
+        { beneficiaryId: 2, percentage: 30 }
+      ]
+    };
+    const willOrderB = createStandardWillFixture();
+    willOrderB.residuary = {
+      allocations: [
+        { beneficiaryId: 2, percentage: 30 },
+        { beneficiaryId: 1, percentage: 70 }
+      ]
+    };
+    willOrderB.assets[0].allocations = [
+      { beneficiaryId: 2, percentage: 25 },
+      { beneficiaryId: 1, percentage: 75 }
+    ];
+    willOrderA.assets[0].allocations = [
+      { beneficiaryId: 1, percentage: 75 },
+      { beneficiaryId: 2, percentage: 25 }
+    ];
+
+    const textsOrderA = (await captureRenderedTexts(willOrderA)).capturedTexts;
+    const textsOrderB = (await captureRenderedTexts(willOrderB)).capturedTexts;
+    expect(textsOrderB).toEqual(textsOrderA);
+
+    const allText = textsOrderB.join(' ');
+    expect(allText).toContain('70% share of the residuary estate to Sunita Singhania (Spouse)');
+    expect(allText).toContain('30% share of the residuary estate to Aarav Singhania (Son)');
+    expect(allText).not.toContain('divided rateably among my surviving primary adult beneficiaries');
+    expect(allText).not.toContain('in equal shares');
+
+    // Beneficiary order stays deterministic regardless of allocation row order
+    const idxSunita = allText.indexOf('70% share of the residuary estate to Sunita Singhania');
+    const idxAarav = allText.indexOf('30% share of the residuary estate to Aarav Singhania');
+    expect(idxSunita).toBeGreaterThan(-1);
+    expect(idxAarav).toBeGreaterThan(idxSunita);
+  });
+
+  it('41. renders explicit sole-beneficiary residuary allocation when selected among multiple beneficiaries', async () => {
+    const willData = createStandardWillFixture();
+    willData.residuary = {
+      allocations: [{ beneficiaryId: 2, percentage: 100 }]
+    };
+    const { capturedTexts } = await captureRenderedTexts(willData);
+    const allText = capturedTexts.join(' ');
+
+    expect(allText).toContain('shall devolve 100% upon my expressly designated residuary beneficiary, Aarav Singhania (Son)');
+    expect(allText).not.toContain('Sunita Singhania (Spouse) [PAN Card: XXXX-991A], to the complete exclusion');
+    expect(allText).not.toContain('in equal shares');
+  });
+
+  it('42. supports charity, trust, and minor beneficiaries explicitly designated in residuary allocations with express trustee', async () => {
+    const willData = createStandardWillFixture();
+    willData.beneficiaries.push(
+      { id: 3, name: 'Seva Charitable Trust', relation: 'Charity / Trust' },
+      { id: 4, name: 'Ananya Singhania', relation: 'Minor Daughter (Under 18)', age: 12, isMinor: true }
+    );
+    willData.residuary = {
+      allocations: [
+        { beneficiaryId: 3, percentage: 60 },
+        { beneficiaryId: 4, percentage: 40 }
+      ]
+    };
+    willData.trustees = {
+      primaryName: 'Adv. Meera Rao'
+    };
+    const { capturedTexts } = await captureRenderedTexts(willData);
+    const allText = capturedTexts.join(' ');
+
+    expect(allText).toContain('60% share of the residuary estate to Seva Charitable Trust (Charity / Trust)');
+    expect(allText).toContain('40% share of the residuary estate to Ananya Singhania (Minor Daughter (Under 18))');
+    expect(allText).toContain('Primary Testamentary Trustee, Adv. Meera Rao');
+    expect(allText).not.toContain('in equal shares');
+    expect(allText).not.toContain('Indian Trusts Act');
+  });
+
+  it('43. does not invent equal or sole residuary distribution when residuary allocations are missing or invalid', async () => {
+    // Case A: Multiple beneficiaries with omitted residuary allocations
+    const missingMulti = createStandardWillFixture();
+    const resMissingMulti = (await captureRenderedTexts(missingMulti)).capturedTexts.join(' ');
+    expect(resMissingMulti).toContain('[RESIDUARY ALLOCATION NOT SPECIFIED]');
+    expect(resMissingMulti).not.toContain('in equal shares');
+
+    // Case B: Single beneficiary with omitted residuary allocations (must NOT auto-award residue)
+    const missingSole = createStandardWillFixture();
+    missingSole.beneficiaries = [missingSole.beneficiaries[0]];
+    missingSole.assets = [missingSole.assets[0]];
+    const resMissingSole = (await captureRenderedTexts(missingSole)).capturedTexts.join(' ');
+    expect(resMissingSole).toContain('[RESIDUARY ALLOCATION NOT SPECIFIED]');
+    expect(resMissingSole).not.toContain('sole designated beneficiary');
+    expect(resMissingSole).not.toContain('in equal shares');
+
+    // Case C: Invalid residuary allocations (80% sum, duplicate beneficiary, unknown beneficiary)
+    for (const badAllocs of [
+      [{ beneficiaryId: 1, percentage: 80 }],
+      [{ beneficiaryId: 1, percentage: 50 }, { beneficiaryId: 1, percentage: 50 }],
+      [{ beneficiaryId: 999, percentage: 100 }]
+    ]) {
+      const invalidRes = createStandardWillFixture();
+      invalidRes.residuary = { allocations: badAllocs };
+      const allText = (await captureRenderedTexts(invalidRes)).capturedTexts.join(' ');
+      expect(allText).toContain('[RESIDUARY ALLOCATION NOT SPECIFIED]');
+      expect(allText).not.toContain('80% share of the residuary estate');
+      expect(allText).not.toContain('in equal shares');
+    }
+  });
+
+  it('44. removes equal/sole asset allocation fallback and handles missing or invalid asset allocations safely', async () => {
+    // Case A: Empty asset allocations with single beneficiary and multiple beneficiaries
+    for (const singleBen of [true, false]) {
+      const willData = createStandardWillFixture();
+      if (singleBen) {
+        willData.beneficiaries = [willData.beneficiaries[0]];
+      }
+      willData.assets = [
+        {
+          id: 'asset-fd-missing',
+          type: 'Bank Account / FD',
+          desc: 'Axis Bank Savings Account',
+          value: '500000',
+          ownershipPercentage: 100,
+          allocations: []
+        }
+      ];
+      const allText = (await captureRenderedTexts(willData)).capturedTexts.join(' ');
+      expect(allText).toContain('[ASSET ALLOCATION NOT ESTABLISHED]');
+      expect(allText).not.toContain('equally among designated legal heirs');
+      expect(allText).not.toContain('100% absolute share bequeathed to Sunita Singhania');
+    }
+
+    // Case B: Invalid asset allocations (80% total, duplicate beneficiary, unknown ID)
+    for (const badAllocs of [
+      [{ beneficiaryId: 1, percentage: 80 }],
+      [{ beneficiaryId: 1, percentage: 50 }, { beneficiaryId: 1, percentage: 50 }],
+      [{ beneficiaryId: 'unknown-ben', percentage: 100 }]
+    ]) {
+      const willData = createStandardWillFixture();
+      willData.assets = [
+        {
+          id: 'asset-fd-invalid',
+          type: 'Bank Account / FD',
+          desc: 'HDFC Account',
+          value: '500000',
+          ownershipPercentage: 100,
+          allocations: badAllocs
+        }
+      ];
+      const allText = (await captureRenderedTexts(willData)).capturedTexts.join(' ');
+      expect(allText).toContain('[ASSET ALLOCATION NOT ESTABLISHED]');
+      expect(allText).not.toContain('80% absolute share');
+      expect(allText).not.toContain('equally among designated legal heirs');
+    }
+  });
+
+  it('45. fails closed with ERR_TESTAMENTARY_TRUSTEE_REQUIRED on minor bequest without primary trustee and emits no Court-appointment claim on adult or zero-share minor wills', async () => {
+    // Case A: Minor receives asset or residuary bequest (via isMinor, age < 18, or UI relation label) without express primary trustee
+    for (const variant of [
+      { ben: { id: 3, name: 'Rohan Singhania', relation: 'Grandson', isMinor: true, guardian: 'Sunita Singhania' }, useResiduary: false },
+      { ben: { id: 3, name: 'Rohan Singhania', relation: 'Grandson', age: 10 }, useResiduary: true },
+      { ben: { id: 3, name: 'Rohan Singhania', relation: 'Minor Son (Under 18)', guardian: 'Sunita Singhania' }, useResiduary: false }
+    ]) {
+      for (const badTrustees of [undefined, { alternateName: 'Karthik Rao' }, { primaryName: 'TBD' }, { primaryName: 'Nominated Trustee' }]) {
+        const willData = createStandardWillFixture();
+        willData.beneficiaries.push(variant.ben);
+        if (variant.useResiduary) {
+          willData.residuary = { allocations: [{ beneficiaryId: 3, percentage: 100 }] };
+        } else {
+          willData.assets[1].allocations = [{ beneficiaryId: 3, percentage: 100 }];
+        }
+        if (badTrustees === undefined) {
+          delete willData.trustees;
+          delete willData.trustee;
+        } else {
+          willData.trustees = badTrustees;
+        }
+
+        expect(() => buildEnglishWillBlockTree(willData)).toThrow(/ERR_TESTAMENTARY_TRUSTEE_REQUIRED/);
+        await expect(generateEnglishWillPDFDynamic(willData)).rejects.toThrow(/ERR_TESTAMENTARY_TRUSTEE_REQUIRED/);
+      }
+    }
+
+    // Case B: Minor listed with zero asset and zero residuary allocation is allowed cleanly without unverified Court wording
+    const zeroShareMinorWill = createStandardWillFixture();
+    zeroShareMinorWill.beneficiaries.push({
+      id: 3,
+      name: 'Rohan Singhania',
+      relation: 'Minor Son (Under 18)',
+      guardian: 'Sunita Singhania'
+    });
+    const allText = (await captureRenderedTexts(zeroShareMinorWill)).capturedTexts.join(' ');
+    expect(allText).not.toContain('[TESTAMENTARY TRUSTEE NOT SPECIFIED]');
+    expect(allText).not.toContain('Indian Trusts Act');
+    expect(allText).not.toContain('appointed by a Court of competent jurisdiction');
+    expect(allText).not.toContain('Anand Vardhan (appointed Executor / Testamentary Trustee)');
+    expect(allText).not.toContain('Sunita Singhania (as Testamentary Trustee)');
+    expect(allText).toContain('until said minor attains eighteen (18) years of age');
+  });
+
+  it('46. renders expressly appointed primary and alternate Testamentary Trustees when provided', async () => {
+    const willData = createStandardWillFixture();
+    willData.beneficiaries.push({
+      id: 3,
+      name: 'Rohan Singhania',
+      relation: 'Grandson',
+      age: 10,
+      isMinor: true
+    });
+    willData.residuary = {
+      allocations: [{ beneficiaryId: 3, percentage: 100 }]
+    };
+    willData.trustees = {
+      primaryName: 'Adv. Priya Rao',
+      alternateName: 'Karthik Rao'
+    };
+
+    const { capturedTexts } = await captureRenderedTexts(willData);
+    const allText = capturedTexts.join(' ');
+
+    expect(allText).toContain('Primary Testamentary Trustee, Adv. Priya Rao');
+    expect(allText).toContain('Alternate Testamentary Trustee Karthik Rao');
+    expect(allText).not.toContain('[TESTAMENTARY TRUSTEE NOT SPECIFIED]');
+    expect(allText).not.toContain('Indian Trusts Act');
+    expect(allText).not.toContain('Anand Vardhan (appointed Executor / Testamentary Trustee)');
   });
 });

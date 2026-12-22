@@ -17,24 +17,17 @@
  *    ensuring zero issuance docs and zero audit logs are committed.
  * 6. Snapshot mutation detection: Rejects altered Will with HTTP 409 ERR_STALE_EVALUATION_SNAPSHOT.
  *
- * Run with:
- *   firebase emulators:exec --only firestore "node tests/integration/stage4WP42CEmulatorTest.cjs"
+ * Run via:
+ *   npm run test:emu:wp42c
+ *   (or node scripts/firebase-safe.cjs --target=dev -- emulators:exec --only firestore "node tests/integration/stage4WP42CEmulatorTest.cjs")
  */
 
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const admin = require('firebase-admin');
+const { initIsolatedEmulatorAdmin } = require('./_emulatorGuard.cjs');
 
-process.env.NODE_ENV = 'test';
-
-if (!process.env.FIRESTORE_EMULATOR_HOST) {
-  throw new Error('FIRESTORE_EMULATOR_HOST is required; refusing to run against production.');
-}
-
-if (!admin.apps.length) {
-  admin.initializeApp({ projectId: process.env.GCLOUD_PROJECT || 'smartwill-india' });
-}
-const db = admin.firestore();
+const { db } = initIsolatedEmulatorAdmin(admin);
 
 if (!process.env.SMARTWILL_EVIDENCE_SIGNING_KEY) {
   process.env.SMARTWILL_EVIDENCE_SIGNING_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
@@ -142,6 +135,8 @@ async function runTest() {
       pob: "Margao, Goa",
       fatherPob: "Margao, Goa",
       motherPob: "Margao, Goa",
+      matrimonialRegime: "SEPARATION_OF_ASSETS",
+      antenuptialDeedRef: "PACT-SAL-2010/89",
       parentsPortugueseRegime: true,
       clauseBEvidence,
       addressLine1: "House No. 45/A, Borda",
@@ -150,16 +145,30 @@ async function runTest() {
       pincode: "403601",
       authenticatedServerContext: authContext
     },
+    matrimonial: {
+      isMarried: true,
+      regime: "SEPARATION_OF_ASSETS",
+      antenuptialDeedRef: "PACT-SAL-2010/89",
+      isDocumentVerified: true,
+      priorMatrimonialResolved: true
+    },
     assets: [
       {
         id: 1,
-        type: "Residential Flat",
+        type: "Property / Land",
         desc: "Flat 402, Borda Heights",
         value: 6000000,
+        ownershipPercentage: 100,
         titleDocType: "REGISTERED_SALE_DEED",
         isDocumentVerified: true,
-        details: { titleDocType: "REGISTERED_SALE_DEED" },
-        allocations: [{ beneficiaryId: "b1", percentage: 50 }]
+        details: {
+          titleDocType: "REGISTERED_SALE_DEED",
+          registrationNumber: "SAL-1234/2015",
+          subRegistrarOffice: "Sub-Registrar of Salcete at Margao",
+          registrationDate: "2015-08-20",
+          surveyNo: "45/2-A"
+        },
+        allocations: [{ beneficiaryId: "b1", percentage: 100 }]
       }
     ],
     beneficiaries: [
@@ -168,6 +177,12 @@ async function runTest() {
     familyStructure: {
       children: [{ name: "Kevin Fernandes", age: 30 }]
     },
+    debts: [],
+    hasNoEnforceableDebtsDeclared: true,
+    lifetimeGifts: [],
+    hasNoLifetimeGiftsDeclared: true,
+    collations: [],
+    hasNoCollationsDeclared: true,
     executor: { name: "Advocate Francis Xavier Pereira", relation: "Family Advocate" },
     witnesses: [
       { name: "Witness 1", address: "Margao, Goa", idProof: "Aadhaar" },
@@ -193,6 +208,32 @@ async function runTest() {
     verifiedAt: admin.firestore.FieldValue.serverTimestamp()
   };
 
+  // TEST-SCOPED SEEDED ENDPOINT FIXTURE ONLY:
+  // Simulates an authoritative evaluation persisted in Firestore so generate-pdf.js concurrency,
+  // JTI consumption, and rollback behavior can be exercised against real Firestore Emulator.
+  // Does NOT establish that api/evaluate-legal.js emits matrimonialDetermination (WP4.3 hold remains intact).
+  const baseInheritanceCalculation = {
+    status: 'COMPLIANT',
+    mathematicalStatus: 'COMPLIANT',
+    requiresCounselVerification: false,
+    legitimeDescription: "one half to descendants",
+    statutoryLegitimeValue: 3000000,
+    statutoryDisposableQuota: 3000000,
+    section89ComputationBase: 6000000,
+    totalDebts: 0,
+    itemizedAssets: [
+      {
+        id: 1,
+        desc: "Flat 402, Borda Heights",
+        grossValue: 6000000,
+        testatorPercentage: 100,
+        testatorValue: 6000000,
+        legalClass: "INDIVIDUAL_SOLE_OWNERSHIP",
+        restrictions: []
+      }
+    ]
+  };
+
   const authoritativeEval = {
     evaluationId,
     userId: testUid,
@@ -201,11 +242,20 @@ async function runTest() {
     isProvisional: false,
     canGenerateWill: true,
     orderId,
+    jurisdictionStatus: 'GOA_APPLICABLE',
+    jurisdiction: { status: 'GOA_APPLICABLE' },
+    audit: { isExecutionReady: true, blockers: [] },
     inheritanceCalculation: {
-      legitimeDescription: "one half to descendants",
-      statutoryLegitimeValue: 3000000,
-      statutoryDisposableQuota: 3000000,
-      section89ComputationBase: 6000000
+      ...baseInheritanceCalculation,
+      matrimonialDetermination: {
+        authority: 'SERVER_AUTHORITATIVE',
+        status: 'VERIFIED',
+        determinationId: 'DET-EMU-WP42C-TEST',
+        regime: 'SEPARATION_OF_ASSETS',
+        antenuptialDeedRef: 'PACT-SAL-2010/89',
+        verifiedAt: '2026-12-01T00:00:00.000Z',
+        evidenceRefs: [{ evidenceId: 'ev-pact-emu-01', verificationId: 'ver-sro-emu-01' }]
+      }
     },
     evaluatedAt: new Date().toISOString()
   };
@@ -533,9 +583,56 @@ async function runTest() {
   assert.equal(tsNanoIssuanceDoc.exists, false, 'No issuance record must exist when nanoseconds >= 1e9');
   console.log('   - Confirmed: Out-of-bounds nanoseconds and malformed components rejected with HTTP 403 in real Firestore Emulator.');
 
+  console.log('\n8d. Testing fail-closed WP4.3 matrimonial security hold when matrimonialDetermination is missing...');
+  await db.collection('orders').doc(orderId).set(paidOrder);
+  const evalNoMatId = 'eval_emu_wp42c_missing_mat';
+  await db.collection('wills').doc(willId).collection('evaluations').doc(evalNoMatId).set({
+    evaluationId: evalNoMatId,
+    userId: testUid,
+    willId,
+    snapshotHash,
+    isProvisional: false,
+    canGenerateWill: true,
+    orderId,
+    jurisdictionStatus: 'GOA_APPLICABLE',
+    jurisdiction: { status: 'GOA_APPLICABLE' },
+    audit: { isExecutionReady: true, blockers: [] },
+    inheritanceCalculation: baseInheritanceCalculation,
+    evaluatedAt: new Date().toISOString()
+  });
+
+  const noMatToken = await issuePdfIssuanceToken({
+    auth: { uid: testUid },
+    willId,
+    orderId,
+    db,
+    snapshotHash,
+    canGenerateWill: true,
+    evaluationId: evalNoMatId
+  });
+  const noMatJti = noMatToken.claims.jti;
+  const reqNoMat = makeReq({ orderId, willId, snapshotHash, pdfIssuanceToken: noMatToken }, { uid: testUid });
+  const resNoMat = makeRes();
+
+  await generatePdfHandler(reqNoMat, resNoMat, {
+    db,
+    verifyAuth: async () => ({ uid: testUid }),
+    skipRateLimit: true
+  });
+
+  console.log(`   - Missing Matrimonial Determination Response: HTTP ${resNoMat.statusCode} (${JSON.stringify(resNoMat.body)})`);
+  assert.equal(resNoMat.statusCode, 403, 'Missing matrimonialDetermination must fail closed with HTTP 403');
+  assert.equal(resNoMat.body.code, 'ERR_EXECUTION_READINESS_FAILED');
+  assert.equal(resNoMat.body.subCode, 'ERR_MATRIMONIAL_DETERMINATION_MISSING');
+  assert.equal(resNoMat.pdfBuffer, null, 'Zero PDF bytes streamed when matrimonial determination is missing');
+  const noMatIssuanceDoc = await db.collection('wills').doc(willId).collection('issuances').doc(noMatJti).get();
+  assert.equal(noMatIssuanceDoc.exists, false, 'JTI must remain unconsumed when matrimonial determination is missing');
+  console.log('   - Confirmed: Missing matrimonialDetermination rejected fail-closed with ERR_MATRIMONIAL_DETERMINATION_MISSING and 0 JTI consumed.');
+
   console.log('\n9. Cleaning up test data in Emulator...');
   await db.collection('orders').doc(orderId).delete();
   await db.collection('wills').doc(willId).collection('evaluations').doc(evaluationId).delete();
+  await db.collection('wills').doc(willId).collection('evaluations').doc(evalNoMatId).delete();
   await db.collection('wills').doc(willId).collection('issuances').doc(jti).delete();
   await db.collection('wills').doc(willId).collection('issuances').doc(freshJti).delete();
   await collisionAuditRef.delete();

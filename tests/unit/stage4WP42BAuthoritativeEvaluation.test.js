@@ -32,10 +32,17 @@ import {
   issuePdfIssuanceToken
 } from '../../functions/evidenceVerificationEngine.cjs';
 import { canonicalizeWillSnapshot } from '../../functions/willSnapshotSerializer.cjs';
+import releaseApprovalValidator from '../../api/_lib/validation/releaseApprovalValidator.js';
 import {
   createTrustedServerEvidenceFixture,
   createAuthenticatedServerContext
 } from '../fixtures/testEvidenceFixtures.js';
+
+const {
+  buildApprovalClaims,
+  deterministicCanonicalJson,
+  computeRendererSha256
+} = releaseApprovalValidator;
 
 const { _resetRateLimitStore } = middleware;
 
@@ -82,6 +89,8 @@ function createMockFirestore(initialData = {}, options = {}) {
     wills: new Map(Object.entries(initialData.wills || {})),
     evaluations: new Map(Object.entries(initialData.evaluations || {})),
     issuances: new Map(Object.entries(initialData.issuances || {})),
+    releaseApprovals: new Map(Object.entries(initialData.releaseApprovals || {})),
+    releaseRevocations: new Map(Object.entries(initialData.releaseRevocations || {})),
     auditLogs: [],
     _auditLogsMap: new Map()
   };
@@ -318,6 +327,63 @@ function createMockFirestore(initialData = {}, options = {}) {
   return db;
 }
 
+function buildSignedNonGoaApproval({
+  approvalId = 'rel_wp42b_non_goa_001',
+  keyId = 'gov_key_wp42b_1',
+  permittedRegimes = ['HINDU'],
+  status = 'ACTIVE'
+} = {}) {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString('utf8');
+  const rendererSha256 = computeRendererSha256();
+  const baseDoc = {
+    approvalId,
+    approvedByLegal: true,
+    approvedByProduct: true,
+    keyAlgorithm: 'Ed25519',
+    keyId,
+    legalSignOff: {
+      approved: true,
+      approverUid: 'legal_counsel_01',
+      approverName: 'Adv. Meera Rao',
+      barEnrollmentNumber: 'MH/1234/2012',
+      writtenOpinionRef: 'OP-WP42B-2026-01',
+      writtenOpinionSha256: 'a'.repeat(64),
+      approvedAt: '2026-01-01T00:00:00.000Z'
+    },
+    permittedRegimes,
+    productSignOff: {
+      approved: true,
+      approverUid: 'product_owner_01',
+      approverName: 'Rohan Sharma',
+      approverRole: 'PRODUCT_OWNER',
+      releaseChecklistRef: 'CHK-WP42B-2026-01',
+      releaseChecklistSha256: 'b'.repeat(64),
+      approvedAt: '2026-01-01T00:00:00.000Z'
+    },
+    rendererModule: 'js/services/pdfEnglish.js',
+    rendererSha256,
+    scope: 'NON_GOA_ENGLISH_SERVER_ISSUANCE',
+    status,
+    validFrom: '2025-01-01T00:00:00.000Z',
+    validUntil: '2028-12-31T23:59:59.000Z'
+  };
+  const canonicalJson = deterministicCanonicalJson(buildApprovalClaims(baseDoc));
+  const signature = crypto.sign(null, Buffer.from(canonicalJson, 'utf8'), privateKey).toString('hex');
+  const approvalDoc = { ...baseDoc, signature };
+  const releaseEnv = {
+    SMARTWILL_NON_GOA_ENGLISH_RELEASE_APPROVED: 'true',
+    SMARTWILL_NON_GOA_RELEASE_APPROVAL_ID: approvalId,
+    SMARTWILL_NON_GOA_RELEASE_KEY_ID: keyId,
+    SMARTWILL_NON_GOA_RELEASE_PUBLIC_KEY: publicKeyPem,
+    SMARTWILL_NON_GOA_RELEASE_LEGAL_UID: 'legal_counsel_01',
+    SMARTWILL_NON_GOA_RELEASE_LEGAL_BAR: 'MH/1234/2012',
+    SMARTWILL_NON_GOA_RELEASE_PRODUCT_UID: 'product_owner_01',
+    SMARTWILL_NON_GOA_ENGLISH_RENDERER_SHA256: rendererSha256
+  };
+  return { approvalId, approvalDoc, releaseEnv };
+}
+
 describe('Stage 4 WP4.2-B: Authoritative Backend Legal Evaluation & Issuance Token Binding', () => {
   const userId = 'usr-test-eval-101';
   const willId = 'will-eval-101';
@@ -325,9 +391,12 @@ describe('Stage 4 WP4.2-B: Authoritative Backend Legal Evaluation & Issuance Tok
 
   let mockDb;
   let evaluateLegalHandler;
+  let nonGoaMockDb;
+  let evaluateLegalNonGoaHandler;
   let evidence;
   let legalEvaluationContext;
   let validCompliantWillData;
+  let validNonGoaWillData;
 
   const paidOrder = {
     uid: userId,
@@ -443,44 +512,128 @@ describe('Stage 4 WP4.2-B: Authoritative Backend Legal Evaluation & Issuance Tok
       db: mockDb,
       verifyAuth: async () => ({ uid: userId, email: 'antonio@example.com' })
     });
+
+    const parentsRoiEvidence = createTrustedServerEvidenceFixture({
+      userId,
+      willId,
+      documentType: 'REST_OF_INDIA_DOMICILE_CERTIFICATE',
+      documentRef: 'ROI-DOM-MH-2026',
+      issuingAuthority: 'Tahsildar Pune',
+      issueDate: '2020-01-10',
+      verifiedParties: 'Parents Narasimha Rao & Lakshmi Rao',
+      claimedStatutoryFact: 'REST_OF_INDIA_DOMICILE',
+      statutoryFactEstablished: true,
+      statutoryAttestation: {
+        attestationId: 'ATT-ROI-MH-01',
+        evidenceId: 'ev_roi_mh_01',
+        statutoryFact: 'REST_OF_INDIA_DOMICILE'
+      }
+    });
+
+    validNonGoaWillData = {
+      userId,
+      willId,
+      personal: {
+        fullName: 'Venkatesh Rao',
+        dob: '1980-05-14',
+        dateOfBirth: '1980-05-14',
+        willExecutionDate: '2026-01-15',
+        willExecutionPlace: 'Pune, Maharashtra',
+        soundMind: true,
+        gender: 'Male',
+        religion: 'Hindu',
+        pob: 'Pune, Maharashtra',
+        placeOfBirth: 'Pune, Maharashtra',
+        addressState: 'Maharashtra',
+        addressCity: 'Pune',
+        addressPincode: '411001',
+        motherName: 'Lakshmi Rao',
+        fatherName: 'Narasimha Rao',
+        occupation: 'Engineer',
+        maritalStatus: 'MARRIED',
+        parentsPortugueseRegime: false,
+        parentsRestOfIndiaGoverned: true,
+        parentsRestOfIndiaEvidence: parentsRoiEvidence
+      },
+      assets: [
+        {
+          id: 'ast-1',
+          type: 'Bank Account / FD',
+          desc: 'HDFC Bank Savings Account',
+          ownershipPercentage: 100,
+          value: 1500000,
+          details: { bankName: 'HDFC Bank', last4: '4321' },
+          allocations: [{ beneficiaryId: 'ben-1', percentage: 100 }]
+        }
+      ],
+      beneficiaries: [
+        { id: 'ben-1', name: 'Anita Rao', relation: 'Spouse', phone: '9848011122' }
+      ],
+      residuary: {
+        beneficiaries: [{ id: 'ben-1', name: 'Anita Rao', share: 100 }],
+        allocations: [{ beneficiaryId: 'ben-1', percentage: 100 }]
+      },
+      debts: [],
+      hasNoEnforceableDebtsDeclared: true,
+      lifetimeGifts: [],
+      hasNoLifetimeGiftsDeclared: true,
+      collations: [],
+      hasNoCollationsDeclared: true,
+      executor: { name: 'Suresh Rao', fullName: 'Suresh Rao', relation: 'Brother', address: 'Pune, Maharashtra' },
+      witnesses: [
+        { name: 'Witness Alpha', fullName: 'Witness Alpha', address: 'Pune, Maharashtra' },
+        { name: 'Witness Beta', fullName: 'Witness Beta', address: 'Mumbai, Maharashtra' }
+      ]
+    };
+
+    const { approvalId, approvalDoc, releaseEnv } = buildSignedNonGoaApproval();
+    nonGoaMockDb = createMockFirestore({
+      orders: { [orderId]: paidOrder },
+      wills: { [willId]: { ...validNonGoaWillData } },
+      releaseApprovals: { [approvalId]: approvalDoc }
+    });
+
+    evaluateLegalNonGoaHandler = createEvaluateLegalHandler({
+      db: nonGoaMockDb,
+      verifyAuth: async () => ({ uid: userId, email: 'venkatesh@example.com' }),
+      releaseGovernanceConfig: { env: releaseEnv }
+    });
   });
 
-  it('1. Authoritative legal evaluation generates unique evaluationId, persists record, and binds into token', async () => {
+  it('1. Authoritative legal evaluation generates unique evaluationId, persists record, and binds into token (approved Non-Goa Gate B path)', async () => {
     const { req, res } = createMockReqRes('POST', {}, {
       willId,
       orderId,
       saveBeforeEvaluate: true,
-      willData: validCompliantWillData,
+      willData: validNonGoaWillData,
       legalEvaluationContext
     }, { uid: userId });
 
-    await evaluateLegalHandler(req, res);
+    await evaluateLegalNonGoaHandler(req, res);
 
     expect(res.statusCode).toBe(200);
     expect(res.body.success).toBe(true);
     expect(res.body.canGenerateWill).toBe(true);
+    expect(res.body.nonGoaReleaseApproved).toBe(true);
     expect(res.body.evaluationId).toMatch(/^eval_[A-Za-z0-9_-]{1,128}$/);
     expect(res.body.pdfIssuanceToken).toBeTruthy();
 
     const evalRecordKey = `${willId}_${res.body.evaluationId}`;
-    const persistedEval = mockDb._store.evaluations.get(evalRecordKey);
+    const persistedEval = nonGoaMockDb._store.evaluations.get(evalRecordKey);
     expect(persistedEval).toBeDefined();
     expect(persistedEval.evaluationId).toBe(res.body.evaluationId);
     expect(persistedEval.userId).toBe(userId);
     expect(persistedEval.willId).toBe(willId);
     expect(persistedEval.orderId).toBe(orderId);
     expect(persistedEval.canGenerateWill).toBe(true);
+    expect(persistedEval.releaseGate?.nonGoaEnglishReleaseApproved).toBe(true);
     expect(persistedEval.snapshotHash).toBe(res.body.snapshotHash);
-    expect(persistedEval.inheritanceCalculation).toBeDefined();
-    expect(persistedEval.jurisdiction.applicableAct).toBe('Goa Act 23 of 2016');
+    expect(persistedEval.jurisdiction.status).toBe('GOA_NOT_APPLICABLE');
+    expect(persistedEval.personalLaw.regime).toBe('HINDU');
 
-    // Prove the declared ownership percentage survives the actual evaluation
-    // handler's persistence path, while the disposable percentage is produced
-    // independently by the server-side inheritance calculation.
-    const persistedWill = mockDb._store.wills.get(willId);
+    // Prove the declared ownership percentage survives the actual evaluation handler persistence path
+    const persistedWill = nonGoaMockDb._store.wills.get(willId);
     expect(persistedWill.assets[0].ownershipPercentage).toBe(100);
-    expect(persistedEval.inheritanceCalculation.itemizedAssets[0].id).toBe('ast-1');
-    expect(persistedEval.inheritanceCalculation.itemizedAssets[0].testatorPercentage).toBe(100);
 
     // Verify token claims contain evaluationId
     const claims = verifyCryptographicContextToken(res.body.pdfIssuanceToken, 'PDF_ISSUANCE');
@@ -497,19 +650,19 @@ describe('Stage 4 WP4.2-B: Authoritative Backend Legal Evaluation & Issuance Tok
       willId,
       orderId,
       saveBeforeEvaluate: true,
-      willData: validCompliantWillData,
+      willData: validNonGoaWillData,
       legalEvaluationContext
     }, { uid: userId });
-    await evaluateLegalHandler(req1, res1);
+    await evaluateLegalNonGoaHandler(req1, res1);
 
     const { req: req2, res: res2 } = createMockReqRes('POST', {}, {
       willId,
       orderId,
       saveBeforeEvaluate: true,
-      willData: validCompliantWillData,
+      willData: validNonGoaWillData,
       legalEvaluationContext
     }, { uid: userId });
-    await evaluateLegalHandler(req2, res2);
+    await evaluateLegalNonGoaHandler(req2, res2);
 
     expect(res1.statusCode).toBe(200);
     expect(res2.statusCode).toBe(200);
@@ -518,8 +671,8 @@ describe('Stage 4 WP4.2-B: Authoritative Backend Legal Evaluation & Issuance Tok
     expect(res1.body.evaluationId).not.toBe(res2.body.evaluationId);
 
     // Both immutable evaluations exist in Firestore
-    const eval1 = mockDb._store.evaluations.get(`${willId}_${res1.body.evaluationId}`);
-    const eval2 = mockDb._store.evaluations.get(`${willId}_${res2.body.evaluationId}`);
+    const eval1 = nonGoaMockDb._store.evaluations.get(`${willId}_${res1.body.evaluationId}`);
+    const eval2 = nonGoaMockDb._store.evaluations.get(`${willId}_${res2.body.evaluationId}`);
     expect(eval1).toBeDefined();
     expect(eval2).toBeDefined();
     expect(eval1.evaluationId).toBe(res1.body.evaluationId);
@@ -588,7 +741,7 @@ describe('Stage 4 WP4.2-B: Authoritative Backend Legal Evaluation & Issuance Tok
     expect(evalRecord.canGenerateWill).toBe(false);
   });
 
-  it('4. Cryptographic tampering with evaluationId invalidates token', async () => {
+  it('3b. WP4.3 fail-closed Goa hold: Goa draft without server matrimonialDetermination preserves Goa inheritance calculation while returning canGenerateWill === false, pdfIssuanceToken === null, and ERR_MATRIMONIAL_DETERMINATION_MISSING', async () => {
     const { req, res } = createMockReqRes('POST', {}, {
       willId,
       orderId,
@@ -596,7 +749,41 @@ describe('Stage 4 WP4.2-B: Authoritative Backend Legal Evaluation & Issuance Tok
       willData: validCompliantWillData,
       legalEvaluationContext
     }, { uid: userId });
+
     await evaluateLegalHandler(req, res);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.jurisdiction.status).toBe('GOA_APPLICABLE');
+    expect(res.body.canGenerateWill).toBe(false);
+    expect(res.body.pdfIssuanceToken).toBeNull();
+    expect(res.body.blockerCode).toBe('ERR_MATRIMONIAL_DETERMINATION_MISSING');
+    expect(res.body.evaluationId).toMatch(/^eval_[A-Za-z0-9_-]{1,128}$/);
+    expect(res.body.audit.blockers).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: 'ERR_MATRIMONIAL_DETERMINATION_MISSING', preventsGeneration: true })
+    ]));
+
+    const evalRecordKey = `${willId}_${res.body.evaluationId}`;
+    const persistedEval = mockDb._store.evaluations.get(evalRecordKey);
+    expect(persistedEval).toBeDefined();
+    expect(persistedEval.canGenerateWill).toBe(false);
+    expect(persistedEval.inheritanceCalculation).toBeDefined();
+    expect(persistedEval.jurisdiction.applicableAct).toBe('Goa Act 23 of 2016');
+
+    const persistedWill = mockDb._store.wills.get(willId);
+    expect(persistedWill.assets[0].ownershipPercentage).toBe(100);
+    expect(persistedEval.inheritanceCalculation.itemizedAssets[0].id).toBe('ast-1');
+    expect(persistedEval.inheritanceCalculation.itemizedAssets[0].testatorPercentage).toBe(100);
+  });
+
+  it('4. Cryptographic tampering with evaluationId invalidates token', async () => {
+    const { req, res } = createMockReqRes('POST', {}, {
+      willId,
+      orderId,
+      saveBeforeEvaluate: true,
+      willData: validNonGoaWillData,
+      legalEvaluationContext
+    }, { uid: userId });
+    await evaluateLegalNonGoaHandler(req, res);
 
     expect(res.statusCode).toBe(200);
     const token = res.body.pdfIssuanceToken;
@@ -650,10 +837,10 @@ describe('Stage 4 WP4.2-B: Authoritative Backend Legal Evaluation & Issuance Tok
       willId,
       orderId,
       saveBeforeEvaluate: true,
-      willData: validCompliantWillData,
+      willData: validNonGoaWillData,
       legalEvaluationContext
     }, { uid: userId });
-    await evaluateLegalHandler(evalReq, evalRes);
+    await evaluateLegalNonGoaHandler(evalReq, evalRes);
 
     expect(evalRes.statusCode).toBe(200);
     const { evaluationId, pdfIssuanceToken, snapshotHash } = evalRes.body;
@@ -669,7 +856,7 @@ describe('Stage 4 WP4.2-B: Authoritative Backend Legal Evaluation & Issuance Tok
     }, { uid: userId });
 
     await verifyDownloadHandler(dlReq, dlRes, {
-      db: mockDb,
+      db: nonGoaMockDb,
       verifyAuth: async () => ({ uid: userId }),
       skipRateLimit: true
     });
@@ -682,7 +869,7 @@ describe('Stage 4 WP4.2-B: Authoritative Backend Legal Evaluation & Issuance Tok
     expect(dlRes.body.snapshotHash).toBe(snapshotHash);
 
     // Verify issuance document in Firestore (stored under claims.jti)
-    const issuanceDoc = mockDb._store.issuances.get(dlRes.body.jti);
+    const issuanceDoc = nonGoaMockDb._store.issuances.get(dlRes.body.jti);
     expect(issuanceDoc).toBeDefined();
     expect(issuanceDoc.evaluationId).toBe(evaluationId);
     expect(issuanceDoc.userId).toBe(userId);
@@ -695,15 +882,15 @@ describe('Stage 4 WP4.2-B: Authoritative Backend Legal Evaluation & Issuance Tok
       willId,
       orderId,
       saveBeforeEvaluate: true,
-      willData: validCompliantWillData,
+      willData: validNonGoaWillData,
       legalEvaluationContext
     }, { uid: userId });
-    await evaluateLegalHandler(evalReq, evalRes);
+    await evaluateLegalNonGoaHandler(evalReq, evalRes);
 
     expect(evalRes.statusCode).toBe(200);
     const { evaluationId, pdfIssuanceToken, snapshotHash } = evalRes.body;
 
-    const initialAuditCount = mockDb._store.auditLogs.length;
+    const initialAuditCount = nonGoaMockDb._store.auditLogs.length;
 
     // First call to verify-download (genuine initial issuance authorization)
     const { req: dlReq1, res: dlRes1 } = createMockReqRes('POST', {}, {
@@ -714,7 +901,7 @@ describe('Stage 4 WP4.2-B: Authoritative Backend Legal Evaluation & Issuance Tok
     }, { uid: userId });
 
     await verifyDownloadHandler(dlReq1, dlRes1, {
-      db: mockDb,
+      db: nonGoaMockDb,
       verifyAuth: async () => ({ uid: userId }),
       skipRateLimit: true
     });
@@ -724,11 +911,11 @@ describe('Stage 4 WP4.2-B: Authoritative Backend Legal Evaluation & Issuance Tok
     expect(dlRes1.body.evaluationId).toBe(evaluationId);
 
     // Capture issuance document state in Firestore
-    const issuanceAfterFirst = JSON.parse(JSON.stringify(mockDb._store.issuances.get(dlRes1.body.jti)));
+    const issuanceAfterFirst = JSON.parse(JSON.stringify(nonGoaMockDb._store.issuances.get(dlRes1.body.jti)));
     expect(issuanceAfterFirst).toBeDefined();
     expect(issuanceAfterFirst.status).toBe('AUTHORIZED_FOR_CLIENT_RENDER');
     expect(issuanceAfterFirst.jti).toBe(dlRes1.body.jti);
-    expect(mockDb._store.auditLogs.length).toBe(initialAuditCount + 1);
+    expect(nonGoaMockDb._store.auditLogs.length).toBe(initialAuditCount + 1);
 
     // Second call to verify-download with identical token/JTI (replay attempt)
     const { req: dlReq2, res: dlRes2 } = createMockReqRes('POST', {}, {
@@ -739,7 +926,7 @@ describe('Stage 4 WP4.2-B: Authoritative Backend Legal Evaluation & Issuance Tok
     }, { uid: userId });
 
     await verifyDownloadHandler(dlReq2, dlRes2, {
-      db: mockDb,
+      db: nonGoaMockDb,
       verifyAuth: async () => ({ uid: userId }),
       skipRateLimit: true
     });
@@ -750,11 +937,11 @@ describe('Stage 4 WP4.2-B: Authoritative Backend Legal Evaluation & Issuance Tok
     expect(dlRes2.body.code).toBe('ERR_TOKEN_ALREADY_CONSUMED');
 
     // Issuance record must remain completely unchanged
-    const issuanceAfterSecond = mockDb._store.issuances.get(dlRes1.body.jti);
+    const issuanceAfterSecond = nonGoaMockDb._store.issuances.get(dlRes1.body.jti);
     expect(issuanceAfterSecond).toEqual(issuanceAfterFirst);
 
     // No second audit success event is recorded
-    const auditLogsForJti = mockDb._store.auditLogs.filter(
+    const auditLogsForJti = nonGoaMockDb._store.auditLogs.filter(
       l => l.event === 'Will PDF Issuance Authorized' && l.jti === dlRes1.body.jti
     );
     expect(auditLogsForJti.length).toBe(1);
@@ -765,10 +952,10 @@ describe('Stage 4 WP4.2-B: Authoritative Backend Legal Evaluation & Issuance Tok
       willId,
       orderId,
       saveBeforeEvaluate: true,
-      willData: validCompliantWillData,
+      willData: validNonGoaWillData,
       legalEvaluationContext
     }, { uid: userId });
-    await evaluateLegalHandler(evalReq, evalRes);
+    await evaluateLegalNonGoaHandler(evalReq, evalRes);
 
     expect(evalRes.statusCode).toBe(200);
     const { evaluationId, pdfIssuanceToken, snapshotHash } = evalRes.body;
@@ -790,12 +977,12 @@ describe('Stage 4 WP4.2-B: Authoritative Backend Legal Evaluation & Issuance Tok
 
     await Promise.all([
       verifyDownloadHandler(reqA.req, reqA.res, {
-        db: mockDb,
+        db: nonGoaMockDb,
         verifyAuth: async () => ({ uid: userId }),
         skipRateLimit: true
       }),
       verifyDownloadHandler(reqB.req, reqB.res, {
-        db: mockDb,
+        db: nonGoaMockDb,
         verifyAuth: async () => ({ uid: userId }),
         skipRateLimit: true
       })
@@ -815,10 +1002,10 @@ describe('Stage 4 WP4.2-B: Authoritative Backend Legal Evaluation & Issuance Tok
 
     // Exactly one issuance record exists
     const jti = successRes.body.jti;
-    expect(mockDb._store.issuances.has(jti)).toBe(true);
+    expect(nonGoaMockDb._store.issuances.has(jti)).toBe(true);
 
     // Exactly one audit success event is recorded
-    const auditLogsForJti = mockDb._store.auditLogs.filter(
+    const auditLogsForJti = nonGoaMockDb._store.auditLogs.filter(
       l => l.event === 'Will PDF Issuance Authorized' && l.jti === jti
     );
     expect(auditLogsForJti.length).toBe(1);

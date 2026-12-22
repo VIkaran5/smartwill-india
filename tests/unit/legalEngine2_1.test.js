@@ -3626,6 +3626,7 @@ describe('SmartWill India — Legal Engine 2.1 Statutory Regression Suite', () =
     };
 
     const mockBucket = {
+      name: 'smartwill-india-dev.appspot.com',
       file: () => ({
         exists: async () => [true],
         getMetadata: async () => [{
@@ -3924,16 +3925,53 @@ describe('SmartWill India — Legal Engine 2.1 Statutory Regression Suite', () =
   });
 
   it('163. Stage 1 Revision 14 Adversarial 37 (P0-3): Storage metadata absence, path traversal, and generation binding', async () => {
+    const nodeCrypto = await import('node:crypto');
     const { verifyEvidence } = await import('../../functions/verifyEvidence.js');
 
     const mockDb = {
-      collection: () => ({
-        doc: () => ({
-          get: async () => ({
-            exists: true,
-            data: () => ({ userId: 'usr-owner-101' })
-          }),
-          set: async () => {}
+      collection: (col) => ({
+        doc: (id) => ({
+          get: async () => {
+            if (col === 'wills' && id === 'will-owner-101') {
+              return { exists: true, data: () => ({ userId: 'usr-owner-101' }) };
+            }
+            return { exists: false };
+          },
+          set: async () => {},
+          create: async () => {},
+          collection: (sub) => ({
+            doc: (subId) => ({
+              get: async () => {
+                if (col === 'wills' && sub === 'evidence' && subId === 'ev-owner-101') {
+                  const evHash163 = nodeCrypto.createHash('sha256').update(Buffer.from('real-statutory-deed-bytes')).digest('hex');
+                  const evPath163 = 'users/usr-owner-101/wills/will-owner-101/deed.pdf';
+                  return {
+                    exists: true,
+                    data: () => ({
+                      willId: 'will-owner-101',
+                      userId: 'usr-owner-101',
+                      storageBucket: 'smartwill-india-dev.appspot.com',
+                      storagePath: evPath163,
+                      storageGeneration: '16928374829104',
+                      serverComputedHash: evHash163,
+                      verifiedByServer: true,
+                      malwareScanStatus: 'CLEAN',
+                      scanRecord: {
+                        scanResult: 'CLEAN',
+                        storageBucket: 'smartwill-india-dev.appspot.com',
+                        storagePath: evPath163,
+                        storageGeneration: '16928374829104',
+                        verifiedHash: evHash163,
+                        scannerUid: 'scanner-163',
+                        scannedAt: new Date().toISOString()
+                      }
+                    })
+                  };
+                }
+                return { exists: false };
+              }
+            })
+          })
         })
       }),
       batch: () => ({
@@ -3953,6 +3991,7 @@ describe('SmartWill India — Legal Engine 2.1 Statutory Regression Suite', () =
 
     // 2. Missing metadata.userId fails closed with ERR_STORAGE_METADATA_MISSING
     const bucketMissingUser = {
+      name: 'smartwill-india-dev.appspot.com',
       file: () => ({
         exists: async () => [true],
         getMetadata: async () => [{ metadata: { willId: 'will-owner-101' } }],
@@ -3970,6 +4009,7 @@ describe('SmartWill India — Legal Engine 2.1 Statutory Regression Suite', () =
 
     // 3. Missing metadata.willId fails closed with ERR_STORAGE_METADATA_MISSING
     const bucketMissingWill = {
+      name: 'smartwill-india-dev.appspot.com',
       file: () => ({
         exists: async () => [true],
         getMetadata: async () => [{ metadata: { userId: 'usr-owner-101' } }],
@@ -3987,6 +4027,7 @@ describe('SmartWill India — Legal Engine 2.1 Statutory Regression Suite', () =
 
     // 4. Object generation is bound from actual GCS metadata
     const bucketWithGeneration = {
+      name: 'smartwill-india-dev.appspot.com',
       file: () => ({
         exists: async () => [true],
         getMetadata: async () => [{
@@ -3998,6 +4039,7 @@ describe('SmartWill India — Legal Engine 2.1 Statutory Regression Suite', () =
     };
     const validRun = await verifyEvidence.run({
       willId: 'will-owner-101',
+      evidenceId: 'ev-owner-101',
       documentStorageId: 'users/usr-owner-101/wills/will-owner-101/deed.pdf',
       documentMetadata: { documentType: 'TITLE_DEED_REGISTERED' },
       reviewer: { verifiedBy: 'Advocate Pereira', reviewerRole: 'ADVOCATE', enrollmentNumber: 'GOA/123/2005' }
@@ -4087,6 +4129,7 @@ describe('SmartWill India — Legal Engine 2.1 Statutory Regression Suite', () =
   });
 
   it('165. Stage 1 Revision 14 Adversarial 39 (P1-3): Vercel endpoint /api/validate-ticket validates authentic tickets and rejects forged/cross-user tickets', async () => {
+    const nodeCrypto = await import('node:crypto');
     const validateTicketHandler = (await import('../../api/validate-ticket.js')).default || (await import('../../api/validate-ticket.js'));
     const { createTrustedServerEvidenceFixture } = await import('../fixtures/testEvidenceFixtures.js');
 
@@ -4095,13 +4138,41 @@ describe('SmartWill India — Legal Engine 2.1 Statutory Regression Suite', () =
       willId: 'will-client-202'
     }).serverVerificationTicket;
 
+    const attNow165 = Date.now();
+    const attClaims165 = {
+      attestationId: validTicket.statutoryAttestation.attestationId,
+      willId: validTicket.willId,
+      evidenceId: validTicket.evidenceId,
+      documentHash: validTicket.serverComputedHash,
+      claimedStatutoryFact: validTicket.claimedStatutoryFact,
+      reviewerUid: 'rev-165',
+      reviewerEnrollmentNumber: validTicket.reviewer.enrollmentNumber,
+      storagePath: validTicket.documentStorageId,
+      storageGeneration: String(validTicket.storageGeneration),
+      issuerId: 'smartwill-authoritative-server',
+      issuedAt: attNow165,
+      expiresAt: attNow165 + 3600_000
+    };
+    const attDoc165 = {
+      ...attClaims165,
+      storageBucket: 'smartwill-india-dev.appspot.com',
+      keyVersion: 'v1',
+      status: 'ACTIVE',
+      attestationSignature: nodeCrypto.createHmac('sha256', process.env.SMARTWILL_EVIDENCE_SIGNING_KEY).update(JSON.stringify(attClaims165)).digest('hex')
+    };
+
     const mockDbValid = {
-      collection: () => ({
-        doc: () => ({
-          get: async () => ({
-            exists: true,
-            data: () => validTicket
-          })
+      collection: (col) => ({
+        doc: (id) => ({
+          get: async () => {
+            if (col === 'evidenceTickets' && id === validTicket.verificationTicketId) return { exists: true, data: () => validTicket };
+            if (col === 'statutoryAttestations' && id === attDoc165.attestationId) return { exists: true, data: () => attDoc165 };
+            if (col === 'authorizedReviewers' && id === 'rev-165') return { exists: true, data: () => ({ status: 'ACTIVE', enrollmentNumber: validTicket.reviewer.enrollmentNumber }) };
+            if (col === 'evidenceReviewAssignments' && id === `${validTicket.willId}__${validTicket.evidenceId}`) return { exists: true, data: () => ({ status: 'COMPLETED', willId: validTicket.willId, evidenceId: validTicket.evidenceId, reviewerUid: 'rev-165', completedAtMs: attNow165, expiresAtMs: attNow165 + 3600_000 }) };
+            return { exists: false };
+          },
+          create: async () => {},
+          set: async () => {}
         })
       })
     };

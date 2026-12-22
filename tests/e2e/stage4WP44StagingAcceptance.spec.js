@@ -255,8 +255,9 @@ test.describe('SmartWill India — Stage 4 WP4.4 Staging Acceptance Suite', () =
       await expect(draftModal).toBeVisible();
 
       const draftBody = page.locator('#draftDocumentContainer');
-      // Must contain LAST WILL AND TESTAMENT
-      await expect(draftBody).toContainText('LAST WILL AND TESTAMENT');
+      // WP1 safety: Goa-indicated undetermined estates must suppress non-Goa draft & show verification notice
+      await expect(draftBody).toContainText('GOA JURISDICTION VERIFICATION REQUIRED — PREVIEW DISABLED');
+      await expect(draftBody).not.toContainText('LAST WILL AND TESTAMENT');
       // Must NOT contain statutory Notary Endorsement block
       await expect(draftBody).not.toContainText('SPECIAL NOTARY ENDORSEMENT');
 

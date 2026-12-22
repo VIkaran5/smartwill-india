@@ -20,27 +20,20 @@
  *   - Verifies user-Will reservation behavior against actual production schema (pendingOrderId).
  *
  * Execution command:
- *   $env:FIRESTORE_EMULATOR_HOST="127.0.0.1:8080"
- *   $env:GCLOUD_PROJECT="smartwill-india"
- *   firebase emulators:exec --only firestore "node tests/integration/reconciliationEmulator.cjs"
+ *   npm run test:emu:reconcile
+ *   (or node scripts/firebase-safe.cjs --target=dev -- emulators:exec --only firestore "node tests/integration/reconciliationEmulator.cjs")
  */
 
 const assert = require('node:assert/strict');
 process.env.NODE_ENV = 'test';
 const crypto = require('crypto');
 const admin = require('firebase-admin');
+const { initIsolatedEmulatorAdmin } = require('./_emulatorGuard.cjs');
 
-process.env.GCLOUD_PROJECT = process.env.GCLOUD_PROJECT || 'smartwill-india';
 process.env.CASHFREE_APP_ID = process.env.CASHFREE_APP_ID || 'test-app-id';
 process.env.CASHFREE_SECRET_KEY = process.env.CASHFREE_SECRET_KEY || 'test-secret-key';
 
-if (!process.env.FIRESTORE_EMULATOR_HOST) {
-  throw new Error('FIRESTORE_EMULATOR_HOST is required; refusing to run against production.');
-}
-if (!admin.apps.length) {
-  admin.initializeApp({ projectId: process.env.GCLOUD_PROJECT });
-}
-const db = admin.firestore();
+const { db } = initIsolatedEmulatorAdmin(admin);
 
 const { reconcileOrders } = require('../../functions/reconcileOrders.js');
 const verifyPaymentHandler = require('../../api/verify-payment.js');

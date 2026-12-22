@@ -517,11 +517,13 @@ describe('Stage 4 WP4.4: Preview & Download Integration', () => {
 
     const draftHtml = renderDraftContent(mockState, 'en');
 
-    // Asserts document header is present
-    expect(draftHtml).toContain('LAST WILL AND TESTAMENT');
-    // For unverified draft with Goa address, statutory advisory notice is rendered
+    // For unverified draft with Goa address/indicators, ISA draft is suppressed and jurisdiction verification notice is displayed
+    expect(draftHtml).not.toContain('LAST WILL AND TESTAMENT');
+    expect(draftHtml).not.toContain('DECLARATION OF ABSOLUTE SELF-ACQUIRED PROPERTIES');
     expect(draftHtml).toContain('STATUTORY ADVISORY');
     expect(draftHtml).toContain('JURISDICTION VERIFICATION REQUIRED');
+    expect(draftHtml).toContain('GOA JURISDICTION VERIFICATION REQUIRED — PREVIEW DISABLED');
+    expect(draftHtml).toContain('goa-preview-limitation-notice');
 
     // Asserts no Special Notary Endorsement block exists in draft preview
     expect(draftHtml).not.toContain('SPECIAL NOTARY ENDORSEMENT');

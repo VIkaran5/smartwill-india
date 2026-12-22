@@ -278,7 +278,7 @@ describe('api/verify-download — Real Handler-Level Integration Tests', () => {
       pdfIssuanceToken: 'dummy'
     }, { uid: userId });
 
-    await verifyDownloadHandler(req, res);
+    await verifyDownloadHandler(req, res, { db: createMockFirestore(), skipRateLimit: true });
     expect(res.statusCode).toBe(400);
     expect(res.body.code).toBe('ERR_INVALID_ISSUANCE_REQUEST');
   });

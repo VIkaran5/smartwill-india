@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { validateExecutionReadiness } from '../../api/_lib/validation/executionReadinessValidator.js';
+import {
+  validateExecutionReadiness,
+  validateNonGoaExecutionReadiness
+} from '../../api/_lib/validation/executionReadinessValidator.js';
+import { createTrustedServerEvidenceFixture } from '../fixtures/testEvidenceFixtures.js';
 
 describe('Stage 4 WP4.3: Execution-Readiness Preflight Validator (Unit Tests)', () => {
   function createCleanWillFixture(overrides = {}) {
@@ -601,4 +605,209 @@ describe('Stage 4 WP4.3: Execution-Readiness Preflight Validator (Unit Tests)', 
     expect(result.subCode).toBe('ERR_UNDERLYING_OWNERSHIP_UNVERIFIED');
   });
 
+});
+
+describe('Stage 4 WP4 Revision 2: Non-Goa Minor Bequest & Trustee Readiness Safeguards', () => {
+  function createNonGoaReadinessFixture(overrides = {}) {
+    const userId = 'usr_non_goa_readiness_01';
+    const willId = 'will_non_goa_readiness_01';
+    const parentsRoiEvidence = createTrustedServerEvidenceFixture({
+      userId,
+      willId,
+      documentType: 'REST_OF_INDIA_DOMICILE_CERTIFICATE',
+      documentRef: 'ROI-DOM-TS-2026',
+      issuingAuthority: 'Tahsildar Hyderabad',
+      issueDate: '2020-02-10',
+      verifiedParties: 'Parents Rajesh Rao & Sumitra Rao',
+      claimedStatutoryFact: 'REST_OF_INDIA_DOMICILE',
+      statutoryFactEstablished: true,
+      statutoryAttestation: {
+        attestationId: 'ATT-ROI-TS-01',
+        evidenceId: 'ev_roi_ts_01',
+        statutoryFact: 'REST_OF_INDIA_DOMICILE'
+      }
+    });
+
+    const base = {
+      userId,
+      willId,
+      personal: {
+        fullName: 'Vikram Rao',
+        dob: '1980-05-14',
+        willExecutionDate: '2026-01-15',
+        willExecutionPlace: 'Hyderabad, Telangana',
+        pob: 'Hyderabad, Telangana',
+        gender: 'Male',
+        religion: 'Hindu',
+        addressLine1: 'Plot 12, Jubilee Hills',
+        addressCity: 'Hyderabad',
+        addressState: 'Telangana',
+        addressPincode: '500033',
+        parentsPortugueseRegime: false,
+        parentsRestOfIndiaGoverned: true,
+        parentsRestOfIndiaEvidence: parentsRoiEvidence
+      },
+      assets: [
+        {
+          id: 'ast-1',
+          type: 'Bank Account / FD',
+          desc: 'SBI Savings Account',
+          ownershipPercentage: 100,
+          value: 500000,
+          details: { bankName: 'SBI', last4: '1234' },
+          allocations: [{ beneficiaryId: 'ben-1', percentage: 100 }]
+        }
+      ],
+      beneficiaries: [
+        { id: 'ben-1', name: 'Anita Rao', relation: 'Spouse', phone: '9848011122' }
+      ],
+      residuary: {
+        allocations: [{ beneficiaryId: 'ben-1', percentage: 100 }]
+      },
+      executor: { name: 'Suresh Rao', relation: 'Brother', address: 'Hyderabad' },
+      witnesses: [
+        { name: 'Witness One', address: 'Hyderabad' },
+        { name: 'Witness Two', address: 'Secunderabad' }
+      ]
+    };
+
+    return {
+      ...base,
+      ...overrides
+    };
+  }
+
+  const evalOpts = {
+    jurisdictionStatus: 'GOA_NOT_APPLICABLE',
+    personalLaw: {
+      regime: 'HINDU',
+      section57Clause: 'SECTION_57_B',
+      scheduleIIIApplicable: true
+    }
+  };
+
+  it('NR-01: Adult-only Non-Goa Will passes readiness without trustees', () => {
+    const will = createNonGoaReadinessFixture();
+    const res = validateNonGoaExecutionReadiness(will, evalOpts);
+    expect(res.isValid).toBe(true);
+  });
+
+  it('NR-02: Minor listed with zero asset and zero residuary allocation is NOT blocked by trustee rule', () => {
+    const will = createNonGoaReadinessFixture({
+      beneficiaries: [
+        { id: 'ben-1', name: 'Anita Rao', relation: 'Spouse' },
+        { id: 'ben-2', name: 'Kiran Rao', relation: 'Minor Son (Under 18)', guardian: 'Anita Rao' }
+      ]
+    });
+    const res = validateNonGoaExecutionReadiness(will, evalOpts);
+    expect(res.isValid).toBe(true);
+  });
+
+  it('NR-03: Detects UI minor relation labels without age/isMinor and blocks asset allocation without express trustee', () => {
+    for (const rel of ['Minor Son (Under 18)', 'Minor Daughter (Under 18)', 'మైనర్ కుమారుడు (18 ఏళ్ల లోపు)', 'नाबालिग पुत्री (18 वर्ष से कम)']) {
+      const will = createNonGoaReadinessFixture({
+        beneficiaries: [
+          { id: 'ben-1', name: 'Anita Rao', relation: 'Spouse' },
+          { id: 'ben-2', name: 'Kiran Rao', relation: rel, guardian: 'Anita Rao' }
+        ],
+        assets: [
+          {
+            id: 'ast-1',
+            type: 'Bank Account / FD',
+            desc: 'SBI Account',
+            ownershipPercentage: 100,
+            value: 500000,
+            details: { bankName: 'SBI', last4: '1234' },
+            allocations: [{ beneficiaryId: 'ben-2', percentage: 100 }]
+          }
+        ]
+      });
+      const res = validateNonGoaExecutionReadiness(will, evalOpts);
+      expect(res.isValid, rel).toBe(false);
+      expect(res.subCode, rel).toBe('ERR_TESTAMENTARY_TRUSTEE_REQUIRED');
+      expect(res.error).not.toContain('Indian Trusts Act');
+    }
+  });
+
+  it('NR-04: Blocks minor receiving residuary allocation (age < 18 or isMinor) and prevents minor counting as adult residuary recipient', () => {
+    const willResiduaries = createNonGoaReadinessFixture({
+      beneficiaries: [
+        { id: 'ben-1', name: 'Anita Rao', relation: 'Spouse' },
+        { id: 'ben-2', name: 'Kiran Rao', relation: 'Son', age: 12, guardian: 'Anita Rao' }
+      ],
+      residuary: {
+        allocations: [
+          { beneficiaryId: 'ben-1', percentage: 70 },
+          { beneficiaryId: 'ben-2', percentage: 30 }
+        ]
+      }
+    });
+    const res1 = validateNonGoaExecutionReadiness(willResiduaries, evalOpts);
+    expect(res1.isValid).toBe(false);
+    expect(res1.subCode).toBe('ERR_TESTAMENTARY_TRUSTEE_REQUIRED');
+
+    // Only a UI-labeled minor beneficiary and omitted residuary -> must NOT count as adult recipient
+    const minorSoleNoResiduary = createNonGoaReadinessFixture({
+      beneficiaries: [
+        { id: 'ben-2', name: 'Kiran Rao', relation: 'Minor Son (Under 18)', guardian: 'Anita Rao' }
+      ],
+      assets: [
+        {
+          id: 'ast-1',
+          type: 'Bank Account / FD',
+          desc: 'SBI Account',
+          ownershipPercentage: 100,
+          value: 500000,
+          details: { bankName: 'SBI', last4: '1234' },
+          allocations: [{ beneficiaryId: 'ben-2', percentage: 100 }]
+        }
+      ],
+      residuary: undefined
+    });
+    const res2 = validateNonGoaExecutionReadiness(minorSoleNoResiduary, evalOpts);
+    expect(res2.isValid).toBe(false);
+    expect(res2.subCode).toBe('ERR_RESIDUARY_RECIPIENT_MISSING');
+  });
+
+  it('NR-05: Rejects guardian, executor, spouse, alternate-only, and placeholder trustees when minor receives bequest', () => {
+    const baseMinorBequest = {
+      beneficiaries: [
+        { id: 'ben-1', name: 'Anita Rao', relation: 'Spouse' },
+        { id: 'ben-2', name: 'Kiran Rao', relation: 'Son', isMinor: true, guardian: 'Anita Rao' }
+      ],
+      residuary: {
+        allocations: [{ beneficiaryId: 'ben-2', percentage: 100 }]
+      }
+    };
+
+    for (const trustees of [
+      undefined,
+      { alternateName: 'Karthik Rao' },
+      { primaryName: 'TBD' },
+      { primaryName: 'Nominated Trustee' },
+      { primaryName: 'N/A' },
+      { primaryName: 'Guardian' },
+      { primaryName: '   ' }
+    ]) {
+      const will = createNonGoaReadinessFixture({ ...baseMinorBequest, trustees });
+      const res = validateNonGoaExecutionReadiness(will, evalOpts);
+      expect(res.isValid).toBe(false);
+      expect(res.subCode).toBe('ERR_TESTAMENTARY_TRUSTEE_REQUIRED');
+    }
+  });
+
+  it('NR-06: Accepts minor bequest when an express Primary Testamentary Trustee is present', () => {
+    const will = createNonGoaReadinessFixture({
+      beneficiaries: [
+        { id: 'ben-1', name: 'Anita Rao', relation: 'Spouse' },
+        { id: 'ben-2', name: 'Kiran Rao', relation: 'Minor Son (Under 18)' }
+      ],
+      residuary: {
+        allocations: [{ beneficiaryId: 'ben-2', percentage: 100 }]
+      },
+      trustees: { primaryName: 'Adv. Priya Rao' }
+    });
+    const res = validateNonGoaExecutionReadiness(will, evalOpts);
+    expect(res.isValid).toBe(true);
+  });
 });
