@@ -122,8 +122,6 @@ const GOA_PERSONAL_EVIDENCE_KEYS = Object.freeze([
   'postingEvidence',
   'pre1961Evidence'
 ]);
-const FORBIDDEN_SUBKEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
 function isPlainObject(value) {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
@@ -415,25 +413,12 @@ function createEvaluateLegalHandler({
               details: validationError.issues ? validationError.issues.map(issue => ({ path: issue.path, message: issue.message })) : undefined
             });
           }
-          // Recalculate validation after preserving any omitted stored personal.*Evidence* keys
-          try {
-            validateCompleteWillData(updatedRecord);
-          } catch (validationError) {
-            return res.status(400).json({
-              success: false,
-              error: 'Will draft failed schema validation.',
-              blockerCode: 'ERR_INVALID_WILL_DATA',
-              details: validationError.issues ? validationError.issues.map(issue => ({ path: issue.path, message: issue.message })) : undefined
-            });
-          }
-          persistedWill = updatedRecord;
           draftMirrorPayload = { ...updatedRecord };
           if (callerWillData && isPlainObject(callerWillData.personal)) {
             const callerPersonal = callerWillData.personal;
-            const prevPersonal = (phaseASource.willSource.exists &&
-              phaseASource.willSource.persistedData &&
-              isPlainObject(phaseASource.willSource.persistedData.personal))
-              ? phaseASource.willSource.persistedData.personal
+            // persistedWill is the stored will, or the stored draft when no will exists yet
+            const prevPersonal = persistedWill && isPlainObject(persistedWill.personal)
+              ? persistedWill.personal
               : null;
             const nextPersonal = isPlainObject(updatedRecord.personal) ? { ...updatedRecord.personal } : {};
             const nextDraftPersonal = isPlainObject(draftMirrorPayload.personal) ? { ...draftMirrorPayload.personal } : {};
@@ -447,46 +432,20 @@ function createEvaluateLegalHandler({
                   nextDraftPersonal[evKey] = prevPersonal[evKey];
                 }
               } else if (callerPersonal[evKey] === null) {
-                // Case 2: explicit null deletes the evidence field from wills/{id} and draft mirror
+                // Case 2: explicit null removes the evidence field
                 delete nextPersonal[evKey];
                 delete nextDraftPersonal[evKey];
-                if (prevHasKey) {
-                  deleteWillFields.push(`personal.${evKey}`);
-                }
-              } else if (isPlainObject(nextPersonal[evKey]) && prevHasKey && isPlainObject(prevPersonal[evKey])) {
-                // Case 3: new object replaces the whole stored object (delete stale nested subfields under merge:true)
-                for (const subKey of Object.keys(prevPersonal[evKey])) {
-                  if (!Object.prototype.hasOwnProperty.call(nextPersonal[evKey], subKey) &&
-                      !FORBIDDEN_SUBKEYS.has(subKey) &&
-                      /^[A-Za-z0-9_]{1,64}$/.test(subKey)) {
-                    deleteWillFields.push(`personal.${evKey}.${subKey}`);
-                  }
-                }
               }
+              // Case 3: a new object replaces the stored one (top-level "personal" is rewritten whole)
             }
             updatedRecord.personal = nextPersonal;
             draftMirrorPayload.personal = nextDraftPersonal;
           }
+          persistedWill = updatedRecord;
           if (callerProvidedTrusteesKey) {
-            const existingPersistedTrustees = (
-              phaseASource.willSource.exists &&
-              phaseASource.willSource.persistedData &&
-              phaseASource.willSource.persistedData.trustees &&
-              typeof phaseASource.willSource.persistedData.trustees === 'object' &&
-              !Array.isArray(phaseASource.willSource.persistedData.trustees)
-            ) ? phaseASource.willSource.persistedData.trustees : null;
-
             if (sanitizedUpdates.trustees) {
               updatedRecord.trustees = sanitizedUpdates.trustees;
               draftMirrorPayload.trustees = buildDraftMirrorTrustees(sanitizedUpdates.trustees);
-              if (existingPersistedTrustees) {
-                for (const subKey of ['primaryName', 'alternateName']) {
-                  if (Object.prototype.hasOwnProperty.call(existingPersistedTrustees, subKey) &&
-                      !Object.prototype.hasOwnProperty.call(sanitizedUpdates.trustees, subKey)) {
-                    deleteWillFields.push(`trustees.${subKey}`);
-                  }
-                }
-              }
             } else {
               delete updatedRecord.trustees;
               draftMirrorPayload.trustees = buildDraftMirrorTrustees(null);
@@ -518,20 +477,6 @@ function createEvaluateLegalHandler({
             } else {
               updatedRecord.residuary = sanitizedUpdates.residuary;
               draftMirrorPayload.residuary = sanitizedUpdates.residuary;
-              const prevRes = phaseASource.willSource.exists &&
-                phaseASource.willSource.persistedData &&
-                phaseASource.willSource.persistedData.residuary;
-              if (prevRes && typeof prevRes === 'object' && !Array.isArray(prevRes) &&
-                  updatedRecord.residuary && typeof updatedRecord.residuary === 'object' && !Array.isArray(updatedRecord.residuary)) {
-                const FORBIDDEN_SUBKEYS = new Set(['__proto__', 'constructor', 'prototype']);
-                for (const subKey of Object.keys(prevRes)) {
-                  if (!Object.prototype.hasOwnProperty.call(updatedRecord.residuary, subKey) &&
-                      !FORBIDDEN_SUBKEYS.has(subKey) &&
-                      /^[A-Za-z0-9_]{1,64}$/.test(subKey)) {
-                    deleteWillFields.push(`residuary.${subKey}`);
-                  }
-                }
-              }
             }
           } else {
             // Absent residuary key (e.g. old open tab) preserves stored residuary

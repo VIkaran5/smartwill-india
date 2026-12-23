@@ -2000,6 +2000,21 @@ async function readEvaluateLegalPhaseASource(input) {
   };
 }
 
+/**
+ * set() options that replace each written top-level field as a whole, while leaving
+ * every field that is not written (including server-only ones) untouched.
+ * { merge: true } deep-merges maps, so removed nested keys would stay stored and the
+ * stored document would no longer match the evaluated snapshot hash.
+ * A "." in a key would be read as a nested path, so unexpected keys fail closed.
+ */
+function replaceWrittenFields(data) {
+  const fields = Object.keys(data).filter(key => data[key] !== undefined);
+  if (!fields.every(key => /^[A-Za-z_][A-Za-z0-9_]*$/.test(key))) {
+    throw createErr('ERR_PERSISTENCE_FAILED', 'Unsupported top-level field name in write payload.', 500);
+  }
+  return { mergeFields: fields };
+}
+
 async function commitEvaluateLegalPhaseB(input) {
   validatePublicDomainInput(input);
   const {
@@ -2126,37 +2141,13 @@ async function commitEvaluateLegalPhaseB(input) {
       });
     }
 
-    const deletedDraftPersonalKeys = [];
     if (willWritePayload) {
-      const ALLOWED_WILL_DELETE_FIELDS = new Set(['trustees', 'trustees.primaryName', 'trustees.alternateName', 'residuary']);
-      const ALLOWED_PERSONAL_EVIDENCE_KEYS = new Set([
-        'adoptionEvidence',
-        'adoptiveParentsEvidence',
-        'citizenshipEvidence',
-        'clauseAEvidence',
-        'clauseBEvidence',
-        'clauseCEvidence',
-        'clauseDEvidence',
-        'clauseEEvidence',
-        'clauseFEvidence',
-        'clauseGEvidence',
-        'electionEvidence',
-        'foundlingEvidence',
-        'jurisdictionEvidence',
-        'optOutEvidence',
-        'parentsCivilCodeEvidence',
-        'parentsRestOfIndiaEvidence',
-        'permanentResidenceEvidence',
-        'postingEvidence',
-        'pre1961Evidence'
-      ]);
-      const FORBIDDEN_DELETE_SUBKEYS = new Set(['__proto__', 'constructor', 'prototype']);
+      // Only whole top-level fields can be cleared. Nested removals need no sentinel
+      // because every written top-level field REPLACES the stored one (mergeFields).
+      const ALLOWED_WILL_DELETE_FIELDS = new Set(['trustees', 'residuary']);
       let effectiveWillWrite = willWritePayload;
       if (liveWillSource.exists && Array.isArray(deleteWillFields) && deleteWillFields.length > 0) {
-        const deleteSentinel = inPkgAdminSdk &&
-          inPkgAdminSdk.firestore &&
-          inPkgAdminSdk.firestore.FieldValue &&
-          typeof inPkgAdminSdk.firestore.FieldValue.delete === 'function'
+        const deleteSentinel = inPkgAdminSdk?.firestore?.FieldValue?.delete
           ? inPkgAdminSdk.firestore.FieldValue.delete()
           : null;
         if (!deleteSentinel) {
@@ -2164,84 +2155,18 @@ async function commitEvaluateLegalPhaseB(input) {
         }
         effectiveWillWrite = { ...willWritePayload };
         for (const field of deleteWillFields) {
-          const isAllowedResiduarySubfield = typeof field === 'string' &&
-            field.startsWith('residuary.') &&
-            /^residuary\.[A-Za-z0-9_]{1,64}$/.test(field) &&
-            !['residuary.__proto__', 'residuary.constructor', 'residuary.prototype'].includes(field);
-          let personalEvParts = null;
-          if (typeof field === 'string' && field.startsWith('personal.')) {
-            const parts = field.split('.');
-            if (parts.length === 2 && ALLOWED_PERSONAL_EVIDENCE_KEYS.has(parts[1])) {
-              personalEvParts = { evKey: parts[1], subKey: null };
-            } else if (parts.length === 3 &&
-                       ALLOWED_PERSONAL_EVIDENCE_KEYS.has(parts[1]) &&
-                       /^[A-Za-z0-9_]{1,64}$/.test(parts[2]) &&
-                       !FORBIDDEN_DELETE_SUBKEYS.has(parts[2])) {
-              personalEvParts = { evKey: parts[1], subKey: parts[2] };
-            }
-          }
-          if (!ALLOWED_WILL_DELETE_FIELDS.has(field) && !isAllowedResiduarySubfield && !personalEvParts) {
+          if (!ALLOWED_WILL_DELETE_FIELDS.has(field)) {
             throw createErr('ERR_INVALID_DELETE_FIELD', `Deletion of field "${field}" is not permitted.`, 400);
           }
-          if (field === 'trustees' || field === 'residuary') {
-            effectiveWillWrite[field] = deleteSentinel;
-          } else if (field.startsWith('trustees.')) {
-            if (effectiveWillWrite.trustees === deleteSentinel) continue;
-            const subKey = field.slice('trustees.'.length);
-            const existingTrustees = (effectiveWillWrite.trustees &&
-              typeof effectiveWillWrite.trustees === 'object' &&
-              !Array.isArray(effectiveWillWrite.trustees))
-              ? { ...effectiveWillWrite.trustees }
-              : {};
-            existingTrustees[subKey] = deleteSentinel;
-            effectiveWillWrite.trustees = existingTrustees;
-          } else if (isAllowedResiduarySubfield) {
-            if (effectiveWillWrite.residuary === deleteSentinel) continue;
-            const subKey = field.slice('residuary.'.length);
-            const existingResiduary = (effectiveWillWrite.residuary &&
-              typeof effectiveWillWrite.residuary === 'object' &&
-              !Array.isArray(effectiveWillWrite.residuary))
-              ? { ...effectiveWillWrite.residuary }
-              : {};
-            existingResiduary[subKey] = deleteSentinel;
-            effectiveWillWrite.residuary = existingResiduary;
-          } else if (personalEvParts) {
-            const existingPersonal = (effectiveWillWrite.personal &&
-              typeof effectiveWillWrite.personal === 'object' &&
-              !Array.isArray(effectiveWillWrite.personal))
-              ? { ...effectiveWillWrite.personal }
-              : {};
-            if (personalEvParts.subKey === null) {
-              existingPersonal[personalEvParts.evKey] = deleteSentinel;
-              deletedDraftPersonalKeys.push(personalEvParts.evKey);
-            } else if (existingPersonal[personalEvParts.evKey] !== deleteSentinel) {
-              const existingEvObj = (existingPersonal[personalEvParts.evKey] &&
-                typeof existingPersonal[personalEvParts.evKey] === 'object' &&
-                !Array.isArray(existingPersonal[personalEvParts.evKey]))
-                ? { ...existingPersonal[personalEvParts.evKey] }
-                : {};
-              existingEvObj[personalEvParts.subKey] = deleteSentinel;
-              existingPersonal[personalEvParts.evKey] = existingEvObj;
-            }
-            effectiveWillWrite.personal = existingPersonal;
-          }
+          effectiveWillWrite[field] = deleteSentinel;
         }
       }
-      trustedTxSet(txCap, { collection: 'wills', docId: willId }, effectiveWillWrite, liveWillSource.exists ? { merge: true } : undefined);
+      trustedTxSet(txCap, { collection: 'wills', docId: willId }, effectiveWillWrite,
+        liveWillSource.exists ? replaceWrittenFields(effectiveWillWrite) : undefined);
     }
-    let effectiveDraftMirror = draftMirrorPayload;
-    if (effectiveDraftMirror && deletedDraftPersonalKeys.length > 0 && inPkgAdminSdk?.firestore?.FieldValue?.delete) {
-      const draftDelSentinel = inPkgAdminSdk.firestore.FieldValue.delete();
-      const nextDraftPersonal = (effectiveDraftMirror.personal && typeof effectiveDraftMirror.personal === 'object' && !Array.isArray(effectiveDraftMirror.personal))
-        ? { ...effectiveDraftMirror.personal }
-        : {};
-      for (const evKey of deletedDraftPersonalKeys) {
-        nextDraftPersonal[evKey] = draftDelSentinel;
-      }
-      effectiveDraftMirror = { ...effectiveDraftMirror, personal: nextDraftPersonal };
-    }
-    if (effectiveDraftMirror) {
-      trustedTxSet(txCap, { collection: 'users', docId: authenticatedUid, subcollection: 'drafts', subDocId: 'latest' }, effectiveDraftMirror, { merge: true });
+    if (draftMirrorPayload) {
+      trustedTxSet(txCap, { collection: 'users', docId: authenticatedUid, subcollection: 'drafts', subDocId: 'latest' },
+        draftMirrorPayload, replaceWrittenFields(draftMirrorPayload));
     }
 
     // Create-only immutable evaluation persistence

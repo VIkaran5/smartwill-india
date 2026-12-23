@@ -1565,6 +1565,29 @@ describe('Stage 4 Draft Contract, Persistence & Cloud Synchronization', () => {
           const hashReplaced = crypto.createHash('sha256').update(canonicalizeWillSnapshot(storedReplaced), 'utf8').digest('hex');
           expect(evalReplace.body.snapshotHash).toBe(hashReplaced);
 
+          // Case 4: a NESTED key and an ordinary personal field are removed -> neither may stay stored
+          const withNested = { ...replacementEvidence, meta: { keep: 'yes', drop: 'old' } };
+          const evalNestedSeed = await runEval({
+            ...baseWill,
+            personal: { ...basePersonal, parentsCivilCodeEvidence: withNested }
+          });
+          expect(evalNestedSeed.statusCode, JSON.stringify(evalNestedSeed.body)).toBe(200);
+          const { occupation: _removed, ...personalWithoutOccupation } = basePersonal;
+          const evalNested = await runEval({
+            ...baseWill,
+            personal: {
+              ...personalWithoutOccupation,
+              parentsCivilCodeEvidence: { ...replacementEvidence, meta: { keep: 'yes' } }
+            }
+          });
+          expect(evalNested.statusCode, JSON.stringify(evalNested.body)).toBe(200);
+          const storedNested = (await willRef.get()).data();
+          expect(storedNested.personal.parentsCivilCodeEvidence.meta).toEqual({ keep: 'yes' });
+          expect(storedNested.personal).not.toHaveProperty('occupation');
+          expect((await draftRef.get()).data().personal).not.toHaveProperty('occupation');
+          const hashNested = crypto.createHash('sha256').update(canonicalizeWillSnapshot(storedNested), 'utf8').digest('hex');
+          expect(evalNested.body.snapshotHash).toBe(hashNested);
+
           // Case 2: Key sent as explicit NULL -> survives serializer & deletes from BOTH wills/{id} and drafts/latest
           const serializedNull = serializeDraft({
             ...baseWill,
