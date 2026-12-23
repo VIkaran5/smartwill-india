@@ -1284,5 +1284,397 @@ describe('Stage 4 Draft Contract, Persistence & Cloud Synchronization', () => {
       },
       15000
     );
+
+    it('preserves all 9 previously dropped Goa evidence fields across serializeDraft -> migrateDraft without altering hashes when absent', () => {
+      const newlyPreservedKeys = [
+        'adoptionEvidence',
+        'adoptiveParentsEvidence',
+        'citizenshipEvidence',
+        'electionEvidence',
+        'foundlingEvidence',
+        'optOutEvidence',
+        'parentsCivilCodeEvidence',
+        'permanentResidenceEvidence',
+        'postingEvidence'
+      ];
+      const baseDraft = {
+        userId: 'usr_goa_ev_contract',
+        personal: {
+          fullName: 'Goa Testator',
+          addressState: 'Goa',
+          pob: 'Panaji, Goa'
+        },
+        assets: [{ id: 1, type: 'Bank Account / FD', desc: 'SBI', value: 100000, allocations: [] }],
+        beneficiaries: [{ id: 'b1', name: 'Heir', relation: 'Son' }],
+        executor: { name: 'Exec', relation: 'Friend' }
+      };
+      const hashWithout = hashDraft(serializeDraft(baseDraft));
+      const withAll9 = structuredClone(baseDraft);
+      for (const k of newlyPreservedKeys) {
+        withAll9.personal[k] = {
+          documentType: 'TEST_DOC',
+          referenceId: `REF-${k}`,
+          issuingAuthority: 'Sub-Registrar Panaji',
+          issueDate: '2024-01-15'
+        };
+      }
+      const roundTripped = migrateDraft(serializeDraft(withAll9));
+      for (const k of newlyPreservedKeys) {
+        expect(roundTripped.personal[k]).toEqual(withAll9.personal[k]);
+      }
+      expect(hashDraft(serializeDraft(baseDraft))).toBe(hashWithout);
+    });
+
+    it('keeps plain client-saved Goa evidence marked VERIFIED untrusted after serializeDraft -> migrateDraft reload', async () => {
+      const { classifyGoaJurisdiction, JURISDICTION_STATUS } = await import('../../js/legal/goaJurisdiction.js');
+      const forgedPersonal = {
+        fullName: 'Plain Forged Testator',
+        addressState: 'Maharashtra',
+        pob: 'Panaji, Goa',
+        placeOfBirth: 'Panaji, Goa',
+        dob: '1958-04-12',
+        pre1961PortugueseRegime: true,
+        parentsCivilCodeEvidence: {
+          status: 'VERIFIED',
+          isVerified: true,
+          verified: true,
+          statutoryFactEstablished: true,
+          documentType: 'HISTORICAL_PORTUGUESE_CIVIL_RECORD',
+          referenceId: 'FORGED-001',
+          issuingAuthority: 'Fake Authority',
+          issueDate: '1958-05-01',
+          verifiedParties: 'Parents'
+        }
+      };
+      const rawRes = classifyGoaJurisdiction(forgedPersonal);
+      const reloaded = migrateDraft(serializeDraft({
+        userId: 'usr_untrusted_goa_ev',
+        personal: forgedPersonal,
+        assets: [],
+        beneficiaries: [],
+        executor: {}
+      }));
+      const reloadedRes = classifyGoaJurisdiction(reloaded.personal);
+      expect(rawRes.status).not.toBe(JURISDICTION_STATUS.GOA_APPLICABLE);
+      expect(reloadedRes.status).not.toBe(JURISDICTION_STATUS.GOA_APPLICABLE);
+      expect(reloadedRes.status).toBe(rawRes.status);
+    });
+
+    it.runIf(Boolean(process.env.FIRESTORE_EMULATOR_HOST))(
+      'Option B + explicit delete (Firestore Emulator): covers absent key preserve, new object full replace, null delete from wills & draft, cloudSync 9-key round-trip, and /api/generate-pdf hash parity',
+      async () => {
+        const { initializeFirebaseAdmin } = require('../../api/_lib/firebase.js');
+        const { db: emulatorDb } = initializeFirebaseAdmin();
+        const { createEvaluateLegalHandler } = require('../../api/evaluate-legal.js');
+        const { createGeneratePdfHandler } = require('../../api/generate-pdf.js');
+        const releaseApprovalValidator = require('../../api/_lib/validation/releaseApprovalValidator.js');
+        const { issuePdfIssuanceToken } = require('../../functions/evidenceVerificationEngine.cjs');
+        const { canonicalizeWillSnapshot } = require('../../functions/willSnapshotSerializer.cjs');
+        const crypto = require('node:crypto');
+
+        const uid = `usr_goa_ev_optb_${Date.now()}`;
+        const willId = `will-${uid}`;
+        const willRef = emulatorDb.collection('wills').doc(willId);
+        const draftRef = emulatorDb.collection('users').doc(uid).collection('drafts').doc('latest');
+        const orderId = `SW_ORD_GOA_EV_${Date.now()}`;
+        const orderRef = emulatorDb.collection('orders').doc(orderId);
+        const approvalId = `rel_goa_ev_${Date.now()}`;
+        const keyId = `gov_key_goa_ev_${Date.now()}`;
+        const approvalRef = emulatorDb.collection('releaseApprovals').doc(approvalId);
+        const prevSigningKey = process.env.SMARTWILL_EVIDENCE_SIGNING_KEY;
+        process.env.SMARTWILL_EVIDENCE_SIGNING_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+        const evalHandler = createEvaluateLegalHandler({
+          db: emulatorDb,
+          verifyAuth: async () => ({ uid, email: 'goa.optb@example.com' })
+        });
+        const runEval = async (willData) => {
+          let statusCode = 200;
+          let body = null;
+          await evalHandler({
+            method: 'POST',
+            headers: {},
+            auth: { uid },
+            socket: { remoteAddress: '127.0.0.1' },
+            body: { willId, saveBeforeEvaluate: true, willData }
+          }, {
+            setHeader() {},
+            status(c) { statusCode = c; return this; },
+            json(p) { body = p; return this; },
+            end() { return this; }
+          });
+          return { statusCode, body };
+        };
+
+        const basePersonal = {
+          fullName: 'Goa OptionB Testator',
+          addressState: 'Maharashtra',
+          addressCity: 'Pune',
+          addressLine1: '10 MG Road',
+          addressPincode: '411001',
+          phone: '9848011122',
+          email: 'goa.optb@example.com',
+          dob: '1980-05-14',
+          dateOfBirth: '1980-05-14',
+          willExecutionDate: '2026-01-15',
+          willExecutionPlace: 'Pune, Maharashtra',
+          soundMind: true,
+          gender: 'Male',
+          religion: 'Hindu',
+          govtIdType: 'PAN Card',
+          govtIdDigits: '482F',
+          pob: 'Pune, Maharashtra',
+          placeOfBirth: 'Pune, Maharashtra',
+          fatherName: 'Raghav Rao',
+          motherName: 'Lakshmi Rao',
+          fatherPob: 'Pune, Maharashtra',
+          motherPob: 'Pune, Maharashtra',
+          occupation: 'Engineer',
+          maritalStatus: 'MARRIED',
+          parentsPortugueseRegime: false,
+          parentsRestOfIndiaGoverned: true
+        };
+        const baseWill = {
+          personal: basePersonal,
+          assets: [{
+            id: 'ast-1',
+            type: 'Bank Account / FD',
+            desc: 'HDFC Savings',
+            ownershipPercentage: 100,
+            value: 1500000,
+            details: { bankName: 'HDFC Bank', last4: '4321' },
+            allocations: [{ beneficiaryId: 'ben-1', percentage: 100 }]
+          }],
+          beneficiaries: [{ id: 'ben-1', name: 'Anita Rao', relation: 'Spouse', phone: '9848011122' }],
+          residuary: { allocations: [{ beneficiaryId: 'ben-1', percentage: 100 }] },
+          debts: [],
+          hasNoEnforceableDebtsDeclared: true,
+          lifetimeGifts: [],
+          hasNoLifetimeGiftsDeclared: true,
+          collations: [],
+          hasNoCollationsDeclared: true,
+          executor: { name: 'Suresh Rao', relation: 'Brother', address: 'Pune, Maharashtra' },
+          witnesses: [
+            { name: 'Witness Alpha', address: 'Pune, Maharashtra' },
+            { name: 'Witness Beta', address: 'Mumbai, Maharashtra' }
+          ]
+        };
+        const initialEvidence = {
+          documentType: 'PORTUGUESE_BIRTH_REGISTRATION_ASSENTO',
+          referenceId: 'ASSENTO-OPTB-01',
+          issuingAuthority: 'Conservatoria do Registo Civil',
+          issueDate: '1980-06-01',
+          verificationTicketId: 'old_tkt_123',
+          serverSignature: 'c'.repeat(64)
+        };
+        const replacementEvidence = {
+          documentType: 'PORTUGUESE_BIRTH_REGISTRATION_ASSENTO',
+          referenceId: 'ASSENTO-OPTB-02',
+          issuingAuthority: 'Conservatoria do Registo Civil',
+          issueDate: '1981-01-01'
+        };
+        const nineKeys = [
+          'adoptionEvidence', 'adoptiveParentsEvidence', 'citizenshipEvidence',
+          'electionEvidence', 'foundlingEvidence', 'optOutEvidence',
+          'parentsCivilCodeEvidence', 'permanentResidenceEvidence', 'postingEvidence'
+        ];
+
+        try {
+          initCloudSync(emulatorDb);
+          initUserSync({ uid });
+
+          // 0. cloudSync round-trip for all 9 newly preserved Goa evidence keys
+          const allNinePersonal = { ...basePersonal };
+          for (const k of nineKeys) {
+            allNinePersonal[k] = { documentType: 'DOC', referenceId: `REF-${k}` };
+          }
+          expect(await saveDraftToCloud(serializeDraft({ ...baseWill, userId: uid, personal: allNinePersonal }))).toBe(true);
+          const draftReadBack = migrateDraft((await draftRef.get()).data());
+          for (const k of nineKeys) {
+            expect(draftReadBack.personal[k]).toEqual(allNinePersonal[k]);
+          }
+
+          // Seed initial stored will with extra subfields (old verificationTicketId, serverSignature)
+          const { createTrustedServerEvidenceFixture } = await import('../fixtures/testEvidenceFixtures.js');
+          const parentsRoiEv = createTrustedServerEvidenceFixture({
+            userId: uid,
+            willId,
+            documentType: 'REST_OF_INDIA_DOMICILE_CERTIFICATE',
+            documentRef: `DOM-OPTB-${Date.now()}`,
+            issuingAuthority: 'Tahsildar Pune',
+            issueDate: '2020-01-10',
+            verifiedParties: 'Parents Raghav Rao & Lakshmi Rao',
+            claimedStatutoryFact: 'REST_OF_INDIA_DOMICILE',
+            statutoryFactEstablished: true,
+            statutoryAttestation: {
+              attestationId: `ATT-OPTB-${Date.now()}`,
+              evidenceId: `ev_optb_${Date.now()}`,
+              statutoryFact: 'REST_OF_INDIA_DOMICILE'
+            }
+          });
+          const withEv = {
+            ...baseWill,
+            userId: uid,
+            willId,
+            personal: {
+              ...basePersonal,
+              parentsRestOfIndiaEvidence: parentsRoiEv,
+              parentsCivilCodeEvidence: initialEvidence
+            }
+          };
+          await willRef.set(withEv);
+          expect((await willRef.get()).data().personal.parentsCivilCodeEvidence).toEqual(initialEvidence);
+
+          // Case 1a: Stored fake verificationTicketId/serverSignature kept when key absent MUST fail closed (never trusted!)
+          const evalAbsentForged = await runEval(baseWill);
+          expect(evalAbsentForged.statusCode).toBe(403);
+          expect(evalAbsentForged.body?.blockerCode).toBe('ERR_MALFORMED_TICKET');
+
+          // Case 1b: Seed stored plain evidence (no forged ticket) with an extra legacy subfield
+          const storedPlainWithExtra = {
+            documentType: 'PORTUGUESE_BIRTH_REGISTRATION_ASSENTO',
+            referenceId: 'ASSENTO-OPTB-01',
+            issuingAuthority: 'Conservatoria do Registo Civil',
+            issueDate: '1980-06-01',
+            legacyExtraNote: 'stale_subfield'
+          };
+          await willRef.set({
+            ...withEv,
+            personal: { ...withEv.personal, parentsCivilCodeEvidence: storedPlainWithExtra }
+          });
+
+          // Case 1b: Key ABSENT -> preserved in stored wills/{id} AND included in updatedRecord.personal hash
+          const evalAbsent = await runEval(baseWill);
+          expect(evalAbsent.statusCode, JSON.stringify(evalAbsent.body)).toBe(200);
+          const storedAbsent = (await willRef.get()).data();
+          expect(storedAbsent.personal.parentsCivilCodeEvidence).toEqual(storedPlainWithExtra);
+          const hashAbsent = crypto.createHash('sha256').update(canonicalizeWillSnapshot(storedAbsent), 'utf8').digest('hex');
+          expect(evalAbsent.body.snapshotHash).toBe(hashAbsent);
+          // Kept stored evidence must NOT make it GOA_APPLICABLE
+          expect(evalAbsent.body.jurisdictionStatus).not.toBe('GOA_APPLICABLE');
+
+          // Case 3: Key sent with NEW OBJECT -> full replacement (old legacyExtraNote deleted!)
+          const evalReplace = await runEval({
+            ...baseWill,
+            personal: { ...basePersonal, parentsCivilCodeEvidence: replacementEvidence }
+          });
+          expect(evalReplace.statusCode, JSON.stringify(evalReplace.body)).toBe(200);
+          const storedReplaced = (await willRef.get()).data();
+          expect(storedReplaced.personal.parentsCivilCodeEvidence).toEqual(replacementEvidence);
+          expect(Object.prototype.hasOwnProperty.call(storedReplaced.personal.parentsCivilCodeEvidence, 'legacyExtraNote')).toBe(false);
+          const hashReplaced = crypto.createHash('sha256').update(canonicalizeWillSnapshot(storedReplaced), 'utf8').digest('hex');
+          expect(evalReplace.body.snapshotHash).toBe(hashReplaced);
+
+          // Case 2: Key sent as explicit NULL -> survives serializer & deletes from BOTH wills/{id} and drafts/latest
+          const serializedNull = serializeDraft({
+            ...baseWill,
+            userId: uid,
+            personal: { ...basePersonal, parentsCivilCodeEvidence: null }
+          });
+          expect(serializedNull.personal.parentsCivilCodeEvidence).toBeNull();
+          const evalNull = await runEval(prepareWillDataForEvaluation({
+            ...baseWill,
+            personal: { ...basePersonal, parentsCivilCodeEvidence: null }
+          }));
+          expect(evalNull.statusCode, JSON.stringify(evalNull.body)).toBe(200);
+          const storedNullWill = (await willRef.get()).data();
+          const storedNullDraft = (await draftRef.get()).data();
+          expect(Object.prototype.hasOwnProperty.call(storedNullWill.personal, 'parentsCivilCodeEvidence')).toBe(false);
+          expect(Object.prototype.hasOwnProperty.call(storedNullDraft.personal, 'parentsCivilCodeEvidence')).toBe(false);
+          const hashNull = crypto.createHash('sha256').update(canonicalizeWillSnapshot(storedNullWill), 'utf8').digest('hex');
+          expect(evalNull.body.snapshotHash).toBe(hashNull);
+
+          // End-to-end /api/generate-pdf check against stored doc after explicit null delete
+          const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+          const rendererSha256 = releaseApprovalValidator.computeRendererSha256();
+          const approvalDoc = {
+            approvalId,
+            approvedByLegal: true,
+            approvedByProduct: true,
+            keyAlgorithm: 'Ed25519',
+            keyId,
+            legalSignOff: {
+              approved: true, approverUid: 'legal_emu', approverName: 'Adv. Meera Rao',
+              barEnrollmentNumber: 'MH/1234/2012', writtenOpinionRef: 'OP-GOA-EV',
+              writtenOpinionSha256: 'a'.repeat(64), approvedAt: '2026-01-01T00:00:00.000Z'
+            },
+            permittedRegimes: ['HINDU'],
+            productSignOff: {
+              approved: true, approverUid: 'product_emu', approverName: 'Rohan Sharma',
+              approverRole: 'PRODUCT_OWNER', releaseChecklistRef: 'CHK-GOA-EV',
+              releaseChecklistSha256: 'b'.repeat(64), approvedAt: '2026-01-01T00:00:00.000Z'
+            },
+            rendererModule: 'js/services/pdfEnglish.js',
+            rendererSha256,
+            scope: 'NON_GOA_ENGLISH_SERVER_ISSUANCE',
+            status: 'ACTIVE',
+            validFrom: '2025-01-01T00:00:00.000Z',
+            validUntil: '2028-12-31T23:59:59.000Z'
+          };
+          const approvalSig = crypto.sign(
+            null,
+            Buffer.from(releaseApprovalValidator.deterministicCanonicalJson(releaseApprovalValidator.buildApprovalClaims(approvalDoc)), 'utf8'),
+            privateKey
+          ).toString('hex');
+          await approvalRef.set({ ...approvalDoc, signature: approvalSig });
+          await orderRef.set({
+            uid, willId, status: 'PAID', currency: 'INR', expectedAmount: 299, amount: 299, amount_paid: 299,
+            cashfreeOrderId: orderId, cashfreeCustomerId: uid,
+            paidAt: '2026-11-10T06:00:00.000Z', verifiedAt: '2026-11-10T06:00:01.000Z'
+          });
+          const pdfEvalId = evalNull.body.evaluationId;
+          const pdfToken = await issuePdfIssuanceToken({
+            auth: { uid }, willId, orderId, db: emulatorDb,
+            snapshotHash: evalNull.body.snapshotHash,
+            jurisdictionStatus: 'GOA_NOT_APPLICABLE',
+            canGenerateWill: true, evaluationId: pdfEvalId
+          });
+          await willRef.collection('evaluations').doc(pdfEvalId).set({
+            orderId, canGenerateWill: true, audit: { isExecutionReady: true, blockers: [] }
+          }, { merge: true });
+          const pdfHandler = createGeneratePdfHandler({
+            db: emulatorDb, skipRateLimit: true, verifyAuth: async () => ({ uid }),
+            releaseGovernanceConfig: {
+              env: {
+                SMARTWILL_NON_GOA_ENGLISH_RELEASE_APPROVED: 'true',
+                SMARTWILL_NON_GOA_RELEASE_APPROVAL_ID: approvalId,
+                SMARTWILL_NON_GOA_RELEASE_KEY_ID: keyId,
+                SMARTWILL_NON_GOA_RELEASE_PUBLIC_KEY: publicKey.export({ type: 'spki', format: 'pem' }).toString('utf8'),
+                SMARTWILL_NON_GOA_RELEASE_LEGAL_UID: 'legal_emu',
+                SMARTWILL_NON_GOA_RELEASE_LEGAL_BAR: 'MH/1234/2012',
+                SMARTWILL_NON_GOA_RELEASE_PRODUCT_UID: 'product_emu',
+                SMARTWILL_NON_GOA_ENGLISH_RENDERER_SHA256: rendererSha256
+              }
+            }
+          });
+          const pdfChunks = [];
+          let pdfStatus = 200;
+          let pdfBody = null;
+          await pdfHandler({
+            method: 'POST', headers: {}, auth: { uid }, socket: { remoteAddress: '127.0.0.1' },
+            body: { orderId, willId, snapshotHash: evalNull.body.snapshotHash, pdfIssuanceToken: pdfToken, language: 'en' }
+          }, {
+            setHeader() {},
+            status(c) { pdfStatus = c; return this; },
+            json(p) { pdfBody = p; return this; },
+            end(chunk) { if (chunk) pdfChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)); return this; }
+          });
+          expect(pdfStatus, JSON.stringify(pdfBody)).toBe(200);
+          expect(Buffer.concat(pdfChunks).subarray(0, 5).toString('ascii')).toBe('%PDF-');
+        } finally {
+          initUserSync(null);
+          initCloudSync(null);
+          if (prevSigningKey === undefined) delete process.env.SMARTWILL_EVIDENCE_SIGNING_KEY;
+          else process.env.SMARTWILL_EVIDENCE_SIGNING_KEY = prevSigningKey;
+          const evalsSnap = await willRef.collection('evaluations').get().catch(() => ({ docs: [] }));
+          for (const d of evalsSnap.docs) await d.ref.delete().catch(() => {});
+          await orderRef.delete().catch(() => {});
+          await approvalRef.delete().catch(() => {});
+          await willRef.delete().catch(() => {});
+          await draftRef.delete().catch(() => {});
+        }
+      },
+      30000
+    );
   });
 });

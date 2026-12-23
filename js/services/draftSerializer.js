@@ -37,6 +37,9 @@ const GOA_PERSONAL_TRIGGER_BOOL_KEYS = Object.freeze([
 ]);
 
 const PERSONAL_EVIDENCE_OBJECT_KEYS = Object.freeze([
+  'adoptionEvidence',
+  'adoptiveParentsEvidence',
+  'citizenshipEvidence',
   'clauseAEvidence',
   'clauseBEvidence',
   'clauseCEvidence',
@@ -44,9 +47,15 @@ const PERSONAL_EVIDENCE_OBJECT_KEYS = Object.freeze([
   'clauseEEvidence',
   'clauseFEvidence',
   'clauseGEvidence',
+  'electionEvidence',
+  'foundlingEvidence',
+  'jurisdictionEvidence',
+  'optOutEvidence',
+  'parentsCivilCodeEvidence',
   'parentsRestOfIndiaEvidence',
-  'pre1961Evidence',
-  'jurisdictionEvidence'
+  'permanentResidenceEvidence',
+  'postingEvidence',
+  'pre1961Evidence'
 ]);
 
 const ASSET_DETAIL_FIELDS = Object.freeze({
@@ -188,7 +197,9 @@ export function serializeDraft(state) {
     }
   }
   for (const evKey of PERSONAL_EVIDENCE_OBJECT_KEYS) {
-    if (isPlainRecord(rawPersonal[evKey])) {
+    if (rawPersonal[evKey] === null) {
+      cleanPersonal[evKey] = null;
+    } else if (isPlainRecord(rawPersonal[evKey])) {
       const sanitizedEvidence = sanitizePlainValue(rawPersonal[evKey]);
       if (sanitizedEvidence) cleanPersonal[evKey] = sanitizedEvidence;
     }

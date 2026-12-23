@@ -101,6 +101,33 @@ function buildDraftMirrorTrustees(normalizedTrustees) {
   };
 }
 
+const GOA_PERSONAL_EVIDENCE_KEYS = Object.freeze([
+  'adoptionEvidence',
+  'adoptiveParentsEvidence',
+  'citizenshipEvidence',
+  'clauseAEvidence',
+  'clauseBEvidence',
+  'clauseCEvidence',
+  'clauseDEvidence',
+  'clauseEEvidence',
+  'clauseFEvidence',
+  'clauseGEvidence',
+  'electionEvidence',
+  'foundlingEvidence',
+  'jurisdictionEvidence',
+  'optOutEvidence',
+  'parentsCivilCodeEvidence',
+  'parentsRestOfIndiaEvidence',
+  'permanentResidenceEvidence',
+  'postingEvidence',
+  'pre1961Evidence'
+]);
+const FORBIDDEN_SUBKEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isPlainObject(value) {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
 function isResiduaryEmptyObject(rawResiduary) {
   if (rawResiduary === null || rawResiduary === undefined) return true;
   if (typeof rawResiduary !== 'object' || Array.isArray(rawResiduary)) return false;
@@ -388,8 +415,58 @@ function createEvaluateLegalHandler({
               details: validationError.issues ? validationError.issues.map(issue => ({ path: issue.path, message: issue.message })) : undefined
             });
           }
+          // Recalculate validation after preserving any omitted stored personal.*Evidence* keys
+          try {
+            validateCompleteWillData(updatedRecord);
+          } catch (validationError) {
+            return res.status(400).json({
+              success: false,
+              error: 'Will draft failed schema validation.',
+              blockerCode: 'ERR_INVALID_WILL_DATA',
+              details: validationError.issues ? validationError.issues.map(issue => ({ path: issue.path, message: issue.message })) : undefined
+            });
+          }
           persistedWill = updatedRecord;
           draftMirrorPayload = { ...updatedRecord };
+          if (callerWillData && isPlainObject(callerWillData.personal)) {
+            const callerPersonal = callerWillData.personal;
+            const prevPersonal = (phaseASource.willSource.exists &&
+              phaseASource.willSource.persistedData &&
+              isPlainObject(phaseASource.willSource.persistedData.personal))
+              ? phaseASource.willSource.persistedData.personal
+              : null;
+            const nextPersonal = isPlainObject(updatedRecord.personal) ? { ...updatedRecord.personal } : {};
+            const nextDraftPersonal = isPlainObject(draftMirrorPayload.personal) ? { ...draftMirrorPayload.personal } : {};
+            for (const evKey of GOA_PERSONAL_EVIDENCE_KEYS) {
+              const callerHasKey = Object.prototype.hasOwnProperty.call(callerPersonal, evKey);
+              const prevHasKey = Boolean(prevPersonal && Object.prototype.hasOwnProperty.call(prevPersonal, evKey));
+              if (!callerHasKey) {
+                // Case 1: absent key preserves stored evidence in updatedRecord.personal BEFORE evaluation & hashing
+                if (prevHasKey) {
+                  nextPersonal[evKey] = prevPersonal[evKey];
+                  nextDraftPersonal[evKey] = prevPersonal[evKey];
+                }
+              } else if (callerPersonal[evKey] === null) {
+                // Case 2: explicit null deletes the evidence field from wills/{id} and draft mirror
+                delete nextPersonal[evKey];
+                delete nextDraftPersonal[evKey];
+                if (prevHasKey) {
+                  deleteWillFields.push(`personal.${evKey}`);
+                }
+              } else if (isPlainObject(nextPersonal[evKey]) && prevHasKey && isPlainObject(prevPersonal[evKey])) {
+                // Case 3: new object replaces the whole stored object (delete stale nested subfields under merge:true)
+                for (const subKey of Object.keys(prevPersonal[evKey])) {
+                  if (!Object.prototype.hasOwnProperty.call(nextPersonal[evKey], subKey) &&
+                      !FORBIDDEN_SUBKEYS.has(subKey) &&
+                      /^[A-Za-z0-9_]{1,64}$/.test(subKey)) {
+                    deleteWillFields.push(`personal.${evKey}.${subKey}`);
+                  }
+                }
+              }
+            }
+            updatedRecord.personal = nextPersonal;
+            draftMirrorPayload.personal = nextDraftPersonal;
+          }
           if (callerProvidedTrusteesKey) {
             const existingPersistedTrustees = (
               phaseASource.willSource.exists &&
