@@ -71,6 +71,47 @@ describe('Wizard Step 4 allocation invariants', () => {
     expect(STEP_GUARDS.ALLOCATION(validState()).ok).toBe(true);
   });
 
+  it('shared Goa exemption: card hidden implies STEP_GUARDS.ALLOCATION never asks for residuary', async () => {
+    const { setCryptographicContextVerifier } = await import('../../js/legal/evidenceValidator.js');
+    setCryptographicContextVerifier((ctx) => ctx.claims);
+    const goaVerifiedNoAdjacentStatus = {
+      personal: {
+        addressState: 'Maharashtra',
+        placeOfBirth: 'Panaji, Goa',
+        dob: '1958-04-12'
+      },
+      // Verified v3 server context says GOA_APPLICABLE, without duplicating status on
+      // legalEvaluation.jurisdiction.status: resolveGoaJurisdictionStatus returns GOA_APPLICABLE
+      // (card hidden), while guards.js's simpler rule only checked adjacent fields + addressState!
+      legalEvaluation: {
+        snapshotHash: 'a'.repeat(64),
+        authenticatedServerContext: {
+          claims: {
+            version: 3,
+            purpose: 'LEGAL_EVALUATION',
+            jurisdictionStatus: 'GOA_APPLICABLE',
+            snapshotHash: 'a'.repeat(64),
+            expiresAt: Date.now() + 60000
+          },
+          signature: 'b'.repeat(64)
+        }
+      },
+      beneficiaries: structuredClone(validBeneficiaries),
+      assets: [structuredClone(validAsset)],
+      residuary: { allocations: [] }
+    };
+    try {
+      document.body.innerHTML = '<div id="allocationContainer"></div><div id="residuaryAllocationCard"></div><div id="residuaryAllocBody"></div><span id="residuary-alloc-badge"></span>';
+      updateState(goaVerifiedNoAdjacentStatus);
+      renderAllocations();
+      const card = document.getElementById('residuaryAllocationCard');
+      expect(card.classList.contains('hidden')).toBe(true);
+      expect(STEP_GUARDS.ALLOCATION(goaVerifiedNoAdjacentStatus).ok).toBe(true);
+    } finally {
+      setCryptographicContextVerifier(null);
+    }
+  });
+
   it('rejects negative-offset, zero, fractional and out-of-range percentages', () => {
     const cases = [
       [{ beneficiaryId: 1, percentage: 150 }, { beneficiaryId: 2, percentage: -50 }],

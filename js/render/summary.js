@@ -3,29 +3,13 @@ import { getState } from '../state/store.js';
 import { escapeHTML } from '../utils/sanitizer.js';
 import { buildCleanAddress } from '../utils/formatters.js';
 import { t } from '../i18n/index.js';
-import { classifyGoaJurisdiction, JURISDICTION_STATUS } from '../legal/goaJurisdiction.js';
-import { resolveGoaJurisdictionStatus } from '../stage4/goaPersonalMetadata.js';
+import { isGoaDraftExemptFromNonGoaSections } from '../stage4/goaPersonalMetadata.js';
 
 const TRUSTEE_PLACEHOLDER_RE = /^(?:nominated\s+trustee|testamentary\s+trustee|appointed\s+trustee|guardian|executor|tbd|n\/a|na|none|null|undefined|test|sample|dummy)$/i;
 const MINOR_RELATION_RE = /\bminor\b|under\s*18|మైనర్|नाबालिग/i;
 
 function normalizeTrusteeName(value) {
   return String(value || '').trim().replace(/\s+/g, ' ').toLowerCase();
-}
-
-function isGoaTrusteeCardHidden(state) {
-  let resolvedStatus = null;
-  try {
-    resolvedStatus = resolveGoaJurisdictionStatus(state);
-    if (resolvedStatus === JURISDICTION_STATUS.GOA_APPLICABLE) return true;
-    if (resolvedStatus === JURISDICTION_STATUS.GOA_NOT_APPLICABLE) return false;
-  } catch (_) {}
-  try {
-    if (classifyGoaJurisdiction(state?.personal || {})?.status === JURISDICTION_STATUS.GOA_APPLICABLE) return true;
-  } catch (_) {}
-  const addrState = String(state?.personal?.addressState || '').trim().toLowerCase();
-  if (addrState === 'goa') return true;
-  return false;
 }
 
 function findMinorBequestRecipients(state) {
@@ -64,7 +48,7 @@ export function updateTestamentaryTrusteeSection(state = getState()) {
   if (typeof document === 'undefined') return;
   const box = document.getElementById('testamentaryTrusteeBox');
   if (!box) return;
-  if (isGoaTrusteeCardHidden(state)) {
+  if (isGoaDraftExemptFromNonGoaSections(state)) {
     box.classList.add('hidden');
     return;
   }
@@ -222,7 +206,7 @@ export function renderSummary() {
   const resAllocs = Array.isArray(state.residuary?.allocations)
     ? state.residuary.allocations.filter(al => Number(al?.percentage) > 0)
     : [];
-  if (!isGoaTrusteeCardHidden(state) && resAllocs.length > 0) {
+  if (!isGoaDraftExemptFromNonGoaSections(state) && resAllocs.length > 0) {
     const shareLabel = (t('summary.share') && t('summary.share') !== 'summary.share') ? t('summary.share') : 'Share';
     html += `
       <div style="margin-bottom: 12px; padding: 10px 14px; background: rgba(0,0,0,0.02); border-left: 3px solid var(--accent-gold, #f59e0b); border-radius: 6px;">
@@ -278,7 +262,7 @@ export function renderSummary() {
   const trustees = state.trustees || {};
   const trusteePrimary = (typeof trustees.primaryName === 'string' ? trustees.primaryName : '').trim();
   const trusteeAlternate = (typeof trustees.alternateName === 'string' ? trustees.alternateName : '').trim();
-  if (!isGoaTrusteeCardHidden(state) && (trusteePrimary || trusteeAlternate)) {
+  if (!isGoaDraftExemptFromNonGoaSections(state) && (trusteePrimary || trusteeAlternate)) {
     html += `
     <div class="summary-section">
       <h4>${t('summary.trustee') || '🛡️ Testamentary Trustee (Minor Beneficiaries)'}</h4>

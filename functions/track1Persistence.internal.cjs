@@ -2141,7 +2141,11 @@ async function commitEvaluateLegalPhaseB(input) {
         }
         effectiveWillWrite = { ...willWritePayload };
         for (const field of deleteWillFields) {
-          if (!ALLOWED_WILL_DELETE_FIELDS.has(field)) {
+          const isAllowedResiduarySubfield = typeof field === 'string' &&
+            field.startsWith('residuary.') &&
+            /^residuary\.[A-Za-z0-9_]{1,64}$/.test(field) &&
+            !['residuary.__proto__', 'residuary.constructor', 'residuary.prototype'].includes(field);
+          if (!ALLOWED_WILL_DELETE_FIELDS.has(field) && !isAllowedResiduarySubfield) {
             throw createErr('ERR_INVALID_DELETE_FIELD', `Deletion of field "${field}" is not permitted.`, 400);
           }
           if (field === 'trustees' || field === 'residuary') {
@@ -2156,6 +2160,16 @@ async function commitEvaluateLegalPhaseB(input) {
               : {};
             existingTrustees[subKey] = deleteSentinel;
             effectiveWillWrite.trustees = existingTrustees;
+          } else if (isAllowedResiduarySubfield) {
+            if (effectiveWillWrite.residuary === deleteSentinel) continue;
+            const subKey = field.slice('residuary.'.length);
+            const existingResiduary = (effectiveWillWrite.residuary &&
+              typeof effectiveWillWrite.residuary === 'object' &&
+              !Array.isArray(effectiveWillWrite.residuary))
+              ? { ...effectiveWillWrite.residuary }
+              : {};
+            existingResiduary[subKey] = deleteSentinel;
+            effectiveWillWrite.residuary = existingResiduary;
           }
         }
       }

@@ -1,5 +1,6 @@
 import { STEP_GUARDS } from './guards.js';
 import { findUnsupportedCharacter } from '../legal/winAnsiValidator.js';
+import { isGoaDraftExemptFromNonGoaSections } from '../stage4/goaPersonalMetadata.js';
 
 const INVISIBLE_CODE_POINTS = new Set([
   'U+00AD',
@@ -79,12 +80,7 @@ export function validateDraftForPdfIssuance(willData) {
 
   // Lenient mode (normalize: true) so client early check is never stricter than server.
   // Never scan hidden trustee fields for Goa users.
-  const evalJur = willData?.legalEvaluation?.jurisdiction?.status
-    || willData?.legalEvaluation?.jurisdictionStatus
-    || willData?.jurisdictionStatus
-    || null;
-  const skipTrusteesForGoa = evalJur === 'GOA_APPLICABLE' ||
-    (evalJur !== 'GOA_NOT_APPLICABLE' && String(willData?.personal?.addressState || '').trim().toLowerCase() === 'goa');
+  const skipTrusteesForGoa = isGoaDraftExemptFromNonGoaSections(willData);
   const charCheck = findUnsupportedCharacter(willData, {
     normalize: true,
     all: true,

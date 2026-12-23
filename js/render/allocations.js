@@ -4,21 +4,7 @@ import { escapeHTML } from '../utils/sanitizer.js';
 import { t } from '../i18n/index.js';
 import { showToast } from '../ui/toast.js';
 import { normalizeBeneficiaryId } from '../wizard/guards.js';
-import { classifyGoaJurisdiction, JURISDICTION_STATUS } from '../legal/goaJurisdiction.js';
-import { resolveGoaJurisdictionStatus } from '../stage4/goaPersonalMetadata.js';
-
-function isGoaResiduaryCardHidden(state) {
-  let resolvedStatus = null;
-  try {
-    resolvedStatus = resolveGoaJurisdictionStatus(state);
-    if (resolvedStatus === JURISDICTION_STATUS.GOA_APPLICABLE) return true;
-    if (resolvedStatus === JURISDICTION_STATUS.GOA_NOT_APPLICABLE) return false;
-  } catch (_) {}
-  try {
-    if (classifyGoaJurisdiction(state?.personal || {})?.status === JURISDICTION_STATUS.GOA_APPLICABLE) return true;
-  } catch (_) {}
-  return String(state?.personal?.addressState || '').trim().toLowerCase() === 'goa';
-}
+import { isGoaDraftExemptFromNonGoaSections } from '../stage4/goaPersonalMetadata.js';
 
 export function getAllocStatus(totalPct, rowsValid = true) {
   if (!rowsValid) {
@@ -163,7 +149,7 @@ export function renderAllocations() {
 export function renderResiduaryAllocation(state = getState()) {
   const card = document.getElementById('residuaryAllocationCard');
   if (!card) return;
-  if (isGoaResiduaryCardHidden(state)) {
+  if (isGoaDraftExemptFromNonGoaSections(state)) {
     card.classList.add('hidden');
     card.innerHTML = '';
     return;

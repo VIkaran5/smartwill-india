@@ -282,3 +282,24 @@ export function validateGoaPersonalMetadata(state = getState()) {
 
   return { isValid: errors.length === 0, errors, jurisdictionStatus: jurStatus };
 }
+
+/**
+ * Single shared UI/guard/preflight predicate for hiding non-Goa-only sections
+ * (Residuary Estate Allocation card & Testamentary Trustee card) and skipping
+ * their client-side guard/preflight checks when Goa applies.
+ * Authoritative statutory enforcement always runs on the server.
+ */
+export function isGoaDraftExemptFromNonGoaSections(state = getState()) {
+  try {
+    const resolvedStatus = resolveGoaJurisdictionStatus(state);
+    if (resolvedStatus === JURISDICTION_STATUS.GOA_APPLICABLE) return true;
+    if (resolvedStatus === JURISDICTION_STATUS.GOA_NOT_APPLICABLE) return false;
+  } catch (_) {}
+  try {
+    if (classifyGoaJurisdiction(state?.personal || state?.testator || {})?.status === JURISDICTION_STATUS.GOA_APPLICABLE) {
+      return true;
+    }
+  } catch (_) {}
+  const addrState = String(state?.personal?.addressState || state?.testator?.addressState || '').trim().toLowerCase();
+  return addrState === 'goa';
+}

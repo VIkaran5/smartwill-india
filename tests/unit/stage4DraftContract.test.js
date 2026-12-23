@@ -1130,6 +1130,88 @@ describe('Stage 4 Draft Contract, Persistence & Cloud Synchronization', () => {
             .update(canonicalizeWillSnapshot(baseWill), 'utf8')
             .digest('hex');
           expect(evalClear.body.snapshotHash).toBe(expectedNoTrusteeHash);
+
+          // Regression (Bug 2): stale extra subfield residuary.beneficiaries in stored wills/{id}
+          // must be deleted when saving new residuary.allocations so snapshotHash matches and generate-pdf returns 200.
+          const staleResiduary = {
+            allocations: [{ beneficiaryId: 'ben-1', percentage: 100 }],
+            beneficiaries: [{ id: 'ben-1', name: 'Anita Rao' }]
+          };
+          await willRef.set({ residuary: staleResiduary }, { merge: true });
+          const updatedResiduaryState = {
+            ...baseWill,
+            trustees: { primaryName: 'Adv. Priya Rao' },
+            residuary: {
+              allocations: [
+                { beneficiaryId: 'ben-1', percentage: 50 },
+                { beneficiaryId: 'ben-2', percentage: 50 }
+              ]
+            }
+          };
+          const evalUpdatedRes = await runEval(prepareWillDataForEvaluation(updatedResiduaryState));
+          expect(evalUpdatedRes.statusCode).toBe(200);
+          const willAfterResUpdate = (await willRef.get()).data();
+          expect(Object.prototype.hasOwnProperty.call(willAfterResUpdate.residuary, 'beneficiaries')).toBe(false);
+          const storedAfterResHash = crypto
+            .createHash('sha256')
+            .update(canonicalizeWillSnapshot(willAfterResUpdate), 'utf8')
+            .digest('hex');
+          expect(evalUpdatedRes.body.snapshotHash).toBe(storedAfterResHash);
+          const resEvalId = evalUpdatedRes.body.evaluationId;
+          const resPdfToken = await issuePdfIssuanceToken({
+            auth: { uid },
+            willId,
+            orderId,
+            db: emulatorDb,
+            snapshotHash: evalUpdatedRes.body.snapshotHash,
+            jurisdictionStatus: 'GOA_NOT_APPLICABLE',
+            canGenerateWill: true,
+            evaluationId: resEvalId
+          });
+          await willRef.collection('evaluations').doc(resEvalId).set({
+            orderId,
+            canGenerateWill: true,
+            audit: { isExecutionReady: true, blockers: [] }
+          }, { merge: true });
+          await approvalRef.set({ ...approvalDoc, signature: approvalSig });
+          await orderRef.set({
+            uid,
+            willId,
+            status: 'PAID',
+            currency: 'INR',
+            expectedAmount: 299,
+            amount: 299,
+            amount_paid: 299,
+            cashfreeOrderId: orderId,
+            cashfreeCustomerId: uid,
+            paidAt: '2026-11-10T06:00:00.000Z',
+            verifiedAt: '2026-11-10T06:00:01.000Z'
+          });
+          const resPdfChunks = [];
+          let resPdfStatus = 200;
+          let resPdfBody = null;
+          await pdfHandler({
+            method: 'POST',
+            headers: {},
+            auth: { uid },
+            socket: { remoteAddress: '127.0.0.1' },
+            body: {
+              orderId,
+              willId,
+              snapshotHash: evalUpdatedRes.body.snapshotHash,
+              pdfIssuanceToken: resPdfToken,
+              language: 'en'
+            }
+          }, {
+            setHeader() {},
+            status(c) { resPdfStatus = c; return this; },
+            json(p) { resPdfBody = p; return this; },
+            end(chunk) { if (chunk) resPdfChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)); return this; }
+          });
+          expect(resPdfStatus, JSON.stringify(resPdfBody)).toBe(200);
+          expect(Buffer.concat(resPdfChunks).subarray(0, 5).toString('ascii')).toBe('%PDF-');
+          await orderRef.delete().catch(() => {});
+          await approvalRef.delete().catch(() => {});
         } finally {
           initUserSync(null);
           initCloudSync(null);

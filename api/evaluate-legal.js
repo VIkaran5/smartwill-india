@@ -441,6 +441,20 @@ function createEvaluateLegalHandler({
             } else {
               updatedRecord.residuary = sanitizedUpdates.residuary;
               draftMirrorPayload.residuary = sanitizedUpdates.residuary;
+              const prevRes = phaseASource.willSource.exists &&
+                phaseASource.willSource.persistedData &&
+                phaseASource.willSource.persistedData.residuary;
+              if (prevRes && typeof prevRes === 'object' && !Array.isArray(prevRes) &&
+                  updatedRecord.residuary && typeof updatedRecord.residuary === 'object' && !Array.isArray(updatedRecord.residuary)) {
+                const FORBIDDEN_SUBKEYS = new Set(['__proto__', 'constructor', 'prototype']);
+                for (const subKey of Object.keys(prevRes)) {
+                  if (!Object.prototype.hasOwnProperty.call(updatedRecord.residuary, subKey) &&
+                      !FORBIDDEN_SUBKEYS.has(subKey) &&
+                      /^[A-Za-z0-9_]{1,64}$/.test(subKey)) {
+                    deleteWillFields.push(`residuary.${subKey}`);
+                  }
+                }
+              }
             }
           } else {
             // Absent residuary key (e.g. old open tab) preserves stored residuary
