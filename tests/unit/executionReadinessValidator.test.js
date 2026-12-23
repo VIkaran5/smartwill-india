@@ -769,7 +769,7 @@ describe('Stage 4 WP4 Revision 2: Non-Goa Minor Bequest & Trustee Readiness Safe
     expect(res2.subCode).toBe('ERR_RESIDUARY_RECIPIENT_MISSING');
   });
 
-  it('NR-05: Rejects guardian, executor, spouse, alternate-only, and placeholder trustees when minor receives bequest', () => {
+  it('NR-05: Rejects missing, alternate-only, placeholder, minor-recipient, and duplicate primary/alternate trustees; allows explicitly typed Executor/Spouse', () => {
     const baseMinorBequest = {
       beneficiaries: [
         { id: 'ben-1', name: 'Anita Rao', relation: 'Spouse' },
@@ -787,13 +787,54 @@ describe('Stage 4 WP4 Revision 2: Non-Goa Minor Bequest & Trustee Readiness Safe
       { primaryName: 'Nominated Trustee' },
       { primaryName: 'N/A' },
       { primaryName: 'Guardian' },
+      { primaryName: 'Executor' },
       { primaryName: '   ' }
     ]) {
       const will = createNonGoaReadinessFixture({ ...baseMinorBequest, trustees });
       const res = validateNonGoaExecutionReadiness(will, evalOpts);
       expect(res.isValid).toBe(false);
       expect(res.subCode).toBe('ERR_TESTAMENTARY_TRUSTEE_REQUIRED');
+      expect(res.error).not.toMatch(/separate from Guardian, Executor, or Spouse/i);
     }
+
+    // Decision 2: Executor or Spouse explicitly typed as Primary Trustee IS permitted
+    const withSpouseTrustee = createNonGoaReadinessFixture({
+      ...baseMinorBequest,
+      trustees: { primaryName: 'Anita Rao' }
+    });
+    expect(validateNonGoaExecutionReadiness(withSpouseTrustee, evalOpts).isValid).toBe(true);
+
+    const withExecutorTrustee = createNonGoaReadinessFixture({
+      ...baseMinorBequest,
+      trustees: { primaryName: withSpouseTrustee.executor.name }
+    });
+    expect(validateNonGoaExecutionReadiness(withExecutorTrustee, evalOpts).isValid).toBe(true);
+
+    // Decision 2: Reject minor recipient as primary or alternate trustee
+    const minorAsPrimary = createNonGoaReadinessFixture({
+      ...baseMinorBequest,
+      trustees: { primaryName: '  kiran   rao  ' }
+    });
+    const resMinorPrimary = validateNonGoaExecutionReadiness(minorAsPrimary, evalOpts);
+    expect(resMinorPrimary.isValid).toBe(false);
+    expect(resMinorPrimary.subCode).toBe('ERR_TESTAMENTARY_TRUSTEE_INVALID');
+
+    const minorAsAlternate = createNonGoaReadinessFixture({
+      ...baseMinorBequest,
+      trustees: { primaryName: 'Adv. Priya Rao', alternateName: 'KIRAN RAO' }
+    });
+    const resMinorAlt = validateNonGoaExecutionReadiness(minorAsAlternate, evalOpts);
+    expect(resMinorAlt.isValid).toBe(false);
+    expect(resMinorAlt.subCode).toBe('ERR_TESTAMENTARY_TRUSTEE_INVALID');
+
+    // Decision 2: Reject alternate identical to primary
+    const samePrimaryAlt = createNonGoaReadinessFixture({
+      ...baseMinorBequest,
+      trustees: { primaryName: 'Adv. Priya Rao', alternateName: '  adv.  priya rao ' }
+    });
+    const resSame = validateNonGoaExecutionReadiness(samePrimaryAlt, evalOpts);
+    expect(resSame.isValid).toBe(false);
+    expect(resSame.subCode).toBe('ERR_TESTAMENTARY_TRUSTEE_INVALID');
   });
 
   it('NR-06: Accepts minor bequest when an express Primary Testamentary Trustee is present', () => {

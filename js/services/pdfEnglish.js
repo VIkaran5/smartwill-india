@@ -244,13 +244,40 @@ function findMinorRecipientsInWill(willData) {
   return Array.from(recipients);
 }
 
+function normalizeTrusteeComparisonName(value) {
+  return String(value || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
 function validateEnglishMinorTrusteeRequirement(willData = {}) {
+  const explicitTrustees = resolveExplicitTrustees(willData?.trustees || willData?.trustee);
+  if (explicitTrustees.primary && explicitTrustees.alternate &&
+      normalizeTrusteeComparisonName(explicitTrustees.primary) === normalizeTrusteeComparisonName(explicitTrustees.alternate)) {
+    throw new Error(
+      'ERR_TESTAMENTARY_TRUSTEE_INVALID: Alternate Testamentary Trustee cannot be the same person as the Primary Testamentary Trustee.'
+    );
+  }
   const minorRecipients = findMinorRecipientsInWill(willData);
   if (minorRecipients.length === 0) return;
-  const explicitTrustees = resolveExplicitTrustees(willData?.trustees || willData?.trustee);
   if (!explicitTrustees.primary) {
     throw new Error(
-      'ERR_TESTAMENTARY_TRUSTEE_REQUIRED: Minor beneficiaries allocated a bequest require an expressly appointed Primary Testamentary Trustee (Guardian, Executor, and Spouse cannot be inferred as trustee) and legal verification before PDF generation.'
+      'ERR_TESTAMENTARY_TRUSTEE_REQUIRED: Minor beneficiaries allocated a bequest require an expressly appointed Primary Testamentary Trustee (explicitly typed by the testator; not inferred from Guardian, Executor, or Spouse) and legal verification before PDF generation.'
+    );
+  }
+  const minorIdSet = new Set(minorRecipients);
+  const minorNames = new Set(
+    (Array.isArray(willData?.beneficiaries) ? willData.beneficiaries : [])
+      .filter(ben => ben && typeof ben === 'object' && minorIdSet.has(normalizeEnglishBeneficiaryId(ben.id)))
+      .map(ben => normalizeTrusteeComparisonName(ben.name))
+      .filter(Boolean)
+  );
+  if (minorNames.has(normalizeTrusteeComparisonName(explicitTrustees.primary))) {
+    throw new Error(
+      'ERR_TESTAMENTARY_TRUSTEE_INVALID: A minor beneficiary receiving a bequest cannot be appointed as Primary Testamentary Trustee.'
+    );
+  }
+  if (explicitTrustees.alternate && minorNames.has(normalizeTrusteeComparisonName(explicitTrustees.alternate))) {
+    throw new Error(
+      'ERR_TESTAMENTARY_TRUSTEE_INVALID: A minor beneficiary receiving a bequest cannot be appointed as Alternate Testamentary Trustee.'
     );
   }
 }

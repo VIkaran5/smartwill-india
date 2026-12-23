@@ -2009,6 +2009,7 @@ async function commitEvaluateLegalPhaseB(input) {
     expectedSourceDescriptor = null,
     willWritePayload = null,
     draftMirrorPayload = null,
+    deleteWillFields = [],
     evaluationId,
     evaluationRecord,
     auditLogRecord = null,
@@ -2126,7 +2127,27 @@ async function commitEvaluateLegalPhaseB(input) {
     }
 
     if (willWritePayload) {
-      trustedTxSet(txCap, { collection: 'wills', docId: willId }, willWritePayload, liveWillSource.exists ? { merge: true } : undefined);
+      const ALLOWED_WILL_DELETE_FIELDS = new Set(['trustees']);
+      let effectiveWillWrite = willWritePayload;
+      if (liveWillSource.exists && Array.isArray(deleteWillFields) && deleteWillFields.length > 0) {
+        const deleteSentinel = inPkgAdminSdk &&
+          inPkgAdminSdk.firestore &&
+          inPkgAdminSdk.firestore.FieldValue &&
+          typeof inPkgAdminSdk.firestore.FieldValue.delete === 'function'
+          ? inPkgAdminSdk.firestore.FieldValue.delete()
+          : null;
+        if (!deleteSentinel) {
+          throw createErr('ERR_PERSISTENCE_FAILED', 'FieldValue.delete() unavailable for field clearing.', 500);
+        }
+        effectiveWillWrite = { ...willWritePayload };
+        for (const field of deleteWillFields) {
+          if (!ALLOWED_WILL_DELETE_FIELDS.has(field)) {
+            throw createErr('ERR_INVALID_DELETE_FIELD', `Deletion of field "${field}" is not permitted.`, 400);
+          }
+          effectiveWillWrite[field] = deleteSentinel;
+        }
+      }
+      trustedTxSet(txCap, { collection: 'wills', docId: willId }, effectiveWillWrite, liveWillSource.exists ? { merge: true } : undefined);
     }
     if (draftMirrorPayload) {
       trustedTxSet(txCap, { collection: 'users', docId: authenticatedUid, subcollection: 'drafts', subDocId: 'latest' }, draftMirrorPayload, { merge: true });

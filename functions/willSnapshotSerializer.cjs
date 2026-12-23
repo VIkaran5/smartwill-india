@@ -12,6 +12,7 @@ const SNAPSHOT_FIELDS = Object.freeze([
   'hasNoLifetimeGiftsDeclared',
   'beneficiaries',
   'residuary',
+  'trustees',
   'executor',
   'witnesses'
 ]);
@@ -107,6 +108,24 @@ function canonicalizeWillSnapshot(willData, schemaVersion = 2) {
       continue;
     }
     if (field === 'hasNoCollationsDeclared' && willData.hasNoCollationsDeclared === null) {
+      continue;
+    }
+    if (field === 'trustees') {
+      const rawTrustees = willData.trustees;
+      if (!rawTrustees || typeof rawTrustees !== 'object' || Array.isArray(rawTrustees)) {
+        continue;
+      }
+      const normalizedTrustees = {};
+      for (const key of ['primaryName', 'alternateName']) {
+        const val = rawTrustees[key];
+        if (typeof val === 'string' && val.trim() !== '') {
+          normalizedTrustees[key] = val.trim();
+        }
+      }
+      if (Object.keys(normalizedTrustees).length === 0) {
+        continue;
+      }
+      payload.trustees = normalizedTrustees;
       continue;
     }
     if (willData[field] !== undefined) payload[field] = willData[field];

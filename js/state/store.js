@@ -43,6 +43,7 @@ const defaultState = {
     { id: 1, name: '', relation: 'Spouse', phone: '', idType: '', idDigits: '' }
   ],
   executor: { name: '', relation: '', fatherName: '', address: '', age: '', alternateName: '', alternateRelation: '', altFatherName: '', altAddress: '', altAge: '' },
+  trustees: { primaryName: '', alternateName: '' },
   legalEvaluation: null,
   legalEvaluationError: null,
   legalEvaluationLifecycle: {
@@ -148,6 +149,10 @@ function applyLoadedDraft(saved, source = 'local', provenanceOverride = null) {
     ...(resolvedVer > 0 ? { draftVersion: resolvedVer } : {}),
     personal: { ...defaultState.personal, ...(migrated.personal || {}) },
     executor: { ...defaultState.executor, ...(migrated.executor || {}) },
+    trustees: {
+      primaryName: typeof migrated.trustees?.primaryName === 'string' ? migrated.trustees.primaryName : '',
+      alternateName: typeof migrated.trustees?.alternateName === 'string' ? migrated.trustees.alternateName : ''
+    },
     ...(migrated.familyStructure ? { familyStructure: { ...migrated.familyStructure } } : {}),
     collations: Array.isArray(migrated.collations) ? migrated.collations : [],
     hasNoCollationsDeclared: migrated.hasNoCollationsDeclared ?? null,
@@ -235,6 +240,8 @@ export function isStatePristineDefault(candidate) {
     return false;
   }
   if (typeof candidate.executor?.name === 'string' && candidate.executor.name.trim() !== '') return false;
+  if (typeof candidate.trustees?.primaryName === 'string' && candidate.trustees.primaryName.trim() !== '') return false;
+  if (typeof candidate.trustees?.alternateName === 'string' && candidate.trustees.alternateName.trim() !== '') return false;
   if (Array.isArray(candidate.debts) && candidate.debts.length > 0) return false;
   if (Array.isArray(candidate.lifetimeGifts) && candidate.lifetimeGifts.length > 0) return false;
   if (Array.isArray(candidate.collations) && candidate.collations.length > 0) return false;

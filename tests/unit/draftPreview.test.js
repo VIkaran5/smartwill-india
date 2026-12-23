@@ -584,6 +584,19 @@ describe('Draft Will Document Preview Service', () => {
     expect(enAltSuccessorClause).not.toContain('Indian Trusts Act');
     expect(enAltSuccessorClause).not.toContain('Court of competent jurisdiction');
     expect(enAltTrust).toContain('applicable trust law under the Indian Trusts Act, 1882');
+
+    // Required Change C: draftPreview rejects placeholder names like pdfEnglish does
+    for (const placeholder of ['TBD', 'N/A', 'NA', 'None', 'Executor', 'Guardian', 'Nominated Trustee', 'Test', 'Sample', 'Dummy']) {
+      const placeholderHtml = renderDraftContent({
+        ...minorTrustData,
+        trustees: { primaryName: placeholder, alternateName: placeholder }
+      }, 'en');
+      const placeholderTrust = placeholderHtml
+        .split('TESTAMENTARY TRUST &amp; MINORITY PROTECTION:')[1]
+        .split('SECTION VI')[0];
+      expect(placeholderTrust, placeholder).toContain('[TESTAMENTARY TRUSTEE NOT SPECIFIED]');
+      expect(placeholderTrust, placeholder).toContain('[ALTERNATE TRUSTEE NOT SPECIFIED]');
+    }
   });
 
   it('WP1: uses validatedPropAllocs for repairsBreakdown with non-presumptive fallback on invalid property allocations, and orders ratios deterministically by beneficiary order', () => {

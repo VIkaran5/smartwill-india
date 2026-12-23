@@ -72,6 +72,7 @@ const EDITABLE_WILL_FIELDS = [
   'hasNoCollationsDeclared',
   'beneficiaries',
   'residuary',
+  'trustees',
   'executor',
   'witnesses',
   'currentStep',
@@ -79,9 +80,37 @@ const EDITABLE_WILL_FIELDS = [
   'notes'
 ];
 
+function normalizeTrusteesForPersistence(rawTrustees) {
+  if (!rawTrustees || typeof rawTrustees !== 'object' || Array.isArray(rawTrustees)) {
+    return null;
+  }
+  const normalized = {};
+  if (typeof rawTrustees.primaryName === 'string' && rawTrustees.primaryName.trim() !== '') {
+    normalized.primaryName = rawTrustees.primaryName.trim();
+  }
+  if (typeof rawTrustees.alternateName === 'string' && rawTrustees.alternateName.trim() !== '') {
+    normalized.alternateName = rawTrustees.alternateName.trim();
+  }
+  return Object.keys(normalized).length > 0 ? normalized : null;
+}
+
+function buildDraftMirrorTrustees(normalizedTrustees) {
+  return {
+    primaryName: (normalizedTrustees && normalizedTrustees.primaryName) || '',
+    alternateName: (normalizedTrustees && normalizedTrustees.alternateName) || ''
+  };
+}
+
 function sanitizeWillData(data = {}) {
   const sanitized = {};
   for (const field of EDITABLE_WILL_FIELDS) {
+    if (field === 'trustees') {
+      const normalizedTrustees = normalizeTrusteesForPersistence(data && data.trustees);
+      if (normalizedTrustees) {
+        sanitized.trustees = normalizedTrustees;
+      }
+      continue;
+    }
     if (data && data[field] !== undefined) {
       sanitized[field] = data[field];
     }
@@ -257,6 +286,7 @@ function createEvaluateLegalHandler({
         : null;
       let willWritePayload = null;
       let draftMirrorPayload = null;
+      let deleteWillFields = [];
       let isProvisional = isPreviewOnly;
       let provisionalNotice = isPreviewOnly
         ? 'Draft preview evaluation only. Document generation requires an authoritative evaluation.'
@@ -340,8 +370,20 @@ function createEvaluateLegalHandler({
             });
           }
           persistedWill = updatedRecord;
+          if (sanitizedUpdates.trustees) {
+            updatedRecord.trustees = sanitizedUpdates.trustees;
+          } else {
+            delete updatedRecord.trustees;
+            if (phaseASource.willSource.exists && phaseASource.willSource.persistedData &&
+                Object.prototype.hasOwnProperty.call(phaseASource.willSource.persistedData, 'trustees')) {
+              deleteWillFields = ['trustees'];
+            }
+          }
           willWritePayload = updatedRecord;
-          draftMirrorPayload = updatedRecord;
+          draftMirrorPayload = {
+            ...updatedRecord,
+            trustees: buildDraftMirrorTrustees(sanitizedUpdates.trustees || null)
+          };
           isProvisional = false;
         } else {
           isProvisional = true;
@@ -746,6 +788,7 @@ function createEvaluateLegalHandler({
             isPreviewOnly: false,
             willWritePayload: willWritePayload ? sanitizeForFirestore(willWritePayload) : null,
             draftMirrorPayload: draftMirrorPayload ? sanitizeForFirestore(draftMirrorPayload) : null,
+            deleteWillFields,
             evaluationId,
             evaluationRecord: sanitizedEvaluationRecord,
             auditLogRecord: sanitizedAuditLogRecord,

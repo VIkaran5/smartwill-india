@@ -939,4 +939,25 @@ describe('Stage 4.2C: Dynamic English Will PDF Generator (Phase 1)', () => {
     expect(allText).not.toContain('Indian Trusts Act');
     expect(allText).not.toContain('Anand Vardhan (appointed Executor / Testamentary Trustee)');
   });
+
+  it('47. rejects minor recipient as primary/alternate trustee and duplicate primary/alternate names with ERR_TESTAMENTARY_TRUSTEE_INVALID', async () => {
+    const base = createStandardWillFixture();
+    base.beneficiaries.push({
+      id: 3,
+      name: 'Rohan Singhania',
+      relation: 'Minor Son (Under 18)',
+      isMinor: true
+    });
+    base.residuary = { allocations: [{ beneficiaryId: 3, percentage: 100 }] };
+
+    for (const trustees of [
+      { primaryName: '  rohan  singhania ' },
+      { primaryName: 'Adv. Priya Rao', alternateName: 'ROHAN SINGHANIA' },
+      { primaryName: 'Adv. Priya Rao', alternateName: 'adv. priya rao' }
+    ]) {
+      const willData = { ...base, trustees };
+      expect(() => buildEnglishWillBlockTree(willData)).toThrow(/ERR_TESTAMENTARY_TRUSTEE_INVALID/);
+      await expect(generateEnglishWillPDFDynamic(willData)).rejects.toThrow(/ERR_TESTAMENTARY_TRUSTEE_INVALID/);
+    }
+  });
 });

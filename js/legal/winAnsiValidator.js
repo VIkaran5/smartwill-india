@@ -145,6 +145,7 @@ function scanWinAnsiDynamicText(willData = {}, options = {}) {
     'addressLine1', 'addressCity', 'pincode', 'matrimonialRegime', 'antenuptialDeedRef'
   ]);
   checkFields(willData.executor, 'executor', ['name', 'relation', 'address', 'phone']);
+  checkFields(willData.trustees, 'trustees', ['primaryName', 'alternateName']);
 
   (Array.isArray(willData.assets) ? willData.assets : []).forEach((asset, idx) => {
     const base = `assets[${idx}]`;

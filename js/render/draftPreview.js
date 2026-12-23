@@ -147,12 +147,22 @@ function hasGoaOrDamanIndicators(p = {}) {
 }
 
 function resolveExplicitTrustees(trusteeData) {
-  if (!trusteeData || typeof trusteeData !== 'object') {
+  if (!trusteeData || typeof trusteeData !== 'object' || Array.isArray(trusteeData)) {
     return { primary: '', alternate: '' };
   }
-  const primary = escapeHTML(String(trusteeData.primaryName || trusteeData.primary || trusteeData.name || '')).trim();
-  const alternate = escapeHTML(String(trusteeData.alternateName || trusteeData.alternate || '')).trim();
-  return { primary, alternate };
+  const isPlaceholder = (val) => !val || /^(nominated\s+trustee|testamentary\s+trustee|appointed\s+trustee|guardian|executor|tbd|n\/a|na|none|null|undefined|test|sample|dummy)$/i.test(val);
+  const pickNonEmpty = (...vals) => {
+    for (const v of vals) {
+      if (typeof v === 'string' && v.trim()) return v.trim();
+    }
+    return '';
+  };
+  const rawPrimary = pickNonEmpty(trusteeData.primaryName, trusteeData.primary, trusteeData.name);
+  const rawAlternate = pickNonEmpty(trusteeData.alternateName, trusteeData.alternate);
+  return {
+    primary: isPlaceholder(rawPrimary) ? '' : escapeHTML(rawPrimary),
+    alternate: isPlaceholder(rawAlternate) ? '' : escapeHTML(rawAlternate)
+  };
 }
 
 function renderGoaDisabledPreviewNotice(jur, lang, safeFullName) {

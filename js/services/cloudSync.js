@@ -43,6 +43,16 @@ function buildRemoteStatePatch(migratedRemote, { userId, targetStep, updatedAtCl
     assets: migratedRemote.assets || [],
     beneficiaries: migratedRemote.beneficiaries || [],
     executor: migratedRemote.executor || {},
+    // Required Change B: always emit explicit trustee fields so remote clears
+    // overwrite previously populated local names on realtime sync.
+    trustees: {
+      primaryName: (isPlainRecord(migratedRemote.trustees) && typeof migratedRemote.trustees.primaryName === 'string')
+        ? migratedRemote.trustees.primaryName
+        : '',
+      alternateName: (isPlainRecord(migratedRemote.trustees) && typeof migratedRemote.trustees.alternateName === 'string')
+        ? migratedRemote.trustees.alternateName
+        : ''
+    },
     ...(includeEmptyFamilyDefaults
       ? { familyStructure: migratedRemote.familyStructure || { children: [] } }
       : (migratedRemote.familyStructure ? { familyStructure: migratedRemote.familyStructure } : {})),

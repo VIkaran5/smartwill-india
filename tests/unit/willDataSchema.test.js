@@ -159,6 +159,24 @@ describe('willDataPayloadSchema — family representation contract', () => {
     expect(() => validateWillDataPayload({ beneficiaries: [{ name: 'Minor', guardian: 42 }] })).toThrow();
     expect(validateWillDataPayload({ beneficiaries: [{ name: 'Minor', guardian: null }] }).beneficiaries[0].guardian).toBeNull();
   });
+
+  it('accepts strict trustees object and rejects control chars, unknown keys, non-strings, oversized values, and singular alias', () => {
+    expect(validateWillDataPayload({
+      trustees: { primaryName: 'Adv. Priya Rao', alternateName: 'Karthik Rao' }
+    }).trustees).toEqual({ primaryName: 'Adv. Priya Rao', alternateName: 'Karthik Rao' });
+
+    expect(validateWillDataPayload({
+      trustees: { primaryName: '', alternateName: '' }
+    }).trustees).toEqual({ primaryName: '', alternateName: '' });
+
+    expect(() => validateWillDataPayload({ trustees: { primaryName: 'Bad\u0001Name' } })).toThrow();
+    expect(() => validateWillDataPayload({ trustees: { primaryName: 'Adv. Priya Rao', extraKey: 'nope' } })).toThrow();
+    expect(() => validateWillDataPayload({ trustees: { primaryName: 123 } })).toThrow();
+    expect(() => validateWillDataPayload({ trustees: { primaryName: 'A'.repeat(201) } })).toThrow();
+
+    const parsedAlias = validateWillDataPayload({ trustee: { primaryName: 'Legacy Alias' } });
+    expect(parsedAlias.trustee).toBeUndefined();
+  });
 });
 
 describe('willDataPayloadSchema — prototype pollution defense', () => {

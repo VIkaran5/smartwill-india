@@ -1641,4 +1641,23 @@ describe('Stage 3 — Client Preflight UX, Server Blocker Rendering & Automated 
     expect(checksRun).toBeGreaterThan(500);
     expect(aliasMissed).toEqual([]);
   }, 180000);
+
+  it('16. rejects non-WinAnsi characters in trustees.primaryName and trustees.alternateName', () => {
+    const base = createStage2NonGoaWill();
+    const resPrimary = findUnsupportedCharacter({
+      ...base,
+      trustees: { primaryName: 'प्रिया राव' }
+    }, { normalize: false });
+    expect(resPrimary.ok).toBe(false);
+    expect(resPrimary.code).toBe('ERR_PDF_UNSUPPORTED_CHARACTER');
+    expect(resPrimary.field).toBe('trustees.primaryName');
+
+    const resAlt = findUnsupportedCharacter({
+      ...base,
+      trustees: { primaryName: 'Adv. Priya Rao', alternateName: 'కార్తీక్' }
+    }, { normalize: false });
+    expect(resAlt.ok).toBe(false);
+    expect(resAlt.code).toBe('ERR_PDF_UNSUPPORTED_CHARACTER');
+    expect(resAlt.field).toBe('trustees.alternateName');
+  });
 });

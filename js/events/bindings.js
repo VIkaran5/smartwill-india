@@ -3,7 +3,7 @@ import { getState, updateState, resetState, recordConsent, isConsentGiven, runWi
 import { renderAssets, addNewAsset } from '../render/assets.js';
 import { renderBeneficiaries } from '../render/beneficiaries.js';
 import { renderAllocations } from '../render/allocations.js';
-import { renderSummary } from '../render/summary.js';
+import { renderSummary, updateTestamentaryTrusteeSection } from '../render/summary.js';
 import { updateStepper, goToStep } from '../wizard/stepper.js';
 import { validateCurrentStep } from '../wizard/validation.js';
 import { WizardController } from '../wizard/controller.js';
@@ -26,6 +26,12 @@ export function bindEvents() {
   initI18n();
   renderLanguageSelector();
 
+  window.addEventListener('smartwill_step_rendered', (e) => {
+    if (e?.detail?.step === 5) {
+      updateTestamentaryTrusteeSection(getState());
+    }
+  });
+
   window.addEventListener('smartwill_draft_rehydrated', (e) => {
     const restored = (e && e.detail && e.detail.state) ? e.detail.state : getState();
     runWithoutMarkingLocalEdit(() => {
@@ -39,6 +45,7 @@ export function bindEvents() {
       if (document.getElementById('willSummaryPreview') || document.getElementById('reviewSection') || document.getElementById('summaryAssetsList')) {
         renderSummary();
       }
+      updateTestamentaryTrusteeSection(restored);
       updateStepper();
     });
   });
@@ -137,6 +144,24 @@ export function bindEvents() {
       });
       el.addEventListener('change', () => {
         saveCurrentStepInputs();
+        renderSummary();
+      });
+    }
+  });
+
+  ['trusteePrimaryName', 'trusteeAlternateName'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener('input', () => {
+        markEvaluationStale();
+        saveCurrentStepInputs();
+        updateTestamentaryTrusteeSection(getState());
+        renderSummary();
+      });
+      el.addEventListener('change', () => {
+        markEvaluationStale();
+        saveCurrentStepInputs();
+        updateTestamentaryTrusteeSection(getState());
         renderSummary();
       });
     }
@@ -485,7 +510,9 @@ export function saveCurrentStepInputs() {
   }
 
   const confirmEl = document.getElementById('confirmCheckbox');
-  if (state.currentStep === 5 || confirmEl) {
+  const trusteePrimaryEl = document.getElementById('trusteePrimaryName');
+  const trusteeAlternateEl = document.getElementById('trusteeAlternateName');
+  if (state.currentStep === 5 || confirmEl || trusteePrimaryEl || trusteeAlternateEl) {
     const updateObj = {
       executor: {
         name: document.getElementById('executorName')?.value?.trim() || '',
@@ -500,6 +527,12 @@ export function saveCurrentStepInputs() {
         altAge: document.getElementById('altExecutorAge')?.value?.trim() || ''
       }
     };
+    if (trusteePrimaryEl || trusteeAlternateEl) {
+      updateObj.trustees = {
+        primaryName: trusteePrimaryEl?.value?.trim() || '',
+        alternateName: trusteeAlternateEl?.value?.trim() || ''
+      };
+    }
     if (confirmEl) {
       updateObj.declarationAccepted = Boolean(confirmEl.checked);
     }
@@ -608,6 +641,13 @@ export function populatePersonalFields(state) {
     const el = document.getElementById(elId);
     if (el) el.value = e[key] || '';
   });
+
+  const tr = state.trustees || {};
+  const trusteePrimaryEl = document.getElementById('trusteePrimaryName');
+  if (trusteePrimaryEl) trusteePrimaryEl.value = typeof tr.primaryName === 'string' ? tr.primaryName : '';
+  const trusteeAlternateEl = document.getElementById('trusteeAlternateName');
+  if (trusteeAlternateEl) trusteeAlternateEl.value = typeof tr.alternateName === 'string' ? tr.alternateName : '';
+  updateTestamentaryTrusteeSection(state);
 
   const religionEl = document.getElementById('religion');
   const note = document.getElementById('muslimLawNote');

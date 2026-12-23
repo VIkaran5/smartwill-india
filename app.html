@@ -646,6 +646,24 @@
             </div>
           </div>
 
+          <!-- Appoint Testamentary Trustee Box (Non-Goa Minor Beneficiaries) -->
+          <div class="trustee-box glass-card mb-4" id="testamentaryTrusteeBox">
+            <h3 class="mb-2" data-i18n="form.trusteeTitle">Appoint Testamentary Trustee (For Minor Beneficiaries)</h3>
+            <p class="text-muted text-sm mb-3" data-i18n="form.trusteeHelp">If any minor beneficiary (under 18) is allocated a share, explicitly appoint a Primary Testamentary Trustee to manage their share until age 18. You may type the Executor or Spouse explicitly if you choose them as Trustee, but they are never assumed automatically.</p>
+            <div id="trusteeMinorNotice" class="hidden mb-3" role="alert" style="padding:10px 12px; border-radius:8px; background:rgba(245, 158, 11, 0.12); border:1px solid rgba(245, 158, 11, 0.35); color:#92400e; font-size:0.85rem;"></div>
+            <div class="grid grid-2">
+              <div class="form-group">
+                <label class="form-label" for="trusteePrimaryName" data-i18n="form.trusteePrimaryName">Primary Testamentary Trustee Full Legal Name</label>
+                <input type="text" id="trusteePrimaryName" class="form-control" maxlength="200" placeholder="e.g. Adv. Priya Rao" data-i18n-placeholder="form.trusteePrimaryPlaceholder" autocomplete="off">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="trusteeAlternateName" data-i18n="form.trusteeAlternateName">Alternate Testamentary Trustee (Optional)</label>
+                <input type="text" id="trusteeAlternateName" class="form-control" maxlength="200" placeholder="e.g. Karthik Rao" data-i18n-placeholder="form.trusteeAlternatePlaceholder" autocomplete="off">
+              </div>
+            </div>
+            <p id="trusteeValidationMsg" class="hidden text-xs mt-2" role="alert" style="color:#e11d48;"></p>
+          </div>
+
           <!-- Will Summary Preview Card -->
           <div class="summary-box glass-card">
             <div class="summary-box-header flex-between align-center">

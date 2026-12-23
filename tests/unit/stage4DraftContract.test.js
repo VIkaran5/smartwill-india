@@ -5,9 +5,14 @@ import {
   hashDraft,
   migrateDraft
 } from '../../js/services/draftSerializer.js';
+import { prepareWillDataForEvaluation } from '../../js/services/legalCompliance.js';
 import { getState, resetState, updateState, initStore, recordConsent } from '../../js/state/store.js';
 import { saveDraft, loadDraft } from '../../js/state/storage.js';
 import { initCloudSync, initUserSync, saveDraftToCloud, applyRemoteDraftUpdate } from '../../js/services/cloudSync.js';
+import { createRequire } from 'node:module';
+import crypto from 'node:crypto';
+const require = createRequire(import.meta.url);
+const { canonicalizeWillSnapshot } = require('../../functions/willSnapshotSerializer.cjs');
 
 describe('Stage 4 Draft Contract, Persistence & Cloud Synchronization', () => {
   beforeEach(() => {
@@ -550,6 +555,254 @@ describe('Stage 4 Draft Contract, Persistence & Cloud Synchronization', () => {
       expect(migratedLegacyV7.residuary).toBeUndefined();
       expect(migratedLegacyV7.witnesses).toBeUndefined();
     });
+
+    it('serializes explicit empty trustee fields, preserves hash parity with absent trustees, clears on remote update, and omits empty trustees from evaluation payload', () => {
+      const base = {
+        userId: 'usr_trustee_contract',
+        willId: 'will_trustee_contract',
+        personal: { fullName: 'Venkatesh Rao', addressState: 'Maharashtra' },
+        assets: [{ id: 1, type: 'Bank Account / FD', desc: 'SBI', value: 500000, allocations: [] }],
+        beneficiaries: [{ id: 'b1', name: 'Anita Rao', relation: 'Spouse' }],
+        executor: { name: 'Suresh Rao', relation: 'Brother' }
+      };
+
+      const serializedEmpty = serializeDraft(base);
+      expect(serializedEmpty.trustees).toEqual({ primaryName: '', alternateName: '' });
+
+      // Draft hash equality: absent vs {} vs empty/whitespace fields
+      const hashAbsent = hashDraft({ ...serializedEmpty, trustees: undefined });
+      const hashEmptyObj = hashDraft({ ...serializedEmpty, trustees: {} });
+      const hashEmptyStrings = hashDraft({ ...serializedEmpty, trustees: { primaryName: '', alternateName: '' } });
+      const hashWhitespace = hashDraft({ ...serializedEmpty, trustees: { primaryName: '   ', alternateName: '  ' } });
+      expect(hashEmptyObj).toBe(hashAbsent);
+      expect(hashEmptyStrings).toBe(hashAbsent);
+      expect(hashWhitespace).toBe(hashAbsent);
+
+      // Snapshot hash equality: absent vs {} vs empty/whitespace fields
+      const snapAbsent = canonicalizeWillSnapshot(base);
+      const snapEmptyObj = canonicalizeWillSnapshot({ ...base, trustees: {} });
+      const snapEmptyStrings = canonicalizeWillSnapshot({ ...base, trustees: { primaryName: '', alternateName: '' } });
+      const snapWhitespace = canonicalizeWillSnapshot({ ...base, trustees: { primaryName: '   ', alternateName: '\t' } });
+      expect(snapEmptyObj).toBe(snapAbsent);
+      expect(snapEmptyStrings).toBe(snapAbsent);
+      expect(snapWhitespace).toBe(snapAbsent);
+
+      // Non-empty trustee changes both hashes
+      const withTrustee = { ...base, trustees: { primaryName: 'Adv. Priya Rao', alternateName: 'Karthik Rao' } };
+      const serializedFilled = serializeDraft(withTrustee);
+      expect(hashDraft(serializedFilled)).not.toBe(hashAbsent);
+      expect(canonicalizeWillSnapshot(withTrustee)).not.toBe(snapAbsent);
+
+      // prepareWillDataForEvaluation omits empty trustees and trims non-empty ones
+      expect(prepareWillDataForEvaluation({ ...base, trustees: { primaryName: '', alternateName: '  ' } }).trustees).toBeUndefined();
+      expect(prepareWillDataForEvaluation({ ...base, trustees: { primaryName: ' Adv. Priya Rao ', alternateName: '' } }).trustees)
+        .toEqual({ primaryName: 'Adv. Priya Rao' });
+
+      // Required Change B: realtime update clears previously stored names
+      initUserSync(null);
+      const appliedFilled = applyRemoteDraftUpdate({
+        ...serializedFilled,
+        userId: 'usr_trustee_contract',
+        draftVersion: 2,
+        updatedAtClient: 2000
+      }, getState());
+      expect(appliedFilled).not.toBeNull();
+      expect(getState().trustees).toEqual({ primaryName: 'Adv. Priya Rao', alternateName: 'Karthik Rao' });
+
+      const appliedCleared = applyRemoteDraftUpdate({
+        ...serializedEmpty,
+        userId: 'usr_trustee_contract',
+        draftVersion: 3,
+        updatedAtClient: 3000
+      }, getState());
+      expect(appliedCleared).not.toBeNull();
+      expect(getState().trustees).toEqual({ primaryName: '', alternateName: '' });
+
+      // Also clears if an older/partial remote draft omits trustees completely
+      expect(applyRemoteDraftUpdate({
+        ...serializedFilled,
+        userId: 'usr_trustee_contract',
+        draftVersion: 4,
+        updatedAtClient: 4000
+      }, getState())).not.toBeNull();
+      const withoutTrustees = { ...serializedEmpty, userId: 'usr_trustee_contract', draftVersion: 5, updatedAtClient: 5000 };
+      delete withoutTrustees.trustees;
+      expect(applyRemoteDraftUpdate(withoutTrustees, getState())).not.toBeNull();
+      expect(getState().trustees).toEqual({ primaryName: '', alternateName: '' });
+    });
+
+    it.runIf(Boolean(process.env.FIRESTORE_EMULATOR_HOST))(
+      'trustees set -> clear -> sync -> evaluate deletes wills/{id}.trustees and preserves hash parity against real Firestore Emulator',
+      async () => {
+        const { initializeFirebaseAdmin } = require('../../api/_lib/firebase.js');
+        const evaluateLegalModule = require('../../api/evaluate-legal.js');
+        const { createEvaluateLegalHandler } = evaluateLegalModule;
+        const { createTrustedServerEvidenceFixture, createTestAuthContext } = await import('../fixtures/testEvidenceFixtures.js');
+        const { db: emulatorDb } = initializeFirebaseAdmin();
+
+        const uid = `usr_trustee_emu_${Date.now()}`;
+        const willId = `will_trustee_emu_${Date.now()}`;
+        window.currentUser = { uid, email: 'trustee-emu@example.com' };
+
+        const draftRef = emulatorDb.collection('users').doc(uid).collection('drafts').doc('latest');
+        const willRef = emulatorDb.collection('wills').doc(willId);
+        const prevSigningKey = process.env.SMARTWILL_EVIDENCE_SIGNING_KEY;
+        if (!process.env.SMARTWILL_EVIDENCE_SIGNING_KEY) {
+          process.env.SMARTWILL_EVIDENCE_SIGNING_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+        }
+
+        const runEval = async (payloadWillData) => {
+          const evalHandler = createEvaluateLegalHandler({
+            db: emulatorDb,
+            verifyAuth: async () => ({ uid, email: 'trustee-emu@example.com' })
+          });
+          let statusCode = 200;
+          let body = null;
+          const req = {
+            method: 'POST',
+            headers: {},
+            auth: { uid },
+            socket: { remoteAddress: '127.0.0.1' },
+            body: {
+              willId,
+              saveBeforeEvaluate: true,
+              willData: payloadWillData,
+              legalEvaluationContext: createTestAuthContext({ userId: uid, willId, purpose: 'LEGAL_EVALUATION' })
+            }
+          };
+          const res = {
+            setHeader() {},
+            status(c) { statusCode = c; return this; },
+            json(p) { body = p; return this; },
+            end() { return this; }
+          };
+          await evalHandler(req, res);
+          return { statusCode, body };
+        };
+
+        try {
+          const parentsRoiEvidence = createTrustedServerEvidenceFixture({
+            userId: uid,
+            willId,
+            documentType: 'REST_OF_INDIA_DOMICILE_CERTIFICATE',
+            documentRef: 'ROI-DOM-TRUSTEE-EMU',
+            issuingAuthority: 'Tahsildar Pune',
+            issueDate: '2020-01-10',
+            verifiedParties: 'Parents Narasimha Rao & Lakshmi Rao',
+            claimedStatutoryFact: 'REST_OF_INDIA_DOMICILE',
+            statutoryFactEstablished: true,
+            statutoryAttestation: {
+              attestationId: `ATT-TRUSTEE-EMU-${Date.now()}`,
+              evidenceId: `ev_trustee_emu_${Date.now()}`,
+              statutoryFact: 'REST_OF_INDIA_DOMICILE'
+            }
+          });
+
+          const baseWill = {
+            userId: uid,
+            willId,
+            personal: {
+              fullName: 'Venkatesh Rao',
+              dob: '1980-05-14',
+              dateOfBirth: '1980-05-14',
+              willExecutionDate: '2026-01-15',
+              willExecutionPlace: 'Pune, Maharashtra',
+              soundMind: true,
+              gender: 'Male',
+              religion: 'Hindu',
+              pob: 'Pune, Maharashtra',
+              placeOfBirth: 'Pune, Maharashtra',
+              addressLine1: 'Flat 401, Prabhat Road',
+              addressCity: 'Pune',
+              addressState: 'Maharashtra',
+              addressPincode: '411004',
+              motherName: 'Lakshmi Rao',
+              fatherName: 'Narasimha Rao',
+              occupation: 'Engineer',
+              maritalStatus: 'MARRIED',
+              parentsPortugueseRegime: false,
+              parentsRestOfIndiaGoverned: true,
+              parentsRestOfIndiaEvidence: parentsRoiEvidence
+            },
+            assets: [{
+              id: 'ast-1',
+              type: 'Bank Account / FD',
+              desc: 'HDFC Savings',
+              ownershipPercentage: 100,
+              value: 1500000,
+              details: { bankName: 'HDFC Bank', last4: '4321' },
+              allocations: [
+                { beneficiaryId: 'ben-1', percentage: 60 },
+                { beneficiaryId: 'ben-2', percentage: 40 }
+              ]
+            }],
+            beneficiaries: [
+              { id: 'ben-1', name: 'Anita Rao', relation: 'Spouse', phone: '9848011122' },
+              { id: 'ben-2', name: 'Kiran Rao', relation: 'Minor Son (Under 18)', guardian: 'Anita Rao' }
+            ],
+            residuary: { allocations: [{ beneficiaryId: 'ben-1', percentage: 100 }] },
+            debts: [],
+            hasNoEnforceableDebtsDeclared: true,
+            lifetimeGifts: [],
+            hasNoLifetimeGiftsDeclared: true,
+            collations: [],
+            hasNoCollationsDeclared: true,
+            executor: { name: 'Suresh Rao', relation: 'Brother', address: 'Pune, Maharashtra' },
+            witnesses: [
+              { name: 'Witness Alpha', address: 'Pune, Maharashtra' },
+              { name: 'Witness Beta', address: 'Mumbai, Maharashtra' }
+            ]
+          };
+
+          // 1. Set trustees -> save draft -> evaluate
+          initCloudSync(emulatorDb);
+          initUserSync({ uid });
+          const filledState = { ...baseWill, trustees: { primaryName: 'Adv. Priya Rao', alternateName: 'Karthik Rao' } };
+          expect(await saveDraftToCloud(serializeDraft(filledState))).toBe(true);
+          const evalSet = await runEval(prepareWillDataForEvaluation(filledState));
+          expect(evalSet.statusCode).toBe(200);
+          expect(evalSet.body.blockerCode).not.toBe('ERR_TESTAMENTARY_TRUSTEE_REQUIRED');
+          const willAfterSet = (await willRef.get()).data();
+          expect(willAfterSet.trustees).toEqual({ primaryName: 'Adv. Priya Rao', alternateName: 'Karthik Rao' });
+
+          // 2. Clear trustees -> save draft (merge: true) -> verify explicit empty strings persisted
+          const clearedState = { ...baseWill, trustees: { primaryName: '', alternateName: '' } };
+          expect(await saveDraftToCloud(serializeDraft(clearedState))).toBe(true);
+          const draftAfterClear = (await draftRef.get()).data();
+          expect(draftAfterClear.trustees).toEqual({ primaryName: '', alternateName: '' });
+
+          // 3. Realtime sync from cleared draft clears local store
+          applyRemoteDraftUpdate(draftAfterClear, getState());
+          expect(getState().trustees).toEqual({ primaryName: '', alternateName: '' });
+
+          // 4. Evaluate with prepared payload (empty trustees omitted) -> wills/{id}.trustees MUST be deleted
+          const preparedCleared = prepareWillDataForEvaluation(clearedState);
+          expect(preparedCleared.trustees).toBeUndefined();
+          const evalClear = await runEval(preparedCleared);
+          expect(evalClear.statusCode).toBe(200);
+          expect(evalClear.body.canGenerateWill).toBe(false);
+          expect(evalClear.body.blockerCode).toBe('ERR_TESTAMENTARY_TRUSTEE_REQUIRED');
+          const willAfterClear = (await willRef.get()).data();
+          expect(Object.prototype.hasOwnProperty.call(willAfterClear, 'trustees')).toBe(false);
+
+          const expectedNoTrusteeHash = crypto
+            .createHash('sha256')
+            .update(canonicalizeWillSnapshot(baseWill), 'utf8')
+            .digest('hex');
+          expect(evalClear.body.snapshotHash).toBe(expectedNoTrusteeHash);
+        } finally {
+          initUserSync(null);
+          initCloudSync(null);
+          if (prevSigningKey === undefined) delete process.env.SMARTWILL_EVIDENCE_SIGNING_KEY;
+          else process.env.SMARTWILL_EVIDENCE_SIGNING_KEY = prevSigningKey;
+          const evalsSnap = await willRef.collection('evaluations').get().catch(() => ({ docs: [] }));
+          for (const d of evalsSnap.docs) await d.ref.delete().catch(() => {});
+          await willRef.delete().catch(() => {});
+          await draftRef.delete().catch(() => {});
+        }
+      },
+      25000
+    );
 
     it.runIf(Boolean(process.env.FIRESTORE_EMULATOR_HOST))(
       'preserves existing nested personal.clauseBEvidence during real Firebase SDK docRef.set(payload, { merge: true }) against Firestore Emulator',

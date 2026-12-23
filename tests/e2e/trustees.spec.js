@@ -1,0 +1,167 @@
+import { test, expect } from '@playwright/test';
+
+async function setupOfflineMocks(page, district = 'Pune', state = 'Maharashtra') {
+  await page.route('**/api/public-firebase-config', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        apiKey: 'AIzaSyFakeStagingTestKey1234567890abcdef',
+        authDomain: 'smartwill-india-staging-65a7f.firebaseapp.com',
+        projectId: 'smartwill-india-staging-65a7f',
+        appId: '1:123456789012:web:abcdef123456',
+        messagingSenderId: '123456789012'
+      })
+    });
+  });
+  await page.route('https://api.postalpincode.in/pincode/**', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([{ Status: 'Success', PostOffice: [{ District: district, State: state }] }])
+    });
+  });
+}
+
+async function advanceToStep5WithMinorBeneficiary(page, {
+  addressLine1 = 'Flat 402, Royal Palms, Aundh',
+  pincode = '411007',
+  city = 'Pune',
+  stateName = 'Maharashtra',
+  pob = 'Pune, Maharashtra'
+} = {}) {
+  await page.goto('/app.html');
+  await expect(page.locator('#step1')).toHaveClass(/active/);
+  await page.evaluate(() => {
+    const authSnapshot = { email: 'trustee.e2e@example.com', emailVerified: true };
+    globalThis.__authVerificationSnapshotSpy = () => authSnapshot;
+    globalThis.__reloadAuthUserSpy = async () => authSnapshot;
+    window.currentUser = {
+      uid: 'usr_e2e_trustee_101',
+      email: 'trustee.e2e@example.com',
+      emailVerified: true,
+      getIdToken: async () => 'mock_firebase_id_token_trustee'
+    };
+  });
+
+  await page.check('#dpdpConsentCheckbox');
+  await page.fill('#fullName', 'Venkatesh Rao');
+  await page.selectOption('#dob_day', '14');
+  await page.selectOption('#dob_month', '05');
+  await page.selectOption('#dob_year', '1980');
+  await page.selectOption('#gender', 'Male');
+  await page.selectOption('#religion', 'Hindu');
+  await page.selectOption('#govtIdType', 'PAN Card');
+  await page.fill('#govtIdDigits', '482F');
+  await page.fill('#phone', '9876543210');
+  await page.fill('#email', 'trustee.e2e@example.com');
+  await page.fill('#addressLine1', addressLine1);
+  await page.fill('#addressPincode', pincode);
+  await page.click('#btnVerifyPincode');
+  await expect(page.locator('#pincodeStatusBadge')).toContainText('Verified');
+  await page.fill('#addressCity', city);
+  await page.fill('#addressState', stateName);
+  await page.fill('#stage4PlaceOfBirth', pob);
+  await page.fill('#stage4MotherName', 'Lakshmi Rao');
+  await page.fill('#stage4Occupation', 'Engineer');
+  await page.selectOption('#stage4MaritalStatus', 'MARRIED');
+  await page.click('#nextBtn');
+  await expect(page.locator('#step2')).toHaveClass(/active/);
+
+  await page.locator('.asset-subfield[data-field="bankName"]').first().fill('HDFC Bank');
+  await page.locator('.asset-subfield[data-field="last4"]').first().fill('4321');
+  await page.locator('.asset-val').first().fill('1500000');
+  await page.click('#nextBtn');
+  await expect(page.locator('#step3')).toHaveClass(/active/);
+
+  await page.locator('.ben-name').first().fill('Anita Rao');
+  await page.locator('.ben-rel').first().selectOption('Spouse');
+  await page.locator('.ben-phone').first().fill('9876543211');
+  await page.click('#addBeneficiaryBtn');
+  await page.locator('.ben-name').nth(1).fill('Kiran Rao');
+  await page.locator('.ben-rel').nth(1).selectOption('Minor Son (Under 18)');
+  await page.locator('.ben-phone').nth(1).fill('9876543212');
+  await page.locator('.ben-guardian').nth(1).fill('Anita Rao');
+
+  await page.selectOption('#stage4DebtDeclaration', 'NONE');
+  await page.selectOption('#stage4GiftDeclaration', 'NONE');
+  await page.selectOption('#stage4CollationDeclaration', 'NONE');
+  await page.click('#nextBtn');
+  await expect(page.locator('#step4')).toHaveClass(/active/);
+
+  await expect(page.locator('.allocation-card').first()).toBeVisible();
+  await page.locator('.allocation-card button:has-text("Split Equally")').first().click();
+  await page.click('#nextBtn');
+  await expect(page.locator('#step5')).toHaveClass(/active/);
+}
+
+test.describe('SmartWill India — Testamentary Trustee UI (Non-Goa vs Goa)', () => {
+  test('Non-Goa minor beneficiary flow: shows warning, accepts explicit trustees, rejects invalid/placeholder, and clears cleanly', async ({ page }) => {
+    test.setTimeout(60000);
+    await setupOfflineMocks(page, 'Pune', 'Maharashtra');
+    await advanceToStep5WithMinorBeneficiary(page);
+
+    await page.fill('#executorName', 'Suresh Rao');
+    await page.selectOption('#executorRelation', 'Brother');
+
+    const trusteeBox = page.locator('#testamentaryTrusteeBox');
+    await expect(trusteeBox).toBeVisible();
+    await expect(page.locator('#trusteeMinorNotice')).toBeVisible();
+
+    // Placeholder rejected in inline validation AND Draft Preview
+    await page.fill('#trusteePrimaryName', 'TBD');
+    await expect(page.locator('#trusteeValidationMsg')).toBeVisible();
+    await page.click('#previewDraftBtn');
+    await expect(page.locator('#draftDocumentContainer')).toContainText('[TESTAMENTARY TRUSTEE NOT SPECIFIED]');
+    await page.click('#closeDraftModalBtn');
+
+    // Valid primary + alternate trustee -> clears warning, shows in summary & Draft Preview
+    await page.fill('#trusteePrimaryName', 'Adv. Priya Rao');
+    await page.fill('#trusteeAlternateName', 'Karthik Rao');
+    await expect(page.locator('#trusteeMinorNotice')).toHaveClass(/hidden/);
+    await expect(page.locator('#trusteeValidationMsg')).toHaveClass(/hidden/);
+    await expect(page.locator('#willSummaryPreview')).toContainText('Adv. Priya Rao');
+    await expect(page.locator('#willSummaryPreview')).toContainText('Karthik Rao');
+
+    await page.click('#previewDraftBtn');
+    await expect(page.locator('#draftDocumentContainer')).toContainText('ADV. PRIYA RAO');
+    await expect(page.locator('#draftDocumentContainer')).toContainText('KARTHIK RAO');
+    await page.click('#closeDraftModalBtn');
+
+    // Clearing trustee restores warning and removes name from preview & summary
+    await page.fill('#trusteePrimaryName', '');
+    await page.fill('#trusteeAlternateName', '');
+    await expect(page.locator('#trusteeMinorNotice')).toBeVisible();
+    await expect(page.locator('#willSummaryPreview')).not.toContainText('Adv. Priya Rao');
+    await page.click('#previewDraftBtn');
+    await expect(page.locator('#draftDocumentContainer')).toContainText('[TESTAMENTARY TRUSTEE NOT SPECIFIED]');
+    await page.click('#closeDraftModalBtn');
+  });
+
+  test('Duplicate primary/alternate and minor-recipient trustee trigger inline error', async ({ page }) => {
+    test.setTimeout(60000);
+    await setupOfflineMocks(page, 'Pune', 'Maharashtra');
+    await advanceToStep5WithMinorBeneficiary(page);
+
+    await page.fill('#trusteePrimaryName', 'Kiran Rao');
+    await expect(page.locator('#trusteeValidationMsg')).toContainText('minor beneficiary');
+
+    await page.fill('#trusteePrimaryName', 'Adv. Priya Rao');
+    await page.fill('#trusteeAlternateName', 'adv. priya rao');
+    await expect(page.locator('#trusteeValidationMsg')).toContainText('cannot be the same person');
+  });
+
+  test('Goa user hides the Testamentary Trustee card', async ({ page }) => {
+    test.setTimeout(60000);
+    await setupOfflineMocks(page, 'Margao', 'Goa');
+    await advanceToStep5WithMinorBeneficiary(page, {
+      addressLine1: 'House 12, Borda',
+      pincode: '403602',
+      city: 'Margao',
+      stateName: 'Goa',
+      pob: 'Margao, Goa'
+    });
+    await expect(page.locator('#testamentaryTrusteeBox')).toHaveClass(/hidden/);
+    await expect(page.locator('#testamentaryTrusteeBox')).toBeHidden();
+  });
+});

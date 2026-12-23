@@ -111,6 +111,11 @@ const spouseDetailsSchema = recordSchema.refine(
   { message: 'spouseDetails must be a plain object.' }
 );
 
+const trusteesSchema = z.object({
+  primaryName: optionalCleanText(200),
+  alternateName: optionalCleanText(200)
+}).strict();
+
 const willDataPayloadSchema = z.object({
   personal: recordSchema.optional(),
   familyStructure: z.object({
@@ -130,6 +135,7 @@ const willDataPayloadSchema = z.object({
   hasNoCollationsDeclared: z.boolean().nullable().optional(),
   beneficiaries: z.array(beneficiaryRecordSchema).optional(),
   residuary: recordSchema.optional(),
+  trustees: trusteesSchema.optional(),
   executor: recordSchema.optional(),
   witnesses: z.array(recordSchema).optional(),
   currentStep: z.union([z.number(), z.string()]).optional(),

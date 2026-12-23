@@ -361,8 +361,20 @@ function createMockFirestore(initialData = {}, options = {}) {
               store[colName].set(id, copy);
             }
           },
-          set: async (val) => {
-            const copy = JSON.parse(JSON.stringify(val));
+          set: async (val, setOpts) => {
+            const existing = colName === 'auditLogs' ? store._auditLogsMap.get(id) : store[colName]?.get(id);
+            const mergeDoc = (base, incoming) => {
+              const out = base ? JSON.parse(JSON.stringify(base)) : {};
+              for (const [k, v] of Object.entries(incoming || {})) {
+                if (v && typeof v === 'object' && v.constructor && v.constructor.name === 'DeleteTransform') {
+                  delete out[k];
+                } else {
+                  out[k] = v === undefined ? null : JSON.parse(JSON.stringify(v));
+                }
+              }
+              return out;
+            };
+            const copy = (setOpts && setOpts.merge) ? mergeDoc(existing, val) : mergeDoc(null, val);
             if (colName === 'auditLogs') {
               store.auditLogs.push(copy);
               store._auditLogsMap.set(id, copy);
@@ -3771,7 +3783,7 @@ describe('Stage 4 WP4.2-C: Backend PDF Generation Endpoint (Unit Tests)', () => 
       expect(db._store.issuances.has(`${roiWillId}_${freshJti}`) || db._store.issuances.has(freshJti)).toBe(false);
     });
 
-    it('IT-PDF-08: Fail-closed Non-Goa minor-bequest safeguard: blocks evaluation and PDF issuance without consuming JTI even if client passes guardian or raw trustees', async () => {
+    it('IT-PDF-08: Non-Goa minor-bequest trustee flow: blocks missing/placeholder/invalid trustee, persists and generates PDF with express trustee, and deletes wills/{id}.trustees on clear', async () => {
       const {
         buildApprovalClaims,
         deterministicCanonicalJson,
@@ -3849,7 +3861,7 @@ describe('Stage 4 WP4.2-C: Backend PDF Generation Endpoint (Unit Tests)', () => 
         }
       });
 
-      const minorWill = {
+      const baseMinorWill = {
         userId: minorUid,
         willId: minorWillId,
         personal: {
@@ -3896,7 +3908,6 @@ describe('Stage 4 WP4.2-C: Backend PDF Generation Endpoint (Unit Tests)', () => 
         residuary: {
           allocations: [{ beneficiaryId: 'ben-1', percentage: 100 }]
         },
-        trustees: { primaryName: 'Adv. Priya Rao' }, // Option A strips top-level trustees at schema/whitelist
         debts: [],
         hasNoEnforceableDebtsDeclared: true,
         lifetimeGifts: [],
@@ -3909,9 +3920,6 @@ describe('Stage 4 WP4.2-C: Backend PDF Generation Endpoint (Unit Tests)', () => 
           { name: 'Witness Beta', fullName: 'Witness Beta', address: 'Mumbai, Maharashtra' }
         ]
       };
-
-      const persistedMinorWill = JSON.parse(JSON.stringify(minorWill));
-      delete persistedMinorWill.trustees;
 
       const db = createMockFirestore({
         orders: {
@@ -3929,51 +3937,51 @@ describe('Stage 4 WP4.2-C: Backend PDF Generation Endpoint (Unit Tests)', () => 
             verifiedAt: '2026-11-10T06:00:01.000Z'
           }
         },
-        wills: { [minorWillId]: persistedMinorWill },
+        wills: { [minorWillId]: JSON.parse(JSON.stringify(baseMinorWill)) },
         evaluations: {},
         releaseApprovals: { [approvalId]: { ...baseApprovalDoc, signature } }
       });
 
       const releaseGovernanceConfig = { env: releaseEnv };
-      const legalEvaluationContext = createTestAuthContext({
-        userId: minorUid,
-        willId: minorWillId,
-        purpose: 'LEGAL_EVALUATION'
-      });
-
-      // Step 1: Real /api/evaluate-legal fails closed (UI minor relation, guardian present, trustees stripped under Option A)
       const evalHandler = createEvaluateLegalHandler({
         db,
         verifyAuth: async () => ({ uid: minorUid, email: 'venkatesh@example.com' }),
         releaseGovernanceConfig
       });
-      const { req: evalReq, res: evalRes } = createMockReqRes('POST', {}, {
+      const pdfHandler = generatePdfHandler.createGeneratePdfHandler({
+        db,
+        skipRateLimit: true,
+        verifyAuth: async () => ({ uid: minorUid }),
+        releaseGovernanceConfig
+      });
+
+      // Step 1 (Negative): Minor bequest WITHOUT trustees fails closed even when guardian is set
+      const { req: evalReqNoTrustee, res: evalResNoTrustee } = createMockReqRes('POST', {}, {
         willId: minorWillId,
         orderId: minorOrderId,
         saveBeforeEvaluate: true,
-        willData: minorWill,
-        legalEvaluationContext
+        willData: baseMinorWill,
+        legalEvaluationContext: createTestAuthContext({ userId: minorUid, willId: minorWillId, purpose: 'LEGAL_EVALUATION' })
       }, { uid: minorUid });
-      await evalHandler(evalReq, evalRes);
+      await evalHandler(evalReqNoTrustee, evalResNoTrustee);
 
-      expect(evalRes.statusCode).toBe(200);
-      expect(evalRes.body.canGenerateWill).toBe(false);
-      expect(evalRes.body.blockerCode).toBe('ERR_TESTAMENTARY_TRUSTEE_REQUIRED');
-      expect(evalRes.body.pdfIssuanceToken).toBeNull();
-      expect(evalRes.body.audit.isExecutionReady).toBe(false);
+      expect(evalResNoTrustee.statusCode).toBe(200);
+      expect(evalResNoTrustee.body.canGenerateWill).toBe(false);
+      expect(evalResNoTrustee.body.blockerCode).toBe('ERR_TESTAMENTARY_TRUSTEE_REQUIRED');
+      expect(evalResNoTrustee.body.pdfIssuanceToken).toBeNull();
+      expect(evalResNoTrustee.body.audit.isExecutionReady).toBe(false);
 
-      // Step 2: Even if an attacker tries /api/generate-pdf using a pre-seeded evaluation bypassing evaluate-legal,
-      // generate-pdf Phase B independently re-validates persisted will and fails closed without issuing bytes or consuming JTI.
-      const savedWill = db._store.wills.get(minorWillId);
-      expect(savedWill.trustees).toBeUndefined();
-      const snapshotHash = crypto.createHash('sha256').update(canonicalizeWillSnapshot(savedWill), 'utf8').digest('hex');
+      // Step 2 (Bypass guard): Forged evaluation against no-trustee persisted will fails in /api/generate-pdf without consuming JTI
+      const savedNoTrusteeWill = db._store.wills.get(minorWillId);
+      expect(savedNoTrusteeWill.trustees).toBeUndefined();
+      const noTrusteeHash = crypto.createHash('sha256').update(canonicalizeWillSnapshot(savedNoTrusteeWill), 'utf8').digest('hex');
       const forgedEvalId = 'eval_forged_minor_bypass_01';
       const forgedToken = await issuePdfIssuanceToken({
         auth: { uid: minorUid },
         willId: minorWillId,
         orderId: minorOrderId,
         db,
-        snapshotHash,
+        snapshotHash: noTrusteeHash,
         jurisdictionStatus: 'GOA_NOT_APPLICABLE',
         canGenerateWill: true,
         evaluationId: forgedEvalId
@@ -3983,35 +3991,81 @@ describe('Stage 4 WP4.2-C: Backend PDF Generation Endpoint (Unit Tests)', () => 
         userId: minorUid,
         willId: minorWillId,
         orderId: minorOrderId,
-        snapshotHash,
+        snapshotHash: noTrusteeHash,
         jurisdictionStatus: 'GOA_NOT_APPLICABLE',
-        personalLaw: evalRes.body.personalLaw,
+        personalLaw: evalResNoTrustee.body.personalLaw,
         canGenerateWill: true,
         isProvisional: false,
         audit: { isExecutionReady: true, blockers: [] }
       });
 
-      const pdfHandler = generatePdfHandler.createGeneratePdfHandler({
-        db,
-        skipRateLimit: true,
-        verifyAuth: async () => ({ uid: minorUid }),
-        releaseGovernanceConfig
-      });
-      const { req: pdfReq, res: pdfRes } = createMockReqRes('POST', {}, {
+      const { req: pdfReqFail, res: pdfResFail } = createMockReqRes('POST', {}, {
         orderId: minorOrderId,
         willId: minorWillId,
-        snapshotHash,
+        snapshotHash: noTrusteeHash,
         pdfIssuanceToken: forgedToken,
         language: 'en'
       }, { uid: minorUid });
-      await pdfHandler(pdfReq, pdfRes);
+      await pdfHandler(pdfReqFail, pdfResFail);
 
-      expect(pdfRes.statusCode).toBe(403);
-      expect(pdfRes.body.code).toBe('ERR_EXECUTION_READINESS_FAILED');
-      expect(pdfRes.body.subCode).toBe('ERR_TESTAMENTARY_TRUSTEE_REQUIRED');
-      expect(pdfRes.pdfBuffer).toBeNull();
+      expect(pdfResFail.statusCode).toBe(403);
+      expect(pdfResFail.body.code).toBe('ERR_EXECUTION_READINESS_FAILED');
+      expect(pdfResFail.body.subCode).toBe('ERR_TESTAMENTARY_TRUSTEE_REQUIRED');
+      expect(pdfResFail.pdfBuffer).toBeNull();
       const jti = forgedToken.claims.jti;
       expect(db._store.issuances.has(`${minorWillId}_${jti}`) || db._store.issuances.has(jti)).toBe(false);
+
+      // Step 3 (Positive E2E): Express Primary + Alternate Testamentary Trustee persists, passes evaluation, and emits PDF
+      const willWithTrustees = {
+        ...baseMinorWill,
+        trustees: { primaryName: 'Adv. Priya Rao', alternateName: 'Karthik Rao' }
+      };
+      const { req: evalReqOk, res: evalResOk } = createMockReqRes('POST', {}, {
+        willId: minorWillId,
+        orderId: minorOrderId,
+        saveBeforeEvaluate: true,
+        willData: willWithTrustees,
+        legalEvaluationContext: createTestAuthContext({ userId: minorUid, willId: minorWillId, purpose: 'LEGAL_EVALUATION' })
+      }, { uid: minorUid });
+      await evalHandler(evalReqOk, evalResOk);
+
+      expect(evalResOk.statusCode).toBe(200);
+      expect(evalResOk.body.canGenerateWill).toBe(true);
+      expect(evalResOk.body.pdfIssuanceToken).toBeTruthy();
+      expect(db._store.wills.get(minorWillId).trustees).toEqual({
+        primaryName: 'Adv. Priya Rao',
+        alternateName: 'Karthik Rao'
+      });
+
+      const { req: pdfReqOk, res: pdfResOk } = createMockReqRes('POST', {}, {
+        orderId: minorOrderId,
+        willId: minorWillId,
+        snapshotHash: evalResOk.body.snapshotHash,
+        pdfIssuanceToken: evalResOk.body.pdfIssuanceToken,
+        language: 'en'
+      }, { uid: minorUid });
+      await pdfHandler(pdfReqOk, pdfResOk);
+
+      expect(pdfResOk.statusCode).toBe(200);
+      expect(pdfResOk.pdfBuffer).toBeTruthy();
+      expect(pdfResOk.pdfBuffer.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+      expect(pdfResOk.pdfBuffer.toString('ascii')).toContain('%%EOF');
+
+      // Step 4 (Clear -> delete): Omitting cleared trustees deletes wills/{id}.trustees under merge:true and re-blocks minor bequest
+      const { req: evalReqClear, res: evalResClear } = createMockReqRes('POST', {}, {
+        willId: minorWillId,
+        orderId: minorOrderId,
+        saveBeforeEvaluate: true,
+        willData: baseMinorWill,
+        legalEvaluationContext: createTestAuthContext({ userId: minorUid, willId: minorWillId, purpose: 'LEGAL_EVALUATION' })
+      }, { uid: minorUid });
+      await evalHandler(evalReqClear, evalResClear);
+
+      expect(evalResClear.statusCode).toBe(200);
+      expect(evalResClear.body.canGenerateWill).toBe(false);
+      expect(evalResClear.body.blockerCode).toBe('ERR_TESTAMENTARY_TRUSTEE_REQUIRED');
+      expect(Object.prototype.hasOwnProperty.call(db._store.wills.get(minorWillId), 'trustees')).toBe(false);
+      expect(evalResClear.body.snapshotHash).toBe(noTrusteeHash);
     });
   });
 });

@@ -46,7 +46,7 @@ const NON_GOA_AUTHORIZED_REGIMES = new Set([
   'MUSLIM_SHARIAT_SEC3'
 ]);
 const PLACEHOLDER_STRINGS = new Set(['n/a', 'na', 'none', 'null', 'undefined', 'tbd', 'test', 'sample', 'dummy']);
-const TRUSTEE_PLACEHOLDER_RE = /^(?:nominated\s+trustee|testamentary\s+trustee|appointed\s+trustee|guardian|executor|tbd|n\/a|na|none)$/i;
+const TRUSTEE_PLACEHOLDER_RE = /^(?:nominated\s+trustee|testamentary\s+trustee|appointed\s+trustee|guardian|executor|tbd|n\/a|na|none|null|undefined|test|sample|dummy)$/i;
 const MINOR_RELATION_RE = /\bminor\b|under\s*18|మైనర్|नाबालिग/i;
 const IMMOVABLE_ASSET_RE = /\b(property|plot|land|flat|house|orchard|apartment|villa|commercial\s+shop)\b/i;
 
@@ -748,23 +748,50 @@ function isMinorBeneficiary(ben) {
   return MINOR_RELATION_RE.test(rel);
 }
 
-function resolveExplicitPrimaryTrusteeName(willData) {
-  if (!isPlainRecord(willData)) return '';
+function normalizeTrusteeComparisonName(value) {
+  return String(value || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function resolveExplicitTrusteesForValidation(willData) {
+  if (!isPlainRecord(willData)) return { primary: '', alternate: '' };
   const trusteeData = isPlainRecord(willData.trustees)
     ? willData.trustees
     : (isPlainRecord(willData.trustee) ? willData.trustee : null);
-  if (!trusteeData) return '';
+  if (!trusteeData) return { primary: '', alternate: '' };
+
+  let primary = '';
   for (const field of ['primaryName', 'primary', 'name']) {
     const val = trusteeData[field];
     if (typeof val === 'string' && val.trim()) {
       const trimmed = val.trim();
       if (!isSubstantiveString(trimmed) || TRUSTEE_PLACEHOLDER_RE.test(trimmed)) {
-        return '';
+        primary = '';
+      } else {
+        primary = trimmed;
       }
-      return trimmed;
+      break;
     }
   }
-  return '';
+
+  let alternate = '';
+  for (const field of ['alternateName', 'alternate']) {
+    const val = trusteeData[field];
+    if (typeof val === 'string' && val.trim()) {
+      const trimmed = val.trim();
+      if (!isSubstantiveString(trimmed) || TRUSTEE_PLACEHOLDER_RE.test(trimmed)) {
+        alternate = '';
+      } else {
+        alternate = trimmed;
+      }
+      break;
+    }
+  }
+
+  return { primary, alternate };
+}
+
+function resolveExplicitPrimaryTrusteeName(willData) {
+  return resolveExplicitTrusteesForValidation(willData).primary;
 }
 
 function findMinorBeneficiariesReceivingBequest(willData) {
@@ -922,13 +949,47 @@ function validateNonGoaBeneficiariesAndResiduary(willData) {
       [{ field: 'residuary' }]);
   }
 
-  const minorBequestRecipients = findMinorBeneficiariesReceivingBequest(willData);
-  if (minorBequestRecipients.length > 0 && !resolveExplicitPrimaryTrusteeName(willData)) {
+  const explicitTrustees = resolveExplicitTrusteesForValidation(willData);
+  if (explicitTrustees.primary && explicitTrustees.alternate &&
+      normalizeTrusteeComparisonName(explicitTrustees.primary) === normalizeTrusteeComparisonName(explicitTrustees.alternate)) {
     return failure(
-      'ERR_TESTAMENTARY_TRUSTEE_REQUIRED',
-      'A minor beneficiary is allocated a bequest in this Will, which requires an expressly appointed Primary Testamentary Trustee (separate from Guardian, Executor, or Spouse) and legal verification before an execution-ready PDF can be generated.',
-      [{ field: 'trustees.primaryName', minorBeneficiaryIds: minorBequestRecipients }]
+      'ERR_TESTAMENTARY_TRUSTEE_INVALID',
+      'Alternate Testamentary Trustee cannot be the same person as the Primary Testamentary Trustee.',
+      [{ field: 'trustees.alternateName' }]
     );
+  }
+
+  const minorBequestRecipients = findMinorBeneficiariesReceivingBequest(willData);
+  if (minorBequestRecipients.length > 0) {
+    if (!explicitTrustees.primary) {
+      return failure(
+        'ERR_TESTAMENTARY_TRUSTEE_REQUIRED',
+        'A minor beneficiary is allocated a bequest in this Will, which requires an expressly appointed Primary Testamentary Trustee (explicitly typed by the testator; not inferred from Guardian, Executor, or Spouse) and legal verification before an execution-ready PDF can be generated.',
+        [{ field: 'trustees.primaryName', minorBeneficiaryIds: minorBequestRecipients }]
+      );
+    }
+    const minorIdSet = new Set(minorBequestRecipients);
+    const minorRecipientNames = new Set(
+      (Array.isArray(willData.beneficiaries) ? willData.beneficiaries : [])
+        .filter(ben => isPlainRecord(ben) && minorIdSet.has(normalizeBeneficiaryId(ben.id)))
+        .map(ben => normalizeTrusteeComparisonName(ben.name))
+        .filter(Boolean)
+    );
+    if (minorRecipientNames.has(normalizeTrusteeComparisonName(explicitTrustees.primary))) {
+      return failure(
+        'ERR_TESTAMENTARY_TRUSTEE_INVALID',
+        'A minor beneficiary receiving a bequest cannot be appointed as Primary Testamentary Trustee.',
+        [{ field: 'trustees.primaryName', minorBeneficiaryIds: minorBequestRecipients }]
+      );
+    }
+    if (explicitTrustees.alternate &&
+        minorRecipientNames.has(normalizeTrusteeComparisonName(explicitTrustees.alternate))) {
+      return failure(
+        'ERR_TESTAMENTARY_TRUSTEE_INVALID',
+        'A minor beneficiary receiving a bequest cannot be appointed as Alternate Testamentary Trustee.',
+        [{ field: 'trustees.alternateName', minorBeneficiaryIds: minorBequestRecipients }]
+      );
+    }
   }
 
   return null;

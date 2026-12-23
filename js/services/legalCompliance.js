@@ -147,7 +147,37 @@ export function prepareWillDataForEvaluation(rawWillData) {
     });
   }
 
+  // Required Change A: omit empty trustees from the evaluation payload.
+  if (rawWillData.trustees && typeof rawWillData.trustees === 'object' && !Array.isArray(rawWillData.trustees)) {
+    const cleanedTrustees = {};
+    if (typeof rawWillData.trustees.primaryName === 'string' && rawWillData.trustees.primaryName.trim() !== '') {
+      cleanedTrustees.primaryName = rawWillData.trustees.primaryName.trim();
+    }
+    if (typeof rawWillData.trustees.alternateName === 'string' && rawWillData.trustees.alternateName.trim() !== '') {
+      cleanedTrustees.alternateName = rawWillData.trustees.alternateName.trim();
+    }
+    if (Object.keys(cleanedTrustees).length > 0) {
+      prepared.trustees = cleanedTrustees;
+    } else {
+      delete prepared.trustees;
+    }
+  } else {
+    delete prepared.trustees;
+  }
+
   return prepared;
+}
+
+function normalizeTrusteesForDigest(trustees) {
+  if (!trustees || typeof trustees !== 'object' || Array.isArray(trustees)) return null;
+  const out = {};
+  if (typeof trustees.primaryName === 'string' && trustees.primaryName.trim() !== '') {
+    out.primaryName = trustees.primaryName.trim();
+  }
+  if (typeof trustees.alternateName === 'string' && trustees.alternateName.trim() !== '') {
+    out.alternateName = trustees.alternateName.trim();
+  }
+  return Object.keys(out).length > 0 ? out : null;
 }
 
 function computeEvaluationPayloadDigest(willData, orderId = null) {
@@ -167,6 +197,7 @@ function computeEvaluationPayloadDigest(willData, orderId = null) {
     hasNoCollationsDeclared: willData.hasNoCollationsDeclared ?? null,
     beneficiaries: willData.beneficiaries || null,
     residuary: willData.residuary || null,
+    trustees: normalizeTrusteesForDigest(willData.trustees),
     executor: willData.executor || null,
     witnesses: willData.witnesses || null,
     schemaVersion: willData.schemaVersion ?? null,

@@ -241,6 +241,13 @@ export function serializeDraft(state) {
     altAge: state.executor?.altAge || ''
   };
 
+  // Required Change A: always write both fields explicitly in drafts so Firestore
+  // merge:true clears any previously saved trustee name on removal.
+  const cleanTrustees = {
+    primaryName: typeof state.trustees?.primaryName === 'string' ? state.trustees.primaryName : '',
+    alternateName: typeof state.trustees?.alternateName === 'string' ? state.trustees.alternateName : ''
+  };
+
   const cleanFamilyStructure = state.familyStructure ? {
     ...(state.familyStructure.maritalStatus !== undefined ? { maritalStatus: state.familyStructure.maritalStatus } : {}),
     ...(state.familyStructure.spouseDetails !== undefined ? { spouseDetails: state.familyStructure.spouseDetails } : {}),
@@ -315,6 +322,7 @@ export function serializeDraft(state) {
     lifetimeGifts: cleanLifetimeGifts,
     hasNoLifetimeGiftsDeclared: state.hasNoLifetimeGiftsDeclared ?? null,
     ...(cleanResiduary !== undefined ? { residuary: cleanResiduary } : {}),
+    trustees: cleanTrustees,
     executor: cleanExecutor,
     ...(cleanWitnesses !== undefined ? { witnesses: cleanWitnesses } : {}),
     ...(cleanNotes !== undefined ? { notes: cleanNotes } : {}),
@@ -344,6 +352,20 @@ export function hashDraft(payload) {
   if (payload.lifetimeGifts !== undefined) hashPayload.g = payload.lifetimeGifts;
   if (payload.hasNoLifetimeGiftsDeclared !== undefined) hashPayload.ng = payload.hasNoLifetimeGiftsDeclared;
   if (payload.residuary !== undefined) hashPayload.r = payload.residuary;
+  // Empty/whitespace-only trustee fields are treated as absent so clearing or
+  // storing explicit empty strings leaves the draft hash unchanged.
+  if (payload.trustees && typeof payload.trustees === 'object' && !Array.isArray(payload.trustees)) {
+    const normalizedTrustees = {};
+    if (typeof payload.trustees.primaryName === 'string' && payload.trustees.primaryName.trim() !== '') {
+      normalizedTrustees.primaryName = payload.trustees.primaryName.trim();
+    }
+    if (typeof payload.trustees.alternateName === 'string' && payload.trustees.alternateName.trim() !== '') {
+      normalizedTrustees.alternateName = payload.trustees.alternateName.trim();
+    }
+    if (Object.keys(normalizedTrustees).length > 0) {
+      hashPayload.tr = normalizedTrustees;
+    }
+  }
   if (payload.witnesses !== undefined) hashPayload.w = payload.witnesses;
   if (payload.notes !== undefined) hashPayload.nt = payload.notes;
   if (payload.declarationAccepted !== undefined) hashPayload.da = payload.declarationAccepted;
@@ -439,6 +461,14 @@ export function migrateDraft(rawDraft) {
   });
   if (!Array.isArray(draft.beneficiaries)) draft.beneficiaries = [];
   if (!draft.executor || typeof draft.executor !== 'object') draft.executor = {};
+  if (!draft.trustees || typeof draft.trustees !== 'object' || Array.isArray(draft.trustees)) {
+    draft.trustees = { primaryName: '', alternateName: '' };
+  } else {
+    draft.trustees = {
+      primaryName: typeof draft.trustees.primaryName === 'string' ? draft.trustees.primaryName : '',
+      alternateName: typeof draft.trustees.alternateName === 'string' ? draft.trustees.alternateName : ''
+    };
+  }
   if (!Array.isArray(draft.collations)) draft.collations = [];
   if (!Array.isArray(draft.debts)) draft.debts = [];
   if (!Array.isArray(draft.lifetimeGifts)) draft.lifetimeGifts = [];
