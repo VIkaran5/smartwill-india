@@ -106,7 +106,9 @@ describe('Wizard Step 4 allocation invariants', () => {
       renderAllocations();
       const card = document.getElementById('residuaryAllocationCard');
       expect(card.classList.contains('hidden')).toBe(true);
-      expect(STEP_GUARDS.ALLOCATION(goaVerifiedNoAdjacentStatus).ok).toBe(true);
+      const { getWizardState } = await import('../../js/wizard/stateAdapter.js');
+      const { domainState } = getWizardState();
+      expect(STEP_GUARDS.ALLOCATION(domainState).ok).toBe(true);
     } finally {
       setCryptographicContextVerifier(null);
     }

@@ -23,7 +23,14 @@ export function getWizardState() {
       executor: rawState.executor || {},
       residuary: rawState.residuary || { allocations: [] },
       trustees: rawState.trustees || { primaryName: '', alternateName: '' },
-      declarationAccepted: Boolean(rawState.declarationAccepted)
+      declarationAccepted: Boolean(rawState.declarationAccepted),
+      ...(rawState.willId !== undefined ? { willId: rawState.willId } : {}),
+      ...(rawState.id !== undefined ? { id: rawState.id } : {}),
+      ...(rawState.userId !== undefined ? { userId: rawState.userId } : {}),
+      ...(rawState.legalEvaluation !== undefined ? { legalEvaluation: rawState.legalEvaluation } : {}),
+      ...(rawState.legalEvaluationError !== undefined ? { legalEvaluationError: rawState.legalEvaluationError } : {}),
+      ...(rawState.legalEvaluationLifecycle !== undefined ? { legalEvaluationLifecycle: rawState.legalEvaluationLifecycle } : {}),
+      ...(rawState.authenticatedServerContext !== undefined ? { authenticatedServerContext: rawState.authenticatedServerContext } : {})
     },
     uiState: {
       currentStep: rawState.currentStep || 1,
