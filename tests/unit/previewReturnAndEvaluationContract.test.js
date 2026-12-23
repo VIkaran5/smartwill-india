@@ -1262,10 +1262,11 @@ describe('Preview Return URL, Evaluation Payload Contract & Authenticated Draft 
     // Clicking #payNowBtn while untrusted_legacy is active must abort fail-closed BEFORE /api/create-order
     const createOrderCallsBefore = global.fetch.mock.calls.filter(c => String(c[0]).includes('/api/create-order')).length;
     document.getElementById('payNowBtn').click();
-    await new Promise(r => setTimeout(r, 20));
+    await vi.waitFor(() => {
+      expect(document.getElementById('toastTitle').textContent).toContain('Draft Ownership Required');
+    }, { timeout: 3000 });
     const createOrderCallsAfter = global.fetch.mock.calls.filter(c => String(c[0]).includes('/api/create-order')).length;
     expect(createOrderCallsAfter).toBe(createOrderCallsBefore);
-    expect(document.getElementById('toastTitle').textContent).toContain('Draft Ownership Required');
 
     // Part B: Contrast with a fresh authenticated session draft (no untrusted_legacy origin):
     // bindDraftToAuthenticatedUser + flushLocalDraftSave(uid) produces provable user-keyed ownership.
