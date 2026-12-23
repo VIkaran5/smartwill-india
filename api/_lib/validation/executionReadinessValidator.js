@@ -908,45 +908,46 @@ function validateNonGoaBeneficiariesAndResiduary(willData) {
       [{ field: 'assets', issue: allocationValidation.error }]);
   }
 
-  if (willData.residuary !== undefined && willData.residuary !== null) {
-    if (!isPlainRecord(willData.residuary)) {
-      return failure('ERR_RESIDUARY_MALFORMED',
-        'Residuary configuration must be a plain object.',
-        [{ field: 'residuary' }]);
-    }
-    if (willData.residuary.allocations !== undefined && !Array.isArray(willData.residuary.allocations)) {
-      return failure('ERR_RESIDUARY_MALFORMED',
-        'residuary.allocations must be an array.',
-        [{ field: 'residuary.allocations' }]);
-    }
-    if (Array.isArray(willData.residuary.allocations) && willData.residuary.allocations.length > 0) {
-      let residuaryTotal = 0;
-      for (let i = 0; i < willData.residuary.allocations.length; i += 1) {
-        const alloc = willData.residuary.allocations[i];
-        const refId = isPlainRecord(alloc) ? normalizeBeneficiaryId(alloc.beneficiaryId) : null;
-        const pct = isPlainRecord(alloc) && typeof alloc.percentage === 'number' ? alloc.percentage : NaN;
-        if (!refId || !beneficiaryKeys.has(refId) || !Number.isFinite(pct) || pct <= 0 || pct > 100) {
-          return failure('ERR_RESIDUARY_ALLOCATION_MISMATCH',
-            `Residuary allocation at index ${i} must reference an existing beneficiary with valid percentage (1-100).`,
-            [{ field: `residuary.allocations[${i}]` }]);
-        }
-        residuaryTotal += pct;
-      }
-      if (!percentagesEqual(residuaryTotal, 100)) {
-        return failure('ERR_RESIDUARY_ALLOCATION_MISMATCH',
-          `Residuary allocations sum to ${residuaryTotal}%, which must equal exactly 100%.`,
-          [{ field: 'residuary.allocations', total: residuaryTotal }]);
-      }
-    }
+  if (willData.residuary === undefined || willData.residuary === null) {
+    return failure(
+      'ERR_RESIDUARY_ALLOCATION_REQUIRED',
+      'Explicit residuary estate allocations totaling exactly 100% are required for Rest-of-India English Will generation.',
+      [{ field: 'residuary.allocations' }]
+    );
   }
-
-  const hasExplicitResiduary = isPlainRecord(willData.residuary) &&
-    Array.isArray(willData.residuary.allocations) &&
-    willData.residuary.allocations.length > 0;
-  if (!hasExplicitResiduary && adultNonCharityCount === 0) {
-    return failure('ERR_RESIDUARY_RECIPIENT_MISSING',
-      'At least one adult individual beneficiary or explicit 100% residuary allocation is required.',
+  if (!isPlainRecord(willData.residuary)) {
+    return failure('ERR_RESIDUARY_MALFORMED',
+      'Residuary configuration must be a plain object.',
       [{ field: 'residuary' }]);
+  }
+  if (!Array.isArray(willData.residuary.allocations) || willData.residuary.allocations.length === 0) {
+    return failure(
+      'ERR_RESIDUARY_ALLOCATION_REQUIRED',
+      'Explicit residuary estate allocations totaling exactly 100% are required for Rest-of-India English Will generation.',
+      [{ field: 'residuary.allocations' }]
+    );
+  }
+  {
+    let residuaryTotal = 0;
+    const seenResiduaryIds = new Set();
+    for (let i = 0; i < willData.residuary.allocations.length; i += 1) {
+      const alloc = willData.residuary.allocations[i];
+      const refId = isPlainRecord(alloc) ? normalizeBeneficiaryId(alloc.beneficiaryId) : null;
+      const pct = isPlainRecord(alloc) && typeof alloc.percentage === 'number' ? alloc.percentage : NaN;
+      if (!refId || !beneficiaryKeys.has(refId) || seenResiduaryIds.has(refId) ||
+          !Number.isInteger(pct) || pct < 1 || pct > 100) {
+        return failure('ERR_RESIDUARY_ALLOCATION_MISMATCH',
+          `Residuary allocation at index ${i} must reference a unique existing beneficiary with a whole-number percentage (1-100).`,
+          [{ field: `residuary.allocations[${i}]` }]);
+      }
+      seenResiduaryIds.add(refId);
+      residuaryTotal += pct;
+    }
+    if (residuaryTotal !== 100) {
+      return failure('ERR_RESIDUARY_ALLOCATION_MISMATCH',
+        `Residuary allocations sum to ${residuaryTotal}%, which must equal exactly 100%.`,
+        [{ field: 'residuary.allocations', total: residuaryTotal }]);
+    }
   }
 
   const explicitTrustees = resolveExplicitTrusteesForValidation(willData);

@@ -2127,7 +2127,7 @@ async function commitEvaluateLegalPhaseB(input) {
     }
 
     if (willWritePayload) {
-      const ALLOWED_WILL_DELETE_FIELDS = new Set(['trustees', 'trustees.primaryName', 'trustees.alternateName']);
+      const ALLOWED_WILL_DELETE_FIELDS = new Set(['trustees', 'trustees.primaryName', 'trustees.alternateName', 'residuary']);
       let effectiveWillWrite = willWritePayload;
       if (liveWillSource.exists && Array.isArray(deleteWillFields) && deleteWillFields.length > 0) {
         const deleteSentinel = inPkgAdminSdk &&
@@ -2144,8 +2144,8 @@ async function commitEvaluateLegalPhaseB(input) {
           if (!ALLOWED_WILL_DELETE_FIELDS.has(field)) {
             throw createErr('ERR_INVALID_DELETE_FIELD', `Deletion of field "${field}" is not permitted.`, 400);
           }
-          if (field === 'trustees') {
-            effectiveWillWrite.trustees = deleteSentinel;
+          if (field === 'trustees' || field === 'residuary') {
+            effectiveWillWrite[field] = deleteSentinel;
           } else if (field.startsWith('trustees.')) {
             if (effectiveWillWrite.trustees === deleteSentinel) continue;
             const subKey = field.slice('trustees.'.length);

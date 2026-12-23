@@ -633,6 +633,185 @@ describe('Stage 4 Draft Contract, Persistence & Cloud Synchronization', () => {
       expect(getState().trustees).toEqual({ primaryName: '', alternateName: '' });
     });
 
+    it('preserves verifiable b08bde0 snapshot hashes for stored residuary {} and { allocations: [] } (Change A regression)', () => {
+      const base = { willId: 'w1', userId: 'u1', personal: { fullName: 'Test' }, assets: [], beneficiaries: [] };
+      const hashOf = (obj) => crypto.createHash('sha256').update(canonicalizeWillSnapshot(obj), 'utf8').digest('hex');
+
+      // Exact hashes measured on b08bde0 before residuary changes — willSnapshotSerializer.cjs stays unchanged
+      expect(hashOf(base)).toBe('ab9b7f5bacb482b9aa436522d182231672b73d31cc2cad69c65c95a89274e718');
+      expect(hashOf({ ...base, residuary: {} })).toBe('3533e853143b8c875e72f772661d2dba7f49def86a3bdbca3efa849bbf636fda');
+      expect(hashOf({ ...base, residuary: { allocations: [] } })).toBe('0a358a89bfdf673760d1d606f10ba39bb682d6da9a9287acfa14dd724492f883');
+
+      // Draft serializer writes explicit residuary: { allocations: [] } and remote sync clears prior allocations
+      initUserSync(null);
+      const resFilled = serializeDraft({ ...base, residuary: { allocations: [{ beneficiaryId: 'b1', percentage: 100 }] } });
+      expect(resFilled.residuary).toEqual({ allocations: [{ beneficiaryId: 'b1', percentage: 100 }] });
+      const resEmpty = serializeDraft({ ...base, residuary: { allocations: [] } });
+      expect(resEmpty.residuary).toEqual({ allocations: [] });
+      expect(hashDraft(resEmpty)).toBe(hashDraft({ ...resEmpty, residuary: undefined }));
+
+      applyRemoteDraftUpdate({ ...resFilled, userId: 'u1', draftVersion: 2, updatedAtClient: 2000 }, getState());
+      expect(getState().residuary).toEqual({ allocations: [{ beneficiaryId: 'b1', percentage: 100 }] });
+      applyRemoteDraftUpdate({ ...resEmpty, userId: 'u1', draftVersion: 3, updatedAtClient: 3000 }, getState());
+      expect(getState().residuary).toEqual({ allocations: [] });
+    });
+
+    it.runIf(Boolean(process.env.FIRESTORE_EMULATOR_HOST))(
+      'residuary set -> absent key preserve -> explicit Clear deletes wills/{id}.residuary and matches absent hash against real Firestore Emulator',
+      async () => {
+        const { initializeFirebaseAdmin } = require('../../api/_lib/firebase.js');
+        const { createEvaluateLegalHandler } = require('../../api/evaluate-legal.js');
+        const { createTrustedServerEvidenceFixture, createTestAuthContext } = await import('../fixtures/testEvidenceFixtures.js');
+        const { db: emulatorDb } = initializeFirebaseAdmin();
+
+        const uid = `usr_res_emu_${Date.now()}`;
+        const willId = `will_res_emu_${Date.now()}`;
+        const draftRef = emulatorDb.collection('users').doc(uid).collection('drafts').doc('latest');
+        const willRef = emulatorDb.collection('wills').doc(willId);
+        const prevSigningKey = process.env.SMARTWILL_EVIDENCE_SIGNING_KEY;
+        if (!process.env.SMARTWILL_EVIDENCE_SIGNING_KEY) {
+          process.env.SMARTWILL_EVIDENCE_SIGNING_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+        }
+
+        const runEval = async (payloadWillData) => {
+          const evalHandler = createEvaluateLegalHandler({
+            db: emulatorDb,
+            verifyAuth: async () => ({ uid, email: 'res-emu@example.com' })
+          });
+          let statusCode = 200;
+          let body = null;
+          await evalHandler({
+            method: 'POST',
+            headers: {},
+            auth: { uid },
+            socket: { remoteAddress: '127.0.0.1' },
+            body: {
+              willId,
+              saveBeforeEvaluate: true,
+              willData: payloadWillData,
+              legalEvaluationContext: createTestAuthContext({ userId: uid, willId, purpose: 'LEGAL_EVALUATION' })
+            }
+          }, {
+            setHeader() {},
+            status(c) { statusCode = c; return this; },
+            json(p) { body = p; return this; },
+            end() { return this; }
+          });
+          return { statusCode, body };
+        };
+
+        try {
+          const parentsRoiEvidence = createTrustedServerEvidenceFixture({
+            userId: uid,
+            willId,
+            documentType: 'REST_OF_INDIA_DOMICILE_CERTIFICATE',
+            documentRef: 'ROI-DOM-RES-EMU',
+            issuingAuthority: 'Tahsildar Pune',
+            issueDate: '2020-01-10',
+            verifiedParties: 'Parents Narasimha Rao & Lakshmi Rao',
+            claimedStatutoryFact: 'REST_OF_INDIA_DOMICILE',
+            statutoryFactEstablished: true,
+            statutoryAttestation: {
+              attestationId: `ATT-RES-EMU-${Date.now()}`,
+              evidenceId: `ev_res_emu_${Date.now()}`,
+              statutoryFact: 'REST_OF_INDIA_DOMICILE'
+            }
+          });
+          const baseWill = {
+            userId: uid,
+            willId,
+            personal: {
+              fullName: 'Venkatesh Rao',
+              dob: '1980-05-14',
+              dateOfBirth: '1980-05-14',
+              willExecutionDate: '2026-01-15',
+              willExecutionPlace: 'Pune, Maharashtra',
+              soundMind: true,
+              gender: 'Male',
+              religion: 'Hindu',
+              pob: 'Pune, Maharashtra',
+              placeOfBirth: 'Pune, Maharashtra',
+              addressLine1: 'Flat 401, Prabhat Road',
+              addressCity: 'Pune',
+              addressState: 'Maharashtra',
+              addressPincode: '411004',
+              motherName: 'Lakshmi Rao',
+              fatherName: 'Narasimha Rao',
+              occupation: 'Engineer',
+              maritalStatus: 'MARRIED',
+              parentsPortugueseRegime: false,
+              parentsRestOfIndiaGoverned: true,
+              parentsRestOfIndiaEvidence: parentsRoiEvidence
+            },
+            assets: [{
+              id: 'ast-1',
+              type: 'Bank Account / FD',
+              desc: 'HDFC Savings',
+              ownershipPercentage: 100,
+              value: 1500000,
+              details: { bankName: 'HDFC Bank', last4: '4321' },
+              allocations: [{ beneficiaryId: 'ben-1', percentage: 100 }]
+            }],
+            beneficiaries: [
+              { id: 'ben-1', name: 'Anita Rao', relation: 'Spouse', phone: '9848011122' },
+              { id: 'ben-2', name: 'Suresh Rao', relation: 'Brother', phone: '9848011133' }
+            ],
+            debts: [],
+            hasNoEnforceableDebtsDeclared: true,
+            lifetimeGifts: [],
+            hasNoLifetimeGiftsDeclared: true,
+            collations: [],
+            hasNoCollationsDeclared: true,
+            executor: { name: 'Suresh Rao', relation: 'Brother', address: 'Pune, Maharashtra' },
+            witnesses: [
+              { name: 'Witness Alpha', address: 'Pune, Maharashtra' },
+              { name: 'Witness Beta', address: 'Mumbai, Maharashtra' }
+            ]
+          };
+
+          // 1. Set 60/40 residuary -> persisted
+          const setRes = await runEval({
+            ...baseWill,
+            residuary: { allocations: [{ beneficiaryId: 'ben-1', percentage: 60 }, { beneficiaryId: 'ben-2', percentage: 40 }] }
+          });
+          expect(setRes.statusCode).toBe(200);
+          expect(setRes.body.blockerCode).not.toBe('ERR_RESIDUARY_ALLOCATION_REQUIRED');
+          expect((await willRef.get()).data().residuary).toEqual({
+            allocations: [{ beneficiaryId: 'ben-1', percentage: 60 }, { beneficiaryId: 'ben-2', percentage: 40 }]
+          });
+
+          // 2. Absent residuary key (old tab) preserves stored residuary
+          const absentRes = await runEval({ ...baseWill });
+          expect(absentRes.statusCode).toBe(200);
+          expect((await willRef.get()).data().residuary).toEqual({
+            allocations: [{ beneficiaryId: 'ben-1', percentage: 60 }, { beneficiaryId: 'ben-2', percentage: 40 }]
+          });
+
+          // 3. Explicit Clear ({ allocations: [] }) deletes wills/{id}.residuary, removes from updatedRecord,
+          //    and returned snapshotHash matches stored doc AND equals absent-residuary hash
+          const clearRes = await runEval({ ...baseWill, residuary: { allocations: [] } });
+          expect(clearRes.statusCode).toBe(200);
+          expect(clearRes.body.canGenerateWill).toBe(false);
+          expect(clearRes.body.blockerCode).toBe('ERR_RESIDUARY_ALLOCATION_REQUIRED');
+          const willAfterClear = (await willRef.get()).data();
+          expect(Object.prototype.hasOwnProperty.call(willAfterClear, 'residuary')).toBe(false);
+          const expectedAbsentHash = crypto.createHash('sha256').update(canonicalizeWillSnapshot(baseWill), 'utf8').digest('hex');
+          const storedHash = crypto.createHash('sha256').update(canonicalizeWillSnapshot({ ...willAfterClear, willId, userId: uid }), 'utf8').digest('hex');
+          expect(clearRes.body.snapshotHash).toBe(storedHash);
+          expect(clearRes.body.snapshotHash).toBe(expectedAbsentHash);
+          expect((await draftRef.get()).data().residuary).toEqual({ allocations: [] });
+        } finally {
+          if (prevSigningKey === undefined) delete process.env.SMARTWILL_EVIDENCE_SIGNING_KEY;
+          else process.env.SMARTWILL_EVIDENCE_SIGNING_KEY = prevSigningKey;
+          const evalsSnap = await willRef.collection('evaluations').get().catch(() => ({ docs: [] }));
+          for (const d of evalsSnap.docs) await d.ref.delete().catch(() => {});
+          await willRef.delete().catch(() => {});
+          await draftRef.delete().catch(() => {});
+        }
+      },
+      25000
+    );
+
     it.runIf(Boolean(process.env.FIRESTORE_EMULATOR_HOST))(
       'trustees set -> clear -> sync -> evaluate deletes wills/{id}.trustees and preserves hash parity against real Firestore Emulator',
       async () => {

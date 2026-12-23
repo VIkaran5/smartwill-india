@@ -123,6 +123,7 @@ test.describe('SmartWill India — Full End-to-End Smoke Test & PDF Generation',
     for (let i = 0; i < cardCount; i++) {
       await splitButtons.nth(i).click();
     }
+    await page.click('#btnResiduarySplitEqual');
     await page.click('#nextBtn');
     await expect(page.locator('#step5')).toHaveClass(/active/);
 

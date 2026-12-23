@@ -766,7 +766,39 @@ describe('Stage 4 WP4 Revision 2: Non-Goa Minor Bequest & Trustee Readiness Safe
     });
     const res2 = validateNonGoaExecutionReadiness(minorSoleNoResiduary, evalOpts);
     expect(res2.isValid).toBe(false);
-    expect(res2.subCode).toBe('ERR_RESIDUARY_RECIPIENT_MISSING');
+    expect(res2.subCode).toBe('ERR_RESIDUARY_ALLOCATION_REQUIRED');
+  });
+
+  it('NR-07: Enforces explicit whole-number 1-100 residuary allocations summing to exactly 100% for unique beneficiaries', () => {
+    for (const badResiduary of [
+      undefined,
+      {},
+      { allocations: [] }
+    ]) {
+      const will = createNonGoaReadinessFixture({ residuary: badResiduary });
+      const res = validateNonGoaExecutionReadiness(will, evalOpts);
+      expect(res.isValid).toBe(false);
+      expect(res.subCode).toBe('ERR_RESIDUARY_ALLOCATION_REQUIRED');
+    }
+
+    for (const badAllocs of [
+      [{ beneficiaryId: 'ben-1', percentage: 80 }],
+      [{ beneficiaryId: 'ben-1', percentage: 120 }],
+      [{ beneficiaryId: 'ben-1', percentage: 50 }, { beneficiaryId: 'ben-1', percentage: 50 }],
+      [{ beneficiaryId: 'ben-1', percentage: 99.5 }, { beneficiaryId: 'ben-2', percentage: 0.5 }],
+      [{ beneficiaryId: 'unknown', percentage: 100 }]
+    ]) {
+      const will = createNonGoaReadinessFixture({
+        beneficiaries: [
+          { id: 'ben-1', name: 'Anita Rao', relation: 'Spouse' },
+          { id: 'ben-2', name: 'Suresh Rao', relation: 'Brother' }
+        ],
+        residuary: { allocations: badAllocs }
+      });
+      const res = validateNonGoaExecutionReadiness(will, evalOpts);
+      expect(res.isValid).toBe(false);
+      expect(res.subCode).toBe('ERR_RESIDUARY_ALLOCATION_MISMATCH');
+    }
   });
 
   it('NR-05: Rejects missing, alternate-only, placeholder, minor-recipient, and duplicate primary/alternate trustees; allows explicitly typed Executor/Spouse', () => {

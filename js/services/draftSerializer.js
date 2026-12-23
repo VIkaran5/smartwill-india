@@ -294,7 +294,14 @@ export function serializeDraft(state) {
   const cleanMatrimonial = isPlainRecord(state.matrimonial) ? sanitizePlainValue(state.matrimonial) : undefined;
   const cleanAssetInventoryDeclaration = isPlainRecord(state.assetInventoryDeclaration)
     ? sanitizePlainValue(state.assetInventoryDeclaration) : undefined;
-  const cleanResiduary = isPlainRecord(state.residuary) ? sanitizePlainValue(state.residuary) : undefined;
+  const cleanResiduary = {
+    allocations: Array.isArray(state.residuary?.allocations)
+      ? state.residuary.allocations.map(item => ({
+          beneficiaryId: item.beneficiaryId,
+          percentage: item.percentage
+        }))
+      : []
+  };
   const cleanWitnesses = Array.isArray(state.witnesses)
     ? state.witnesses.filter(isPlainRecord).map(item => sanitizePlainValue(item)).filter(Boolean)
     : undefined;
@@ -321,7 +328,7 @@ export function serializeDraft(state) {
     hasNoEnforceableDebtsDeclared: state.hasNoEnforceableDebtsDeclared ?? null,
     lifetimeGifts: cleanLifetimeGifts,
     hasNoLifetimeGiftsDeclared: state.hasNoLifetimeGiftsDeclared ?? null,
-    ...(cleanResiduary !== undefined ? { residuary: cleanResiduary } : {}),
+    residuary: cleanResiduary,
     trustees: cleanTrustees,
     executor: cleanExecutor,
     ...(cleanWitnesses !== undefined ? { witnesses: cleanWitnesses } : {}),
@@ -351,7 +358,10 @@ export function hashDraft(payload) {
   if (payload.hasNoEnforceableDebtsDeclared !== undefined) hashPayload.nd = payload.hasNoEnforceableDebtsDeclared;
   if (payload.lifetimeGifts !== undefined) hashPayload.g = payload.lifetimeGifts;
   if (payload.hasNoLifetimeGiftsDeclared !== undefined) hashPayload.ng = payload.hasNoLifetimeGiftsDeclared;
-  if (payload.residuary !== undefined) hashPayload.r = payload.residuary;
+  if (payload.residuary && typeof payload.residuary === 'object' &&
+      Array.isArray(payload.residuary.allocations) && payload.residuary.allocations.length > 0) {
+    hashPayload.r = payload.residuary;
+  }
   // Empty/whitespace-only trustee fields are treated as absent so clearing or
   // storing explicit empty strings leaves the draft hash unchanged.
   if (payload.trustees && typeof payload.trustees === 'object' && !Array.isArray(payload.trustees)) {

@@ -76,7 +76,11 @@ function buildRemoteStatePatch(migratedRemote, { userId, targetStep, updatedAtCl
     ...(includeEmptyFamilyDefaults
       ? { hasNoLifetimeGiftsDeclared: migratedRemote.hasNoLifetimeGiftsDeclared ?? null }
       : (migratedRemote.hasNoLifetimeGiftsDeclared !== undefined ? { hasNoLifetimeGiftsDeclared: migratedRemote.hasNoLifetimeGiftsDeclared } : {})),
-    ...(isPlainRecord(migratedRemote.residuary) ? { residuary: migratedRemote.residuary } : {}),
+    residuary: {
+      allocations: (isPlainRecord(migratedRemote.residuary) && Array.isArray(migratedRemote.residuary.allocations))
+        ? migratedRemote.residuary.allocations
+        : []
+    },
     ...(Array.isArray(migratedRemote.witnesses) ? { witnesses: migratedRemote.witnesses } : {}),
     ...(typeof migratedRemote.notes === 'string' ? { notes: migratedRemote.notes } : {}),
     ...(typeof migratedRemote.declarationAccepted === 'boolean' ? { declarationAccepted: migratedRemote.declarationAccepted } : {}),

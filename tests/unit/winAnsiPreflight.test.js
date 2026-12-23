@@ -1342,7 +1342,8 @@ describe('Stage 3 — Client Preflight UX, Server Blocker Rendering & Automated 
           allocations: [{ beneficiaryId: 'b1', percentage: 100 }]
         }
       ],
-      beneficiaries: [{ id: 'b1', name: 'Kevin Fernandes', relation: 'Son' }]
+      beneficiaries: [{ id: 'b1', name: 'Kevin Fernandes', relation: 'Son' }],
+      residuary: { allocations: [{ beneficiaryId: 'b1', percentage: 100 }] }
     };
     expect(validateDraftForPdfIssuance(validLenient)).toEqual({ ok: true });
 
@@ -1359,7 +1360,8 @@ describe('Stage 3 — Client Preflight UX, Server Blocker Rendering & Automated 
           allocations: [{ beneficiaryId: 'b1', percentage: 100 }]
         }
       ],
-      beneficiaries: [{ id: 'b1', name: 'डॉ. राम', relation: 'Son' }]
+      beneficiaries: [{ id: 'b1', name: 'डॉ. राम', relation: 'Son' }],
+      residuary: { allocations: [{ beneficiaryId: 'b1', percentage: 100 }] }
     };
     const result = validateDraftForPdfIssuance(multiBad);
     expect(result.ok).toBe(false);

@@ -108,6 +108,9 @@ describe('Stage 4 WP4.3: Statutory Isolation & Template Separation', () => {
       beneficiaries: [
         { id: 1, name: 'Ananya Singhania', relation: 'Daughter', idType: 'PAN Card', idDigits: '112A' }
       ],
+      residuary: {
+        allocations: [{ beneficiaryId: 1, percentage: 100 }]
+      },
       executor: {
         name: 'Arun Mehra',
         relation: 'Trusted Friend'

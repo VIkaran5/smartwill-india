@@ -4117,6 +4117,49 @@ describe('Stage 4 WP4.2-C: Backend PDF Generation Endpoint (Unit Tests)', () => 
       expect(evalResClear.body.blockerCode).toBe('ERR_TESTAMENTARY_TRUSTEE_REQUIRED');
       expect(Object.prototype.hasOwnProperty.call(db._store.wills.get(minorWillId), 'trustees')).toBe(false);
       expect(evalResClear.body.snapshotHash).toBe(noTrusteeHash);
+
+      // Step 5 (Missing residuary fail-closed at /api/generate-pdf): forged eval without residuary consumes 0 JTI
+      const noResiduaryWill = JSON.parse(JSON.stringify(willWithTrustees));
+      delete noResiduaryWill.residuary;
+      db._store.wills.set(minorWillId, noResiduaryWill);
+      const noResHash = crypto.createHash('sha256').update(canonicalizeWillSnapshot(noResiduaryWill), 'utf8').digest('hex');
+      const noResEvalId = 'eval_forged_no_residuary_01';
+      const noResToken = await issuePdfIssuanceToken({
+        auth: { uid: minorUid },
+        willId: minorWillId,
+        orderId: minorOrderId,
+        db,
+        snapshotHash: noResHash,
+        jurisdictionStatus: 'GOA_NOT_APPLICABLE',
+        canGenerateWill: true,
+        evaluationId: noResEvalId
+      });
+      db._store.evaluations.set(noResEvalId, {
+        evaluationId: noResEvalId,
+        userId: minorUid,
+        willId: minorWillId,
+        orderId: minorOrderId,
+        snapshotHash: noResHash,
+        jurisdictionStatus: 'GOA_NOT_APPLICABLE',
+        personalLaw: evalResOk.body.personalLaw,
+        canGenerateWill: true,
+        isProvisional: false,
+        audit: { isExecutionReady: true, blockers: [] }
+      });
+      const { req: pdfReqNoRes, res: pdfResNoRes } = createMockReqRes('POST', {}, {
+        orderId: minorOrderId,
+        willId: minorWillId,
+        snapshotHash: noResHash,
+        pdfIssuanceToken: noResToken,
+        language: 'en'
+      }, { uid: minorUid });
+      await pdfHandler(pdfReqNoRes, pdfResNoRes);
+      expect(pdfResNoRes.statusCode).toBe(403);
+      expect(pdfResNoRes.body.code).toBe('ERR_EXECUTION_READINESS_FAILED');
+      expect(pdfResNoRes.body.subCode).toBe('ERR_RESIDUARY_ALLOCATION_REQUIRED');
+      expect(pdfResNoRes.pdfBuffer).toBeNull();
+      const noResJti = noResToken.claims.jti;
+      expect(db._store.issuances.has(`${minorWillId}_${noResJti}`) || db._store.issuances.has(noResJti)).toBe(false);
     });
   });
 });

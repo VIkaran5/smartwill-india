@@ -749,8 +749,21 @@ export function removeBeneficiary(id, userConfirmed = undefined) {
       : { ...asset, allocations: nextAllocations };
   });
 
-  // One store dispatch updates beneficiary and allocation collections together.
-  updateState({ beneficiaries, assets: nextAssets });
+  const currentResAllocs = Array.isArray(state.residuary?.allocations) ? state.residuary.allocations : null;
+  const nextResiduary = currentResAllocs
+    ? {
+        allocations: currentResAllocs.filter(allocation =>
+          normalizeBeneficiaryId(allocation?.beneficiaryId) !== targetId
+        )
+      }
+    : undefined;
+
+  // One store dispatch updates beneficiary, asset allocation, and residuary collections together.
+  updateState({
+    beneficiaries,
+    assets: nextAssets,
+    ...(nextResiduary !== undefined ? { residuary: nextResiduary } : {})
+  });
   renderBeneficiaries();
   return true;
 }

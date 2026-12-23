@@ -101,6 +101,13 @@ function buildDraftMirrorTrustees(normalizedTrustees) {
   };
 }
 
+function isResiduaryEmptyObject(rawResiduary) {
+  if (rawResiduary === null || rawResiduary === undefined) return true;
+  if (typeof rawResiduary !== 'object' || Array.isArray(rawResiduary)) return false;
+  if (Object.keys(rawResiduary).length === 0) return true;
+  return Array.isArray(rawResiduary.allocations) && rawResiduary.allocations.length === 0;
+}
+
 function sanitizeWillData(data = {}) {
   const sanitized = {};
   for (const field of EDITABLE_WILL_FIELDS) {
@@ -207,6 +214,12 @@ function createEvaluateLegalHandler({
         typeof callerWillData === 'object' &&
         !Array.isArray(callerWillData) &&
         Object.prototype.hasOwnProperty.call(callerWillData, 'trustees')
+      );
+      const callerProvidedResiduaryKey = Boolean(
+        callerWillData &&
+        typeof callerWillData === 'object' &&
+        !Array.isArray(callerWillData) &&
+        Object.prototype.hasOwnProperty.call(callerWillData, 'residuary')
       );
       if (callerWillData !== undefined && callerWillData !== null) {
         if (typeof callerWillData !== 'object' || Array.isArray(callerWillData)) {
@@ -414,6 +427,29 @@ function createEvaluateLegalHandler({
             } else {
               delete updatedRecord.trustees;
               delete draftMirrorPayload.trustees;
+            }
+          }
+          if (callerProvidedResiduaryKey) {
+            if (isResiduaryEmptyObject(callerWillData.residuary)) {
+              // Change E & item 1: remove residuary from updatedRecord AND delete wills/{id}.residuary
+              delete updatedRecord.residuary;
+              draftMirrorPayload.residuary = { allocations: [] };
+              if (phaseASource.willSource.exists && phaseASource.willSource.persistedData &&
+                  Object.prototype.hasOwnProperty.call(phaseASource.willSource.persistedData, 'residuary')) {
+                deleteWillFields.push('residuary');
+              }
+            } else {
+              updatedRecord.residuary = sanitizedUpdates.residuary;
+              draftMirrorPayload.residuary = sanitizedUpdates.residuary;
+            }
+          } else {
+            // Absent residuary key (e.g. old open tab) preserves stored residuary
+            if (phaseASource.willSource.exists && phaseASource.willSource.persistedData &&
+                Object.prototype.hasOwnProperty.call(phaseASource.willSource.persistedData, 'residuary')) {
+              updatedRecord.residuary = phaseASource.willSource.persistedData.residuary;
+              draftMirrorPayload.residuary = phaseASource.willSource.persistedData.residuary;
+            } else {
+              delete draftMirrorPayload.residuary;
             }
           }
           willWritePayload = updatedRecord;

@@ -147,6 +147,20 @@ export function prepareWillDataForEvaluation(rawWillData) {
     });
   }
 
+  // Preserve explicit residuary key (including empty allocations array on Clear)
+  // so server distinguishes explicit Clear from omitted legacy payloads.
+  if (Object.prototype.hasOwnProperty.call(rawWillData, 'residuary')) {
+    const rawRes = rawWillData.residuary;
+    const isResObj = rawRes && typeof rawRes === 'object' && !Array.isArray(rawRes);
+    prepared.residuary = {
+      allocations: isResObj && Array.isArray(rawRes.allocations)
+        ? rawRes.allocations.map(item => (item && typeof item === 'object'
+            ? { beneficiaryId: item.beneficiaryId, percentage: item.percentage }
+            : item))
+        : []
+    };
+  }
+
   // Preserve explicit trustees key (with empty strings when cleared) so the server
   // distinguishes user clears from omitted legacy payloads (Item 3).
   if (Object.prototype.hasOwnProperty.call(rawWillData, 'trustees')) {
@@ -189,7 +203,9 @@ function computeEvaluationPayloadDigest(willData, orderId = null) {
     collations: willData.collations || null,
     hasNoCollationsDeclared: willData.hasNoCollationsDeclared ?? null,
     beneficiaries: willData.beneficiaries || null,
-    residuary: willData.residuary || null,
+    residuary: (willData.residuary && Array.isArray(willData.residuary.allocations) && willData.residuary.allocations.length > 0)
+      ? willData.residuary
+      : null,
     trustees: normalizeTrusteesForDigest(willData.trustees),
     executor: willData.executor || null,
     witnesses: willData.witnesses || null,

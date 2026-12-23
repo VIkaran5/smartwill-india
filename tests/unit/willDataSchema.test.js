@@ -177,6 +177,23 @@ describe('willDataPayloadSchema — family representation contract', () => {
     const parsedAlias = validateWillDataPayload({ trustee: { primaryName: 'Legacy Alias' } });
     expect(parsedAlias.trustee).toBeUndefined();
   });
+
+  it('validates residuary shape only (Change B): permits partial/non-100/duplicate/unknown beneficiaryId and rejects malformed shapes', () => {
+    expect(validateWillDataPayload({ residuary: {} }).residuary).toEqual({});
+    expect(validateWillDataPayload({ residuary: { allocations: [] } }).residuary).toEqual({ allocations: [] });
+    expect(validateWillDataPayload({
+      residuary: { allocations: [{ beneficiaryId: 'unknown', percentage: 80 }] },
+      beneficiaries: [{ id: 'ben-1', name: 'Anita' }]
+    }).residuary).toEqual({ allocations: [{ beneficiaryId: 'unknown', percentage: 80 }] });
+    expect(validateWillDataPayload({
+      residuary: { allocations: [{ beneficiaryId: 'ben-1', percentage: 50 }, { beneficiaryId: 'ben-1', percentage: 50 }] }
+    }).residuary.allocations).toHaveLength(2);
+
+    expect(validateWillDataPayload({ residuary: { extra: true } }).residuary).toEqual({ extra: true });
+    expect(() => validateWillDataPayload({ residuary: { allocations: [{ beneficiaryId: 'ben-1', percentage: '50' }] } })).toThrow();
+    expect(() => validateWillDataPayload({ residuary: { allocations: [{ beneficiaryId: 'ben-1', percentage: 50, extra: 1 }] } })).toThrow();
+    expect(() => validateWillDataPayload({ residuary: 'bad' })).toThrow();
+  });
 });
 
 describe('willDataPayloadSchema — prototype pollution defense', () => {

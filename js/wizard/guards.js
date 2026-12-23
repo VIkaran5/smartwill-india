@@ -1029,6 +1029,27 @@ export const STEP_GUARDS = {
       const result = validateAllocationRows(asset, index, beneficiariesById);
       if (!result.ok) return result;
     }
+
+    const evalJur = domainState?.legalEvaluation?.jurisdiction?.status
+      || domainState?.legalEvaluation?.jurisdictionStatus
+      || domainState?.jurisdictionStatus
+      || null;
+    const isGoaDraft = evalJur === 'GOA_APPLICABLE' ||
+      (evalJur !== 'GOA_NOT_APPLICABLE' && String(domainState?.personal?.addressState || domainState?.testator?.addressState || '').trim().toLowerCase() === 'goa');
+    if (!isGoaDraft) {
+      const resAllocs = domainState?.residuary?.allocations;
+      if (!Array.isArray(resAllocs) || resAllocs.length === 0) {
+        return {
+          ok: false,
+          code: GUARD_ERROR_CODES.ALLOCATION_INCOMPLETE,
+          field: 'residuary.allocations'
+        };
+      }
+      const resResult = validateAllocationRows({ allocations: resAllocs }, -1, beneficiariesById);
+      if (!resResult.ok) {
+        return { ...resResult, field: 'residuary.allocations' };
+      }
+    }
     return { ok: true };
   },
 

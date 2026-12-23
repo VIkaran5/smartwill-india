@@ -1394,7 +1394,13 @@ describe('Wizard Step Validation Guards (Pure Logic)', () => {
               { beneficiaryId: 2, percentage: 40 }
             ]
           }
-        ]
+        ],
+        residuary: {
+          allocations: [
+            { beneficiaryId: 1, percentage: 60 },
+            { beneficiaryId: 2, percentage: 40 }
+          ]
+        }
       });
       expect(result.ok).toBe(true);
     });

@@ -219,6 +219,32 @@ export function renderSummary() {
     });
   }
 
+  const resAllocs = Array.isArray(state.residuary?.allocations)
+    ? state.residuary.allocations.filter(al => Number(al?.percentage) > 0)
+    : [];
+  if (!isGoaTrusteeCardHidden(state) && resAllocs.length > 0) {
+    const shareLabel = (t('summary.share') && t('summary.share') !== 'summary.share') ? t('summary.share') : 'Share';
+    html += `
+      <div style="margin-bottom: 12px; padding: 10px 14px; background: rgba(0,0,0,0.02); border-left: 3px solid var(--accent-gold, #f59e0b); border-radius: 6px;">
+        <div style="font-weight: 700; color: var(--text-main); margin-bottom: 6px;">${t('summary.residuary') || '📜 Residuary Estate (Remaining / Unlisted Assets)'}</div>
+        <ul style="margin: 0; padding: 0; list-style: none;">
+    `;
+    resAllocs.forEach(al => {
+      const ben = beneficiaries.find(b => String(b.id) === String(al.beneficiaryId));
+      const benName = ben ? `${ben.name || 'Beneficiary'} (${ben.relation || ''})` : `Beneficiary #${al.beneficiaryId}`;
+      html += `
+          <li style="display:flex; justify-content:space-between; align-items:center; padding:5px 0; border-bottom:1px dashed var(--border-light, rgba(0,0,0,0.08));">
+            <span>👤 ${escapeHTML(benName)}</span>
+            <span style="background:rgba(245, 158, 11, 0.12); color:#b45309; font-weight:700; padding:2px 10px; border-radius:999px; font-size:0.85rem; border:1px solid rgba(245, 158, 11, 0.3);">${escapeHTML(al.percentage)}% ${shareLabel}</span>
+          </li>
+      `;
+    });
+    html += `
+        </ul>
+      </div>
+    `;
+  }
+
   html += `
     </div>
 

@@ -162,7 +162,27 @@ function validateAllocationRows(rows, beneficiaries) {
  */
 function resolveExplicitResiduaryAllocations(residuary, beneficiaries) {
   if (!residuary || typeof residuary !== 'object' || !Array.isArray(residuary.allocations)) return null;
-  return validateAllocationRows(residuary.allocations, beneficiaries);
+  const items = validateAllocationRows(residuary.allocations, beneficiaries);
+  if (!items || items.length === 0) return null;
+  let total = 0;
+  for (const item of items) {
+    if (!Number.isInteger(item.percentage) || item.percentage < 1 || item.percentage > 100) {
+      return null;
+    }
+    total += item.percentage;
+  }
+  return total === 100 ? items : null;
+}
+
+function validateEnglishResiduaryRequirement(willData = {}) {
+  const beneficiaries = Array.isArray(willData?.beneficiaries) ? willData.beneficiaries : [];
+  const resolved = resolveExplicitResiduaryAllocations(willData?.residuary, beneficiaries);
+  if (!resolved || resolved.length === 0) {
+    throw new Error(
+      'ERR_RESIDUARY_ALLOCATION_REQUIRED: Explicit residuary estate allocations totaling exactly 100% (whole numbers 1-100 for unique beneficiaries) are required before English Will PDF generation.'
+    );
+  }
+  return resolved;
 }
 
 /**
@@ -346,6 +366,7 @@ export function validateEnglishWillJurisdiction(willData = {}, authContextOrOpti
  * Builds the declarative block hierarchy for an English / Rest-of-India Will.
  */
 export function buildEnglishWillBlockTree(willData = {}, doc, config) {
+  validateEnglishResiduaryRequirement(willData);
   validateEnglishMinorTrusteeRequirement(willData);
   const blockTree = [];
   const p = willData.personal || {};
@@ -754,15 +775,15 @@ export function buildEnglishWillBlockTree(willData = {}, doc, config) {
   const sec7Blocks = [];
   sec7Blocks.push(createSectionHeader("SECTION VII", "RESIDUARY ESTATE & TRUSTEESHIP CLAUSE", 25));
 
-  const resolvedResiduary = resolveExplicitResiduaryAllocations(willData.residuary, beneficiaries);
-  if (resolvedResiduary && resolvedResiduary.length === 1) {
+  const resolvedResiduary = validateEnglishResiduaryRequirement(willData);
+  if (resolvedResiduary.length === 1) {
     const soleRes = resolvedResiduary[0];
     const soleLabel = formatBeneficiaryLabel(soleRes.beneficiary);
     sec7Blocks.push(new TextBlock(
       `Any other property, asset, claim, refund, dividend, or investment belonging to me at my demise not specifically detailed in this Will (comprising my entire residuary estate) shall devolve 100% upon my expressly designated residuary beneficiary, ${soleLabel}, to the complete exclusion of partial intestacy.`,
       { fontSize: 8.2, lineHeight: 3.8, spacingAfter: 3 }
     ));
-  } else if (resolvedResiduary && resolvedResiduary.length > 1) {
+  } else {
     sec7Blocks.push(new TextBlock(
       "Any other property, asset, claim, refund, dividend, or investment belonging to me at my demise not specifically detailed in this Will (comprising my entire residuary estate) shall devolve strictly in the express percentages specified below, to the complete exclusion of partial intestacy:",
       { fontSize: 8.2, lineHeight: 3.8, spacingAfter: 1.5 }
@@ -773,11 +794,6 @@ export function buildEnglishWillBlockTree(willData = {}, doc, config) {
         { fontSize: 7.8, lineHeight: 3.5, indent: 3, spacingAfter: 1.0 }
       ));
     });
-  } else {
-    sec7Blocks.push(new TextBlock(
-      "[RESIDUARY ALLOCATION NOT SPECIFIED]: Any other property, asset, claim, refund, dividend, or investment belonging to me at my demise not specifically detailed in this Will lacks a validly specified residuary allocation in this draft. Residuary estate distribution requires express testator instructions and legal verification before execution.",
-      { fontSize: 8.2, lineHeight: 3.8, spacingAfter: 3 }
-    ));
   }
 
   // Anti-lapse & Survivorship
@@ -961,8 +977,9 @@ export async function generateEnglishWillPDFDynamic(willData = {}, authContextOr
     ...(serverCtx ? { authenticatedServerContext: serverCtx } : {})
   };
 
-  // 1. Mandatory fail-closed pre-flight jurisdiction & minor-trustee validation
+  // 1. Mandatory fail-closed pre-flight jurisdiction, residuary & minor-trustee validation
   validateEnglishWillJurisdiction(renderData, serverCtx);
+  validateEnglishResiduaryRequirement(renderData);
   validateEnglishMinorTrusteeRequirement(renderData);
 
   const p = renderData.personal || {};

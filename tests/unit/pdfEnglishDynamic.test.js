@@ -118,6 +118,9 @@ describe('Stage 4.2C: Dynamic English Will PDF Generator (Phase 1)', () => {
         { id: 1, name: 'Sunita Singhania', relation: 'Spouse', idType: 'PAN Card', idDigits: '991A' },
         { id: 2, name: 'Aarav Singhania', relation: 'Son', idType: 'Aadhaar', idDigits: '1122' }
       ],
+      residuary: {
+        allocations: [{ beneficiaryId: 1, percentage: 100 }]
+      },
       assets: [
         {
           id: 'asset-1',
@@ -791,34 +794,35 @@ describe('Stage 4.2C: Dynamic English Will PDF Generator (Phase 1)', () => {
     expect(allText).not.toContain('Indian Trusts Act');
   });
 
-  it('43. does not invent equal or sole residuary distribution when residuary allocations are missing or invalid', async () => {
-    // Case A: Multiple beneficiaries with omitted residuary allocations
-    const missingMulti = createStandardWillFixture();
-    const resMissingMulti = (await captureRenderedTexts(missingMulti)).capturedTexts.join(' ');
-    expect(resMissingMulti).toContain('[RESIDUARY ALLOCATION NOT SPECIFIED]');
-    expect(resMissingMulti).not.toContain('in equal shares');
+  it('43. throws ERR_RESIDUARY_ALLOCATION_REQUIRED instead of printing NOT SPECIFIED when residuary allocations are missing or invalid', async () => {
+    // Case A: Multiple beneficiaries with omitted, {}, or [] residuary allocations
+    for (const badRes of [undefined, {}, { allocations: [] }]) {
+      const missingMulti = createStandardWillFixture();
+      if (badRes === undefined) delete missingMulti.residuary;
+      else missingMulti.residuary = badRes;
+      expect(() => buildEnglishWillBlockTree(missingMulti)).toThrow(/ERR_RESIDUARY_ALLOCATION_REQUIRED/);
+      await expect(generateEnglishWillPDFDynamic(missingMulti)).rejects.toThrow(/ERR_RESIDUARY_ALLOCATION_REQUIRED/);
+    }
 
     // Case B: Single beneficiary with omitted residuary allocations (must NOT auto-award residue)
     const missingSole = createStandardWillFixture();
     missingSole.beneficiaries = [missingSole.beneficiaries[0]];
     missingSole.assets = [missingSole.assets[0]];
-    const resMissingSole = (await captureRenderedTexts(missingSole)).capturedTexts.join(' ');
-    expect(resMissingSole).toContain('[RESIDUARY ALLOCATION NOT SPECIFIED]');
-    expect(resMissingSole).not.toContain('sole designated beneficiary');
-    expect(resMissingSole).not.toContain('in equal shares');
+    delete missingSole.residuary;
+    expect(() => buildEnglishWillBlockTree(missingSole)).toThrow(/ERR_RESIDUARY_ALLOCATION_REQUIRED/);
+    await expect(generateEnglishWillPDFDynamic(missingSole)).rejects.toThrow(/ERR_RESIDUARY_ALLOCATION_REQUIRED/);
 
-    // Case C: Invalid residuary allocations (80% sum, duplicate beneficiary, unknown beneficiary)
+    // Case C: Invalid residuary allocations (80% sum, duplicate, fractional, unknown beneficiary)
     for (const badAllocs of [
       [{ beneficiaryId: 1, percentage: 80 }],
       [{ beneficiaryId: 1, percentage: 50 }, { beneficiaryId: 1, percentage: 50 }],
+      [{ beneficiaryId: 1, percentage: 50.5 }, { beneficiaryId: 2, percentage: 49.5 }],
       [{ beneficiaryId: 999, percentage: 100 }]
     ]) {
       const invalidRes = createStandardWillFixture();
       invalidRes.residuary = { allocations: badAllocs };
-      const allText = (await captureRenderedTexts(invalidRes)).capturedTexts.join(' ');
-      expect(allText).toContain('[RESIDUARY ALLOCATION NOT SPECIFIED]');
-      expect(allText).not.toContain('80% share of the residuary estate');
-      expect(allText).not.toContain('in equal shares');
+      expect(() => buildEnglishWillBlockTree(invalidRes)).toThrow(/ERR_RESIDUARY_ALLOCATION_REQUIRED/);
+      await expect(generateEnglishWillPDFDynamic(invalidRes)).rejects.toThrow(/ERR_RESIDUARY_ALLOCATION_REQUIRED/);
     }
   });
 

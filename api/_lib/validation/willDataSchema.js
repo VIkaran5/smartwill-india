@@ -111,6 +111,19 @@ const spouseDetailsSchema = recordSchema.refine(
   { message: 'spouseDetails must be a plain object.' }
 );
 
+const residuaryAllocationItemSchema = z.object({
+  beneficiaryId: z.union([z.string().min(1).max(100), z.number().finite()]).transform(value => String(value)),
+  percentage: z.number().finite()
+}).strict();
+
+// Shape-only schema (Change B): totals, whole-number 1-100, duplicates, and
+// beneficiary existence are enforced in executionReadinessValidator so old or
+// partial drafts are not rejected with HTTP 400 at ingress. Uses .passthrough()
+// so legacy fields (e.g. residuary.beneficiaries) on stored Wills stay accepted.
+const residuarySchema = z.object({
+  allocations: z.array(residuaryAllocationItemSchema).max(100).optional()
+}).passthrough();
+
 const trusteesSchema = z.object({
   primaryName: optionalCleanText(200),
   alternateName: optionalCleanText(200)
@@ -134,7 +147,7 @@ const willDataPayloadSchema = z.object({
   collations: z.array(collationItemSchema).optional(),
   hasNoCollationsDeclared: z.boolean().nullable().optional(),
   beneficiaries: z.array(beneficiaryRecordSchema).optional(),
-  residuary: recordSchema.optional(),
+  residuary: residuarySchema.optional(),
   trustees: trusteesSchema.optional(),
   executor: recordSchema.optional(),
   witnesses: z.array(recordSchema).optional(),

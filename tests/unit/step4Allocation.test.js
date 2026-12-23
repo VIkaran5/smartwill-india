@@ -32,6 +32,12 @@ function validState(overrides = {}) {
   return {
     beneficiaries: structuredClone(validBeneficiaries),
     assets: [structuredClone(validAsset)],
+    residuary: {
+      allocations: [
+        { beneficiaryId: 1, percentage: 60 },
+        { beneficiaryId: 2, percentage: 40 }
+      ]
+    },
     ...overrides
   };
 }

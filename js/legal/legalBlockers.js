@@ -195,10 +195,14 @@ export function runPreFlightLegalBlockerAudit(willData = {}, trustedServerContex
   }
 
   // Gate 6: Residuary Allocation Verification (100% Check)
-  const resCheck = validateResiduaryAllocations(willData);
+  const isNonGoaResiduary = jur.status === JURISDICTION_STATUS.GOA_NOT_APPLICABLE;
+  const resCheck = validateResiduaryAllocations(willData, { isGoa: !isNonGoaResiduary });
   if (!resCheck.isValid) {
+    const isMissingRequired = isNonGoaResiduary &&
+      resCheck.blockers[0] &&
+      resCheck.blockers[0].startsWith('ERR_RESIDUARY_ALLOCATION_REQUIRED');
     blockers.push({
-      code: "ERR_RESIDUARY_MISMATCH",
+      code: isMissingRequired ? "ERR_RESIDUARY_ALLOCATION_REQUIRED" : "ERR_RESIDUARY_MISMATCH",
       page: "Page 6",
       clause: "Section VII — Residuary Estate Clause",
       errorDescription: resCheck.blockers[0] || "Total residuary allocations do not equal 100%.",

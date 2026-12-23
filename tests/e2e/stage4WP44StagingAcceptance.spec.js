@@ -586,7 +586,8 @@ test.describe('SmartWill India — Stage 4 WP4.4 Staging Acceptance Suite', () =
           authenticatedServerContext: testAuthContext
         },
         assets: validNonGoaAssets,
-        beneficiaries: validNonGoaBeneficiaries
+        beneficiaries: validNonGoaBeneficiaries,
+        residuary: { allocations: [{ beneficiaryId: 'b1', percentage: 100 }] }
       };
 
       updateState(nonGoaWillData);

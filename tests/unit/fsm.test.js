@@ -40,6 +40,7 @@ describe('Pure Finite State Machine (FSM Engine)', () => {
         allocations: [{ beneficiaryId: 1, percentage: 100 }]
       }
     ],
+    residuary: { allocations: [{ beneficiaryId: 1, percentage: 100 }] },
     declarationAccepted: true
   };
 

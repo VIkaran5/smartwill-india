@@ -21,6 +21,7 @@ export function getWizardState() {
       lifetimeGifts: rawState.lifetimeGifts || [],
       hasNoLifetimeGiftsDeclared: rawState.hasNoLifetimeGiftsDeclared ?? null,
       executor: rawState.executor || {},
+      residuary: rawState.residuary || { allocations: [] },
       trustees: rawState.trustees || { primaryName: '', alternateName: '' },
       declarationAccepted: Boolean(rawState.declarationAccepted)
     },

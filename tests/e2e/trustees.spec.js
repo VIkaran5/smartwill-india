@@ -91,6 +91,9 @@ async function advanceToStep5WithMinorBeneficiary(page, {
 
   await expect(page.locator('.allocation-card').first()).toBeVisible();
   await page.locator('.allocation-card button:has-text("Split Equally")').first().click();
+  if (await page.locator('#btnResiduarySplitEqual').isVisible()) {
+    await page.click('#btnResiduarySplitEqual');
+  }
   await page.waitForTimeout(150);
   await page.click('#nextBtn');
   await expect(page.locator('#step5')).toHaveClass(/active/, { timeout: 10000 });
@@ -131,9 +134,14 @@ test.describe('SmartWill India — Testamentary Trustee UI (Non-Goa vs Goa)', ()
 
     // Wait for async encrypted draft save, reload page, restore auth session via production rehydrateDraftForUser,
     // and confirm both trustee names persist across reload
-    await page.waitForFunction(() => Boolean(localStorage.getItem('smartwill_draft')));
-    await page.waitForTimeout(400);
-    await page.reload();
+    await page.waitForFunction(async () => {
+      const storage = await import('/js/state/storage.js');
+      const d = await storage.loadDraft('usr_e2e_trustee_101');
+      return d?.currentStep === 5 &&
+        d?.trustees?.primaryName === 'Adv. Priya Rao' &&
+        d?.trustees?.alternateName === 'Karthik Rao';
+    }, null, { timeout: 15000 });
+    await page.reload({ waitUntil: 'networkidle' });
     await page.evaluate(async () => {
       const authSnapshot = { email: 'trustee.e2e@example.com', emailVerified: true };
       globalThis.__authVerificationSnapshotSpy = () => authSnapshot;
