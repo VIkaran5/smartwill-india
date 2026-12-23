@@ -593,10 +593,12 @@ describe('Stage 4 Draft Contract, Persistence & Cloud Synchronization', () => {
       expect(hashDraft(serializedFilled)).not.toBe(hashAbsent);
       expect(canonicalizeWillSnapshot(withTrustee)).not.toBe(snapAbsent);
 
-      // prepareWillDataForEvaluation omits empty trustees and trims non-empty ones
-      expect(prepareWillDataForEvaluation({ ...base, trustees: { primaryName: '', alternateName: '  ' } }).trustees).toBeUndefined();
+      // prepareWillDataForEvaluation preserves explicit trustees key (trimmed, empty strings when cleared) and leaves absent when omitted
+      expect(prepareWillDataForEvaluation({ ...base }).trustees).toBeUndefined();
+      expect(prepareWillDataForEvaluation({ ...base, trustees: { primaryName: '', alternateName: '  ' } }).trustees)
+        .toEqual({ primaryName: '', alternateName: '' });
       expect(prepareWillDataForEvaluation({ ...base, trustees: { primaryName: ' Adv. Priya Rao ', alternateName: '' } }).trustees)
-        .toEqual({ primaryName: 'Adv. Priya Rao' });
+        .toEqual({ primaryName: 'Adv. Priya Rao', alternateName: '' });
 
       // Required Change B: realtime update clears previously stored names
       initUserSync(null);
@@ -765,6 +767,165 @@ describe('Stage 4 Draft Contract, Persistence & Cloud Synchronization', () => {
           const willAfterSet = (await willRef.get()).data();
           expect(willAfterSet.trustees).toEqual({ primaryName: 'Adv. Priya Rao', alternateName: 'Karthik Rao' });
 
+          // 1b. Clear ONLY alternateName -> evaluate -> doc & snapshot hash must drop alternateName and generate-pdf must succeed
+          const onlyPrimaryState = { ...baseWill, trustees: { primaryName: 'Adv. Priya Rao', alternateName: '' } };
+          const evalOnlyPrimary = await runEval(prepareWillDataForEvaluation(onlyPrimaryState));
+          expect(evalOnlyPrimary.statusCode).toBe(200);
+          expect(evalOnlyPrimary.body.blockerCode).not.toBe('ERR_TESTAMENTARY_TRUSTEE_REQUIRED');
+          const willAfterClearAlt = (await willRef.get()).data();
+          expect(willAfterClearAlt.trustees).toEqual({ primaryName: 'Adv. Priya Rao' });
+          expect(Object.prototype.hasOwnProperty.call(willAfterClearAlt.trustees, 'alternateName')).toBe(false);
+          const expectedOnlyPrimaryHash = crypto
+            .createHash('sha256')
+            .update(canonicalizeWillSnapshot({ ...baseWill, trustees: { primaryName: 'Adv. Priya Rao' } }), 'utf8')
+            .digest('hex');
+          expect(evalOnlyPrimary.body.snapshotHash).toBe(expectedOnlyPrimaryHash);
+
+          // Verify real /api/generate-pdf succeeds against the updated persisted doc (no stale snapshot mismatch)
+          const { createGeneratePdfHandler } = require('../../api/generate-pdf.js');
+          const releaseApprovalValidator = require('../../api/_lib/validation/releaseApprovalValidator.js');
+          const { issuePdfIssuanceToken } = require('../../functions/evidenceVerificationEngine.cjs');
+          const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+          const approvalId = `rel_trustee_emu_${Date.now()}`;
+          const keyId = `gov_key_trustee_emu_${Date.now()}`;
+          const rendererSha256 = releaseApprovalValidator.computeRendererSha256();
+          const approvalDoc = {
+            approvalId,
+            approvedByLegal: true,
+            approvedByProduct: true,
+            keyAlgorithm: 'Ed25519',
+            keyId,
+            legalSignOff: {
+              approved: true,
+              approverUid: 'legal_emu',
+              approverName: 'Adv. Meera Rao',
+              barEnrollmentNumber: 'MH/1234/2012',
+              writtenOpinionRef: 'OP-EMU-01',
+              writtenOpinionSha256: 'a'.repeat(64),
+              approvedAt: '2026-01-01T00:00:00.000Z'
+            },
+            permittedRegimes: ['HINDU'],
+            productSignOff: {
+              approved: true,
+              approverUid: 'product_emu',
+              approverName: 'Rohan Sharma',
+              approverRole: 'PRODUCT_OWNER',
+              releaseChecklistRef: 'CHK-EMU-01',
+              releaseChecklistSha256: 'b'.repeat(64),
+              approvedAt: '2026-01-01T00:00:00.000Z'
+            },
+            rendererModule: 'js/services/pdfEnglish.js',
+            rendererSha256,
+            scope: 'NON_GOA_ENGLISH_SERVER_ISSUANCE',
+            status: 'ACTIVE',
+            validFrom: '2025-01-01T00:00:00.000Z',
+            validUntil: '2028-12-31T23:59:59.000Z'
+          };
+          const approvalSig = crypto.sign(
+            null,
+            Buffer.from(releaseApprovalValidator.deterministicCanonicalJson(releaseApprovalValidator.buildApprovalClaims(approvalDoc)), 'utf8'),
+            privateKey
+          ).toString('hex');
+          const orderId = `SW_ORDER_TRUSTEE_EMU_${Date.now()}`;
+          const orderRef = emulatorDb.collection('orders').doc(orderId);
+          const approvalRef = emulatorDb.collection('releaseApprovals').doc(approvalId);
+          await approvalRef.set({ ...approvalDoc, signature: approvalSig });
+          await orderRef.set({
+            uid,
+            willId,
+            status: 'PAID',
+            currency: 'INR',
+            expectedAmount: 299,
+            amount: 299,
+            amount_paid: 299,
+            cashfreeOrderId: orderId,
+            cashfreeCustomerId: uid,
+            paidAt: '2026-11-10T06:00:00.000Z',
+            verifiedAt: '2026-11-10T06:00:01.000Z'
+          });
+          const pdfEvalId = evalOnlyPrimary.body.evaluationId;
+          const pdfToken = await issuePdfIssuanceToken({
+            auth: { uid },
+            willId,
+            orderId,
+            db: emulatorDb,
+            snapshotHash: expectedOnlyPrimaryHash,
+            jurisdictionStatus: 'GOA_NOT_APPLICABLE',
+            canGenerateWill: true,
+            evaluationId: pdfEvalId
+          });
+          // Ensure eval doc carries orderId matching token and is marked canGenerateWill: true with release gate
+          await willRef.collection('evaluations').doc(pdfEvalId).set({
+            orderId,
+            canGenerateWill: true,
+            audit: { isExecutionReady: true, blockers: [] }
+          }, { merge: true });
+          const pdfHandler = createGeneratePdfHandler({
+            db: emulatorDb,
+            skipRateLimit: true,
+            verifyAuth: async () => ({ uid }),
+            releaseGovernanceConfig: {
+              env: {
+                SMARTWILL_NON_GOA_ENGLISH_RELEASE_APPROVED: 'true',
+                SMARTWILL_NON_GOA_RELEASE_APPROVAL_ID: approvalId,
+                SMARTWILL_NON_GOA_RELEASE_KEY_ID: keyId,
+                SMARTWILL_NON_GOA_RELEASE_PUBLIC_KEY: publicKey.export({ type: 'spki', format: 'pem' }).toString('utf8'),
+                SMARTWILL_NON_GOA_RELEASE_LEGAL_UID: 'legal_emu',
+                SMARTWILL_NON_GOA_RELEASE_LEGAL_BAR: 'MH/1234/2012',
+                SMARTWILL_NON_GOA_RELEASE_PRODUCT_UID: 'product_emu',
+                SMARTWILL_NON_GOA_ENGLISH_RENDERER_SHA256: rendererSha256
+              }
+            }
+          });
+          const pdfChunks = [];
+          let pdfStatus = 200;
+          let pdfBody = null;
+          await pdfHandler({
+            method: 'POST',
+            headers: {},
+            auth: { uid },
+            socket: { remoteAddress: '127.0.0.1' },
+            body: { orderId, willId, snapshotHash: expectedOnlyPrimaryHash, pdfIssuanceToken: pdfToken, language: 'en' }
+          }, {
+            setHeader() {},
+            status(c) { pdfStatus = c; return this; },
+            json(p) { pdfBody = p; return this; },
+            end(chunk) { if (chunk) pdfChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)); return this; }
+          });
+          expect(pdfStatus, JSON.stringify(pdfBody)).toBe(200);
+          const pdfBytes = Buffer.concat(pdfChunks);
+          expect(pdfBytes.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+          const { inflateSync } = require('node:zlib');
+          const rawPdf = pdfBytes.toString('latin1');
+          const extractedChunks = [rawPdf];
+          const streamRe = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+          let sm;
+          while ((sm = streamRe.exec(rawPdf)) !== null) {
+            try { extractedChunks.push(inflateSync(Buffer.from(sm[1], 'latin1')).toString('latin1')); } catch (_) {}
+          }
+          const pdfText = extractedChunks.join('\n').replace(/\\([()\\])/g, '$1');
+          expect(pdfText).toContain('Adv. Priya Rao');
+          expect(pdfText).not.toContain('Karthik Rao');
+          await orderRef.delete().catch(() => {});
+          await approvalRef.delete().catch(() => {});
+
+          // 1c. Replace alternateName, then clear primaryName only -> doc must keep only new alternateName
+          const replacedState = { ...baseWill, trustees: { primaryName: 'Adv. Priya Rao', alternateName: 'Meera Nair' } };
+          await runEval(prepareWillDataForEvaluation(replacedState));
+          expect((await willRef.get()).data().trustees).toEqual({ primaryName: 'Adv. Priya Rao', alternateName: 'Meera Nair' });
+
+          const onlyAltState = { ...baseWill, trustees: { primaryName: '', alternateName: 'Meera Nair' } };
+          await runEval(prepareWillDataForEvaluation(onlyAltState));
+          const willAfterClearPrimary = (await willRef.get()).data();
+          expect(willAfterClearPrimary.trustees).toEqual({ alternateName: 'Meera Nair' });
+          expect(Object.prototype.hasOwnProperty.call(willAfterClearPrimary.trustees, 'primaryName')).toBe(false);
+
+          // 1d. Absent trustees key (e.g. old open tab) MUST preserve stored trustees
+          const legacyPayloadNoKey = { ...baseWill };
+          delete legacyPayloadNoKey.trustees;
+          await runEval(legacyPayloadNoKey);
+          expect((await willRef.get()).data().trustees).toEqual({ alternateName: 'Meera Nair' });
+
           // 2. Clear trustees -> save draft (merge: true) -> verify explicit empty strings persisted
           const clearedState = { ...baseWill, trustees: { primaryName: '', alternateName: '' } };
           expect(await saveDraftToCloud(serializeDraft(clearedState))).toBe(true);
@@ -775,9 +936,9 @@ describe('Stage 4 Draft Contract, Persistence & Cloud Synchronization', () => {
           applyRemoteDraftUpdate(draftAfterClear, getState());
           expect(getState().trustees).toEqual({ primaryName: '', alternateName: '' });
 
-          // 4. Evaluate with prepared payload (empty trustees omitted) -> wills/{id}.trustees MUST be deleted
+          // 4. Evaluate with prepared payload (includes explicit empty trustees key) -> wills/{id}.trustees MUST be deleted
           const preparedCleared = prepareWillDataForEvaluation(clearedState);
-          expect(preparedCleared.trustees).toBeUndefined();
+          expect(preparedCleared.trustees).toEqual({ primaryName: '', alternateName: '' });
           const evalClear = await runEval(preparedCleared);
           expect(evalClear.statusCode).toBe(200);
           expect(evalClear.body.canGenerateWill).toBe(false);

@@ -2127,7 +2127,7 @@ async function commitEvaluateLegalPhaseB(input) {
     }
 
     if (willWritePayload) {
-      const ALLOWED_WILL_DELETE_FIELDS = new Set(['trustees']);
+      const ALLOWED_WILL_DELETE_FIELDS = new Set(['trustees', 'trustees.primaryName', 'trustees.alternateName']);
       let effectiveWillWrite = willWritePayload;
       if (liveWillSource.exists && Array.isArray(deleteWillFields) && deleteWillFields.length > 0) {
         const deleteSentinel = inPkgAdminSdk &&
@@ -2144,7 +2144,19 @@ async function commitEvaluateLegalPhaseB(input) {
           if (!ALLOWED_WILL_DELETE_FIELDS.has(field)) {
             throw createErr('ERR_INVALID_DELETE_FIELD', `Deletion of field "${field}" is not permitted.`, 400);
           }
-          effectiveWillWrite[field] = deleteSentinel;
+          if (field === 'trustees') {
+            effectiveWillWrite.trustees = deleteSentinel;
+          } else if (field.startsWith('trustees.')) {
+            if (effectiveWillWrite.trustees === deleteSentinel) continue;
+            const subKey = field.slice('trustees.'.length);
+            const existingTrustees = (effectiveWillWrite.trustees &&
+              typeof effectiveWillWrite.trustees === 'object' &&
+              !Array.isArray(effectiveWillWrite.trustees))
+              ? { ...effectiveWillWrite.trustees }
+              : {};
+            existingTrustees[subKey] = deleteSentinel;
+            effectiveWillWrite.trustees = existingTrustees;
+          }
         }
       }
       trustedTxSet(txCap, { collection: 'wills', docId: willId }, effectiveWillWrite, liveWillSource.exists ? { merge: true } : undefined);

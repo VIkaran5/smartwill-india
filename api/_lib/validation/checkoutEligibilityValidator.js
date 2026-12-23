@@ -123,7 +123,10 @@ async function runWinAnsiCheckoutCheck(will, { normalize, jurisdictionStatus, lo
     });
   }
 
-  const winAnsiResult = findUnsupportedCharacter(will, { normalize });
+  const winAnsiResult = findUnsupportedCharacter(will, {
+    normalize,
+    includeTrustees: jurisdictionStatus === 'GOA_NOT_APPLICABLE'
+  });
   if (!winAnsiResult.ok) {
     return rejectEligibility({
       httpStatus: 403,

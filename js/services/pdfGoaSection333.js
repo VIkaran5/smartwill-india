@@ -525,7 +525,7 @@ export async function generateGoaSection333PDF(willData = {}) {
   }
 
   // Fail-closed WinAnsi validation on all dynamic user/server strings before jsPDF initialization
-  assertWinAnsiDynamicText(willData);
+  assertWinAnsiDynamicText(willData, { includeTrustees: false });
 
   // Load real jsPDF engine
   let JsPDFClass;

@@ -202,6 +202,12 @@ function createEvaluateLegalHandler({
       }
 
       // Validate every client-supplied will payload before it can be persisted or evaluated.
+      const callerProvidedTrusteesKey = Boolean(
+        callerWillData &&
+        typeof callerWillData === 'object' &&
+        !Array.isArray(callerWillData) &&
+        Object.prototype.hasOwnProperty.call(callerWillData, 'trustees')
+      );
       if (callerWillData !== undefined && callerWillData !== null) {
         if (typeof callerWillData !== 'object' || Array.isArray(callerWillData)) {
           return res.status(400).json({
@@ -370,20 +376,47 @@ function createEvaluateLegalHandler({
             });
           }
           persistedWill = updatedRecord;
-          if (sanitizedUpdates.trustees) {
-            updatedRecord.trustees = sanitizedUpdates.trustees;
+          draftMirrorPayload = { ...updatedRecord };
+          if (callerProvidedTrusteesKey) {
+            const existingPersistedTrustees = (
+              phaseASource.willSource.exists &&
+              phaseASource.willSource.persistedData &&
+              phaseASource.willSource.persistedData.trustees &&
+              typeof phaseASource.willSource.persistedData.trustees === 'object' &&
+              !Array.isArray(phaseASource.willSource.persistedData.trustees)
+            ) ? phaseASource.willSource.persistedData.trustees : null;
+
+            if (sanitizedUpdates.trustees) {
+              updatedRecord.trustees = sanitizedUpdates.trustees;
+              draftMirrorPayload.trustees = buildDraftMirrorTrustees(sanitizedUpdates.trustees);
+              if (existingPersistedTrustees) {
+                for (const subKey of ['primaryName', 'alternateName']) {
+                  if (Object.prototype.hasOwnProperty.call(existingPersistedTrustees, subKey) &&
+                      !Object.prototype.hasOwnProperty.call(sanitizedUpdates.trustees, subKey)) {
+                    deleteWillFields.push(`trustees.${subKey}`);
+                  }
+                }
+              }
+            } else {
+              delete updatedRecord.trustees;
+              draftMirrorPayload.trustees = buildDraftMirrorTrustees(null);
+              if (phaseASource.willSource.exists && phaseASource.willSource.persistedData &&
+                  Object.prototype.hasOwnProperty.call(phaseASource.willSource.persistedData, 'trustees')) {
+                deleteWillFields = ['trustees'];
+              }
+            }
           } else {
-            delete updatedRecord.trustees;
-            if (phaseASource.willSource.exists && phaseASource.willSource.persistedData &&
-                Object.prototype.hasOwnProperty.call(phaseASource.willSource.persistedData, 'trustees')) {
-              deleteWillFields = ['trustees'];
+            // Item 3: absent trustees key (e.g. old open tab) MUST preserve stored trustees
+            const preservedTrustees = normalizeTrusteesForPersistence(persistedWill && persistedWill.trustees);
+            if (preservedTrustees) {
+              updatedRecord.trustees = preservedTrustees;
+              draftMirrorPayload.trustees = buildDraftMirrorTrustees(preservedTrustees);
+            } else {
+              delete updatedRecord.trustees;
+              delete draftMirrorPayload.trustees;
             }
           }
           willWritePayload = updatedRecord;
-          draftMirrorPayload = {
-            ...updatedRecord,
-            trustees: buildDraftMirrorTrustees(sanitizedUpdates.trustees || null)
-          };
           isProvisional = false;
         } else {
           isProvisional = true;
@@ -628,7 +661,8 @@ function createEvaluateLegalHandler({
       let winAnsiBlocker = null;
       if (!isProvisional && (isGoaInheritance || isNonGoaRegime)) {
         const winAnsiCheck = findUnsupportedCharacter(effectiveWillData, {
-          normalize: isGoaInheritance
+          normalize: isGoaInheritance,
+          includeTrustees: isNonGoaRegime
         });
         if (!winAnsiCheck.ok) {
           winAnsiBlocker = {

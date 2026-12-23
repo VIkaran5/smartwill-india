@@ -128,7 +128,7 @@ function validateNestedWinAnsiStrings(value, basePath, seen = new Set(), options
 }
 
 function scanWinAnsiDynamicText(willData = {}, options = {}) {
-  const { normalize = true, onIssue } = options;
+  const { normalize = true, onIssue, includeTrustees = true } = options;
   const check = (val, field) => {
     checkStringValue(val, field, { normalize, onIssue });
   };
@@ -145,7 +145,9 @@ function scanWinAnsiDynamicText(willData = {}, options = {}) {
     'addressLine1', 'addressCity', 'pincode', 'matrimonialRegime', 'antenuptialDeedRef'
   ]);
   checkFields(willData.executor, 'executor', ['name', 'relation', 'address', 'phone']);
-  checkFields(willData.trustees, 'trustees', ['primaryName', 'alternateName']);
+  if (includeTrustees !== false) {
+    checkFields(willData.trustees, 'trustees', ['primaryName', 'alternateName']);
+  }
 
   (Array.isArray(willData.assets) ? willData.assets : []).forEach((asset, idx) => {
     const base = `assets[${idx}]`;

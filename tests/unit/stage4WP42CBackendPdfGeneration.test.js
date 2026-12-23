@@ -10,6 +10,20 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { jsPDF } from 'jspdf';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
+
+function extractPdfStreamText(pdfBuffer) {
+  const raw = pdfBuffer.toString('latin1');
+  const parts = [raw];
+  const streamRe = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+  let match;
+  while ((match = streamRe.exec(raw)) !== null) {
+    try {
+      parts.push(zlib.inflateSync(Buffer.from(match[1], 'latin1')).toString('latin1'));
+    } catch (_) {}
+  }
+  return parts.join('\n').replace(/\\([()\\])/g, '$1');
+}
 import generatePdfHandler from '../../api/generate-pdf.js';
 import evaluateLegalModule from '../../api/evaluate-legal.js';
 const createEvaluateLegalHandler = evaluateLegalModule.createEvaluateLegalHandler || evaluateLegalModule.default?.createEvaluateLegalHandler;
@@ -363,18 +377,25 @@ function createMockFirestore(initialData = {}, options = {}) {
           },
           set: async (val, setOpts) => {
             const existing = colName === 'auditLogs' ? store._auditLogsMap.get(id) : store[colName]?.get(id);
-            const mergeDoc = (base, incoming) => {
-              const out = base ? JSON.parse(JSON.stringify(base)) : {};
+            const isPlain = (x) => Boolean(x && typeof x === 'object' && !Array.isArray(x) &&
+              (Object.getPrototypeOf(x) === Object.prototype || Object.getPrototypeOf(x) === null));
+            const isDeleteTransform = (x) => Boolean(x && typeof x === 'object' && x.constructor && x.constructor.name === 'DeleteTransform');
+            const deepMergeDoc = (base, incoming) => {
+              const out = isPlain(base) ? JSON.parse(JSON.stringify(base)) : {};
               for (const [k, v] of Object.entries(incoming || {})) {
-                if (v && typeof v === 'object' && v.constructor && v.constructor.name === 'DeleteTransform') {
+                if (isDeleteTransform(v)) {
                   delete out[k];
+                } else if (isPlain(v) && isPlain(out[k])) {
+                  out[k] = deepMergeDoc(out[k], v);
+                } else if (isPlain(v)) {
+                  out[k] = deepMergeDoc({}, v);
                 } else {
                   out[k] = v === undefined ? null : JSON.parse(JSON.stringify(v));
                 }
               }
               return out;
             };
-            const copy = (setOpts && setOpts.merge) ? mergeDoc(existing, val) : mergeDoc(null, val);
+            const copy = (setOpts && setOpts.merge) ? deepMergeDoc(existing, val) : deepMergeDoc(null, val);
             if (colName === 'auditLogs') {
               store.auditLogs.push(copy);
               store._auditLogsMap.set(id, copy);
@@ -4050,13 +4071,43 @@ describe('Stage 4 WP4.2-C: Backend PDF Generation Endpoint (Unit Tests)', () => 
       expect(pdfResOk.pdfBuffer).toBeTruthy();
       expect(pdfResOk.pdfBuffer.subarray(0, 5).toString('ascii')).toBe('%PDF-');
       expect(pdfResOk.pdfBuffer.toString('ascii')).toContain('%%EOF');
+      const emittedPdfText = extractPdfStreamText(pdfResOk.pdfBuffer);
+      expect(emittedPdfText).toContain('Adv. Priya Rao');
+      expect(emittedPdfText).toContain('Karthik Rao');
 
-      // Step 4 (Clear -> delete): Omitting cleared trustees deletes wills/{id}.trustees under merge:true and re-blocks minor bequest
-      const { req: evalReqClear, res: evalResClear } = createMockReqRes('POST', {}, {
+      // Step 3b (Partial clear via deep-merge): clearing ONLY alternateName removes trustees.alternateName
+      const { req: evalReqOnlyPrimary, res: evalResOnlyPrimary } = createMockReqRes('POST', {}, {
+        willId: minorWillId,
+        orderId: minorOrderId,
+        saveBeforeEvaluate: true,
+        willData: { ...baseMinorWill, trustees: { primaryName: 'Adv. Priya Rao', alternateName: '' } },
+        legalEvaluationContext: createTestAuthContext({ userId: minorUid, willId: minorWillId, purpose: 'LEGAL_EVALUATION' })
+      }, { uid: minorUid });
+      await evalHandler(evalReqOnlyPrimary, evalResOnlyPrimary);
+      expect(evalResOnlyPrimary.statusCode).toBe(200);
+      expect(evalResOnlyPrimary.body.canGenerateWill).toBe(true);
+      expect(db._store.wills.get(minorWillId).trustees).toEqual({ primaryName: 'Adv. Priya Rao' });
+      expect(Object.prototype.hasOwnProperty.call(db._store.wills.get(minorWillId).trustees, 'alternateName')).toBe(false);
+
+      // Step 3c (Absent trustees key): old open tab omitting trustees preserves stored primaryName
+      const { req: evalReqAbsent, res: evalResAbsent } = createMockReqRes('POST', {}, {
         willId: minorWillId,
         orderId: minorOrderId,
         saveBeforeEvaluate: true,
         willData: baseMinorWill,
+        legalEvaluationContext: createTestAuthContext({ userId: minorUid, willId: minorWillId, purpose: 'LEGAL_EVALUATION' })
+      }, { uid: minorUid });
+      await evalHandler(evalReqAbsent, evalResAbsent);
+      expect(evalResAbsent.statusCode).toBe(200);
+      expect(evalResAbsent.body.canGenerateWill).toBe(true);
+      expect(db._store.wills.get(minorWillId).trustees).toEqual({ primaryName: 'Adv. Priya Rao' });
+
+      // Step 4 (Explicit clear -> delete): sending empty trustees deletes wills/{id}.trustees under merge:true and re-blocks minor bequest
+      const { req: evalReqClear, res: evalResClear } = createMockReqRes('POST', {}, {
+        willId: minorWillId,
+        orderId: minorOrderId,
+        saveBeforeEvaluate: true,
+        willData: { ...baseMinorWill, trustees: { primaryName: '', alternateName: '' } },
         legalEvaluationContext: createTestAuthContext({ userId: minorUid, willId: minorWillId, purpose: 'LEGAL_EVALUATION' })
       }, { uid: minorUid });
       await evalHandler(evalReqClear, evalResClear);

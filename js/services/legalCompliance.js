@@ -147,22 +147,15 @@ export function prepareWillDataForEvaluation(rawWillData) {
     });
   }
 
-  // Required Change A: omit empty trustees from the evaluation payload.
-  if (rawWillData.trustees && typeof rawWillData.trustees === 'object' && !Array.isArray(rawWillData.trustees)) {
-    const cleanedTrustees = {};
-    if (typeof rawWillData.trustees.primaryName === 'string' && rawWillData.trustees.primaryName.trim() !== '') {
-      cleanedTrustees.primaryName = rawWillData.trustees.primaryName.trim();
-    }
-    if (typeof rawWillData.trustees.alternateName === 'string' && rawWillData.trustees.alternateName.trim() !== '') {
-      cleanedTrustees.alternateName = rawWillData.trustees.alternateName.trim();
-    }
-    if (Object.keys(cleanedTrustees).length > 0) {
-      prepared.trustees = cleanedTrustees;
-    } else {
-      delete prepared.trustees;
-    }
-  } else {
-    delete prepared.trustees;
+  // Preserve explicit trustees key (with empty strings when cleared) so the server
+  // distinguishes user clears from omitted legacy payloads (Item 3).
+  if (Object.prototype.hasOwnProperty.call(rawWillData, 'trustees')) {
+    const rawTr = rawWillData.trustees;
+    const isObj = rawTr && typeof rawTr === 'object' && !Array.isArray(rawTr);
+    prepared.trustees = {
+      primaryName: isObj && typeof rawTr.primaryName === 'string' ? rawTr.primaryName.trim() : '',
+      alternateName: isObj && typeof rawTr.alternateName === 'string' ? rawTr.alternateName.trim() : ''
+    };
   }
 
   return prepared;

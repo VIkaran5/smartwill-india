@@ -78,7 +78,18 @@ export function validateDraftForPdfIssuance(willData) {
   }
 
   // Lenient mode (normalize: true) so client early check is never stricter than server.
-  const charCheck = findUnsupportedCharacter(willData, { normalize: true, all: true });
+  // Never scan hidden trustee fields for Goa users.
+  const evalJur = willData?.legalEvaluation?.jurisdiction?.status
+    || willData?.legalEvaluation?.jurisdictionStatus
+    || willData?.jurisdictionStatus
+    || null;
+  const skipTrusteesForGoa = evalJur === 'GOA_APPLICABLE' ||
+    (evalJur !== 'GOA_NOT_APPLICABLE' && String(willData?.personal?.addressState || '').trim().toLowerCase() === 'goa');
+  const charCheck = findUnsupportedCharacter(willData, {
+    normalize: true,
+    all: true,
+    includeTrustees: !skipTrusteesForGoa
+  });
   if (!charCheck.ok) {
     const issues = sanitizeUnsupportedCharacterIssues(charCheck.issues);
     return {

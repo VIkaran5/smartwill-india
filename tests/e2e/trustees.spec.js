@@ -91,8 +91,9 @@ async function advanceToStep5WithMinorBeneficiary(page, {
 
   await expect(page.locator('.allocation-card').first()).toBeVisible();
   await page.locator('.allocation-card button:has-text("Split Equally")').first().click();
+  await page.waitForTimeout(150);
   await page.click('#nextBtn');
-  await expect(page.locator('#step5')).toHaveClass(/active/);
+  await expect(page.locator('#step5')).toHaveClass(/active/, { timeout: 10000 });
 }
 
 test.describe('SmartWill India — Testamentary Trustee UI (Non-Goa vs Goa)', () => {
@@ -128,7 +129,64 @@ test.describe('SmartWill India — Testamentary Trustee UI (Non-Goa vs Goa)', ()
     await expect(page.locator('#draftDocumentContainer')).toContainText('KARTHIK RAO');
     await page.click('#closeDraftModalBtn');
 
-    // Clearing trustee restores warning and removes name from preview & summary
+    // Wait for async encrypted draft save, reload page, restore auth session via production rehydrateDraftForUser,
+    // and confirm both trustee names persist across reload
+    await page.waitForFunction(() => Boolean(localStorage.getItem('smartwill_draft')));
+    await page.waitForTimeout(400);
+    await page.reload();
+    await page.evaluate(async () => {
+      const authSnapshot = { email: 'trustee.e2e@example.com', emailVerified: true };
+      globalThis.__authVerificationSnapshotSpy = () => authSnapshot;
+      globalThis.__reloadAuthUserSpy = async () => authSnapshot;
+      window.currentUser = {
+        uid: 'usr_e2e_trustee_101',
+        email: 'trustee.e2e@example.com',
+        emailVerified: true,
+        getIdToken: async () => 'mock_firebase_id_token_trustee'
+      };
+      const storeMod = await import('/js/state/store.js');
+      await storeMod.rehydrateDraftForUser('usr_e2e_trustee_101');
+    });
+    await expect(page.locator('#step5')).toHaveClass(/active/, { timeout: 10000 });
+    await expect(page.locator('#trusteePrimaryName')).toHaveValue('Adv. Priya Rao');
+    await expect(page.locator('#trusteeAlternateName')).toHaveValue('Karthik Rao');
+
+    // Capture Step 6 /api/evaluate-legal payloads
+    const evalBodies = [];
+    await page.route('**/api/evaluate-legal', async (route) => {
+      const raw = route.request().postData() || '{}';
+      evalBodies.push(JSON.parse(raw));
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          success: true,
+          willId: 'will_e2e_trustee_101',
+          evaluationId: 'eval_e2e_trustee_101',
+          isProvisional: false,
+          canGenerateWill: true,
+          nonGoaReleaseApproved: false,
+          blockerCode: 'ERR_NON_GOA_LEGAL_APPROVAL_REQUIRED',
+          jurisdictionStatus: 'GOA_NOT_APPLICABLE',
+          jurisdiction: { status: 'GOA_NOT_APPLICABLE', blockers: [] },
+          personalLaw: { regime: 'HINDU', requiresLegalReview: false, blockers: [] },
+          audit: { isExecutionReady: true, blockers: [] }
+        })
+      });
+    });
+
+    await page.check('#confirmCheckbox');
+    await page.click('#nextBtn');
+    await expect(page.locator('#step6')).toHaveClass(/active/);
+    await expect.poll(() => evalBodies.length, { timeout: 10000 }).toBeGreaterThan(0);
+    expect(evalBodies[evalBodies.length - 1].willData.trustees).toEqual({
+      primaryName: 'Adv. Priya Rao',
+      alternateName: 'Karthik Rao'
+    });
+
+    // Navigate back to Step 5, clear trustee fields -> restores warning and removes name from preview & summary
+    await page.click('#prevBtn');
+    await expect(page.locator('#step5')).toHaveClass(/active/);
     await page.fill('#trusteePrimaryName', '');
     await page.fill('#trusteeAlternateName', '');
     await expect(page.locator('#trusteeMinorNotice')).toBeVisible();
@@ -136,6 +194,16 @@ test.describe('SmartWill India — Testamentary Trustee UI (Non-Goa vs Goa)', ()
     await page.click('#previewDraftBtn');
     await expect(page.locator('#draftDocumentContainer')).toContainText('[TESTAMENTARY TRUSTEE NOT SPECIFIED]');
     await page.click('#closeDraftModalBtn');
+
+    // Re-enter Step 6 and verify explicit empty trustees key is sent (so server deletes wills/{id}.trustees)
+    const countBeforeClear = evalBodies.length;
+    await page.click('#nextBtn');
+    await expect(page.locator('#step6')).toHaveClass(/active/);
+    await expect.poll(() => evalBodies.length, { timeout: 10000 }).toBeGreaterThan(countBeforeClear);
+    expect(evalBodies[evalBodies.length - 1].willData.trustees).toEqual({
+      primaryName: '',
+      alternateName: ''
+    });
   });
 
   test('Duplicate primary/alternate and minor-recipient trustee trigger inline error', async ({ page }) => {

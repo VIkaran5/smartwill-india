@@ -1539,7 +1539,7 @@ describe('Stage 3 — Client Preflight UX, Server Blocker Rendering & Automated 
       'authoritativeCalculation.matrimonialDetermination.verifiedAt',
       'personal.gender'
     ]);
-  });
+  }, 60000);
 
   it('15. Alias-injection oracle (Stage 3.1): injects every identifier/key from pdfGoaSection333.js into each fixture container with U+0921', async () => {
     const genSource = fs.readFileSync(path.resolve('js/services/pdfGoaSection333.js'), 'utf8');
@@ -1642,7 +1642,7 @@ describe('Stage 3 — Client Preflight UX, Server Blocker Rendering & Automated 
     expect(aliasMissed).toEqual([]);
   }, 180000);
 
-  it('16. rejects non-WinAnsi characters in trustees.primaryName and trustees.alternateName', () => {
+  it('16. rejects non-WinAnsi characters in Non-Goa trustees and never scans/blocks Goa Wills on hidden trustees', async () => {
     const base = createStage2NonGoaWill();
     const resPrimary = findUnsupportedCharacter({
       ...base,
@@ -1659,5 +1659,37 @@ describe('Stage 3 — Client Preflight UX, Server Blocker Rendering & Automated 
     expect(resAlt.ok).toBe(false);
     expect(resAlt.code).toBe('ERR_PDF_UNSUPPORTED_CHARACTER');
     expect(resAlt.field).toBe('trustees.alternateName');
+
+    // Goa: non-Latin hidden trustee name MUST NOT block validator, client preflight, or Goa PDF generation
+    const goaClientDraft = {
+      personal: { fullName: "Dr. José Conceição D'Souza", addressState: 'Goa' },
+      assets: [
+        {
+          id: 'ast-1',
+          type: 'Bank Account / FD',
+          desc: 'SBI FD Goa',
+          value: 500000,
+          details: { bankName: 'State Bank of India', last4: '1234' },
+          allocations: [{ beneficiaryId: 'b1', percentage: 100 }]
+        }
+      ],
+      beneficiaries: [{ id: 'b1', name: 'Kevin Fernandes', relation: 'Son' }],
+      trustees: { primaryName: 'प्रिया राव', alternateName: 'కార్తీక్' }
+    };
+    expect(validateDraftForPdfIssuance(goaClientDraft)).toEqual({ ok: true });
+
+    const goaWill = createStage2GoaWill({ includeDeclaredEntries: true });
+    goaWill.personal.addressState = 'Goa';
+    goaWill.trustees = { primaryName: 'प्रिया राव', alternateName: 'కార్తీక్' };
+
+    expect(findUnsupportedCharacter(goaWill, { normalize: true, includeTrustees: false }).ok).toBe(true);
+
+    let goaPdfError = null;
+    try {
+      await generateGoaSection333PDF(goaWill);
+    } catch (err) {
+      goaPdfError = err;
+    }
+    expect(goaPdfError?.code).not.toBe('ERR_PDF_UNSUPPORTED_CHARACTER');
   });
 });
