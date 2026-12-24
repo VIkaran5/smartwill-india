@@ -2,6 +2,7 @@ import { resolveClientFirebaseConfig } from '../config/firebaseClientConfig.js';
 import { showToast } from '../ui/toast.js';
 import { escapeHTML } from '../utils/sanitizer.js';
 import { getState, updateState, resetState, rehydrateDraftForUser } from '../state/store.js';
+import { invalidateDraftCacheAndPendingWrites } from '../state/storage.js';
 import { logger } from './logger.js';
 import { t } from '../i18n/index.js';
 import { derivePaidOrderStatus } from './checkoutEligibility.js';
@@ -192,7 +193,13 @@ async function runInitAuthService() {
 
       if (!authListenerAttached) {
         authListenerAttached = true;
+        let lastAuthUid = (currentUser && typeof currentUser.uid === 'string') ? currentUser.uid : null;
         firebaseAuth.onAuthStateChanged((user) => {
+          const nextAuthUid = (user && typeof user.uid === 'string') ? user.uid : null;
+          if (lastAuthUid && lastAuthUid !== nextAuthUid) {
+            invalidateDraftCacheAndPendingWrites();
+          }
+          lastAuthUid = nextAuthUid;
           currentUser = user;
           window.currentUser = user;
           updateAuthUI(user);

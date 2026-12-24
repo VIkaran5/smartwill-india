@@ -192,11 +192,17 @@ test.describe('Will version limit — repay ₹299 flow', () => {
     paidOrderId = 'SW_ORD_FRESH_2';
     versionsUsed = 0;
     const downloadPromise = page.waitForEvent('download', { timeout: 15000 });
-    const dlResult = await page.evaluate(async () => {
+    const dlResult = await page.evaluate(async ({ userId }) => {
+      window.currentUser = {
+        uid: userId,
+        email: 'ramesh@example.com',
+        emailVerified: true,
+        getIdToken: async () => 'mock_token'
+      };
       const { getState } = await import('/js/state/store.js');
       await window.generateWillPDF(getState());
       return { storedOrderId: localStorage.getItem('sw_last_paid_order_id') };
-    });
+    }, { userId });
     const download = await downloadPromise;
     expect(download.suggestedFilename()).toContain('SmartWill_Ramesh_Kailash_Sharma_EN.pdf');
     expect(dlResult.storedOrderId).toBe('SW_ORD_FRESH_2');

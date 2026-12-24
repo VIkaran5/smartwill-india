@@ -20,8 +20,27 @@ const STORAGE_KEY = 'smartwill_draft';
 const DEVICE_ID_KEY = 'smartwill_device_id';
 const SALT = 'smartwill_india_v1_salt_2026';
 const draftCryptoProvenance = new WeakMap();
+const derivedKeyCache = new Map(); // In-memory only, non-extractable CryptoKey promises
 let storageEpoch = 0;
-let saveQueue = Promise.resolve();
+let pendingWrites = [];
+let activeWriteEpoch = null;
+let activeDrainPromise = null;
+
+export function hasPendingLocalDraftWrite() {
+  return pendingWrites.length > 0 || (activeWriteEpoch !== null && activeWriteEpoch === storageEpoch);
+}
+
+export function invalidateDraftCacheAndPendingWrites() {
+  storageEpoch++;
+  derivedKeyCache.clear();
+  const dropped = pendingWrites;
+  pendingWrites = [];
+  for (const entry of dropped) {
+    for (const resolve of entry.waiters) {
+      try { resolve(); } catch (_) {}
+    }
+  }
+}
 
 export function getDraftCryptoProvenance(draftObj) {
   if (!draftObj || typeof draftObj !== 'object') return null;
@@ -63,21 +82,34 @@ function getKeyMaterialString(preferLegacy = false, explicitUid = null) {
   return uid ? `${deviceId}_${uid}` : deviceId;
 }
 
-async function deriveKey(preferLegacy = false, explicitUid = null) {
-  const keyMaterial = await window.crypto.subtle.importKey(
-    'raw',
-    new TextEncoder().encode(getKeyMaterialString(preferLegacy, explicitUid)),
-    { name: 'PBKDF2' },
-    false,
-    ['deriveKey']
-  );
-  return window.crypto.subtle.deriveKey(
-    { name: 'PBKDF2', salt: new TextEncoder().encode(SALT), iterations: 100000, hash: 'SHA-256' },
-    keyMaterial,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt', 'decrypt']
-  );
+function deriveKey(preferLegacy = false, explicitUid = null) {
+  const keyMaterialString = getKeyMaterialString(preferLegacy, explicitUid);
+  if (derivedKeyCache.has(keyMaterialString)) {
+    return derivedKeyCache.get(keyMaterialString);
+  }
+  const keyPromise = (async () => {
+    const keyMaterial = await window.crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(keyMaterialString),
+      { name: 'PBKDF2' },
+      false,
+      ['deriveKey']
+    );
+    return window.crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt: new TextEncoder().encode(SALT), iterations: 100000, hash: 'SHA-256' },
+      keyMaterial,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    );
+  })().catch((err) => {
+    if (derivedKeyCache.get(keyMaterialString) === keyPromise) {
+      derivedKeyCache.delete(keyMaterialString);
+    }
+    throw err;
+  });
+  derivedKeyCache.set(keyMaterialString, keyPromise);
+  return keyPromise;
 }
 
 async function encryptPayload(plaintext, explicitUid = null, { forceDeviceLegacy = false } = {}) {
@@ -138,7 +170,9 @@ export function hasStoredEncryptedDraft() {
 
 export async function loadDraft(explicitUid = null) {
   try {
-    await saveQueue.catch(() => {});
+    if (activeDrainPromise) {
+      await activeDrainPromise.catch(() => {});
+    }
     if (!isStorageAvailable()) return null;
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
@@ -178,10 +212,51 @@ export async function loadDraft(explicitUid = null) {
   } catch { return null; }
 }
 
-export async function saveDraft(stateData, explicitUid = null, { forceDeviceLegacy = false } = {}) {
-  if (!isStorageAvailable()) return;
+function startDrainLoop() {
+  if (activeDrainPromise) return activeDrainPromise;
+  activeDrainPromise = (async () => {
+    try {
+      while (pendingWrites.length > 0) {
+        const entry = pendingWrites.shift();
+        activeWriteEpoch = entry.startEpoch;
+        try {
+          if (!isStorageAvailable()) continue;
+          if (entry.startEpoch !== storageEpoch || localStorage.getItem(DEVICE_ID_KEY) !== entry.startDeviceId) {
+            continue;
+          }
+          const encoded = isCryptoAvailable()
+            ? await encryptPayload(entry.payload, entry.explicitUid, { forceDeviceLegacy: entry.forceDeviceLegacy })
+            : btoa(encodeURIComponent(entry.payload));
+          if (entry.startEpoch !== storageEpoch || localStorage.getItem(DEVICE_ID_KEY) !== entry.startDeviceId) {
+            continue;
+          }
+          localStorage.setItem(STORAGE_KEY, encoded);
+        } catch (e) {
+          console.error('[SmartWill] Draft save error', e);
+        } finally {
+          activeWriteEpoch = null;
+          for (const resolve of entry.waiters) {
+            try { resolve(); } catch (_) {}
+          }
+        }
+      }
+    } finally {
+      activeWriteEpoch = null;
+      activeDrainPromise = null;
+      if (pendingWrites.length > 0) {
+        startDrainLoop();
+      }
+    }
+  })();
+  return activeDrainPromise;
+}
+
+export function saveDraft(stateData, explicitUid = null, { forceDeviceLegacy = false } = {}) {
+  if (!isStorageAvailable()) return Promise.resolve();
   const startEpoch = storageEpoch;
   const startDeviceId = getDeviceId();
+  const resolvedUid = forceDeviceLegacy ? '' : resolveActiveUid(explicitUid);
+  const scopeKey = JSON.stringify([STORAGE_KEY, startDeviceId, resolvedUid, Boolean(forceDeviceLegacy)]);
   const savedAt = Number.isFinite(Number(stateData?.updatedAtClient)) && Number(stateData.updatedAtClient) > 0
     ? Number(stateData.updatedAtClient)
     : Date.now();
@@ -200,32 +275,46 @@ export async function saveDraft(stateData, explicitUid = null, { forceDeviceLega
     data: dataToPersist
   });
 
-  const runWrite = async () => {
-    try {
-      if (!isStorageAvailable()) return;
-      if (startEpoch !== storageEpoch || localStorage.getItem(DEVICE_ID_KEY) !== startDeviceId) {
-        return;
-      }
-      const encoded = isCryptoAvailable()
-        ? await encryptPayload(payload, explicitUid, { forceDeviceLegacy })
-        : btoa(encodeURIComponent(payload));
-      if (startEpoch !== storageEpoch || localStorage.getItem(DEVICE_ID_KEY) !== startDeviceId) {
-        return;
-      }
-      localStorage.setItem(STORAGE_KEY, encoded);
-    } catch (e) { console.error('[SmartWill] Draft save error', e); }
-  };
-
-  saveQueue = saveQueue.then(runWrite, runWrite);
-  return saveQueue;
+  return new Promise((resolve) => {
+    // Rule 1: Merge/coalesce pending writes ONLY for the exact same user + storage key + epoch.
+    // Never let one user's write replace or cancel another's.
+    const existing = pendingWrites.find((e) => e.scopeKey === scopeKey && e.startEpoch === startEpoch);
+    if (existing) {
+      existing.payload = payload;
+      existing.explicitUid = explicitUid;
+      existing.forceDeviceLegacy = Boolean(forceDeviceLegacy);
+      existing.waiters.push(resolve);
+    } else {
+      pendingWrites.push({
+        scopeKey,
+        startEpoch,
+        startDeviceId,
+        payload,
+        explicitUid,
+        forceDeviceLegacy: Boolean(forceDeviceLegacy),
+        waiters: [resolve]
+      });
+    }
+    startDrainLoop();
+  });
 }
 
 export function clearDraft() {
-  storageEpoch++;
+  invalidateDraftCacheAndPendingWrites();
   try {
     if (!isStorageAvailable()) return;
     localStorage.removeItem(STORAGE_KEY);
   } catch (e) { console.error('[SmartWill] Draft clear error', e); }
+}
+
+// Rule 5: Warn on tab close/reload ONLY while a local encrypted write is really pending.
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeunload', (event) => {
+    if (hasPendingLocalDraftWrite()) {
+      event.preventDefault();
+      event.returnValue = '';
+    }
+  });
 }
 
 // Security Check (VULN-015): Expire stale drafts on visibility change

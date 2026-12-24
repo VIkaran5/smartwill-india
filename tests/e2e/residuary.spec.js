@@ -121,18 +121,33 @@ test.describe('SmartWill India — Residuary Estate Allocation UI', () => {
     await page.click('#nextBtn');
     await expect(page.locator('#step4')).toHaveClass(/active/);
 
-    // Set valid 70/30 -> persists across reload and appears in Step 5 summary & preview
-    await resInputs.nth(0).fill('70');
-    await resInputs.nth(1).fill('30');
+    // Set valid 70/30 with real typing -> measure last-key-to-saved latency & immediately reload
+    await resInputs.nth(0).fill('');
+    await resInputs.nth(0).pressSequentially('70');
+    await resInputs.nth(1).fill('');
+    await resInputs.nth(1).pressSequentially('30');
     await expect(page.locator('#residuary-alloc-badge')).toContainText('100%');
 
-    // Wait deterministically for the serialized saveQueue to persist step 4 + 70/30 to localStorage
-    await page.waitForFunction(async () => {
+    const saveLatencyMs = await page.evaluate(async () => {
+      const t0 = performance.now();
       const storage = await import('/js/state/storage.js');
+      while (storage.hasPendingLocalDraftWrite()) {
+        await new Promise((r) => setTimeout(r, 1));
+      }
       const d = await storage.loadDraft('usr_e2e_residuary_101');
       const a = d?.residuary?.allocations || [];
-      return d?.currentStep === 4 && a.length === 2 && a[0]?.percentage === 70 && a[1]?.percentage === 30;
-    }, null, { timeout: 15000 });
+      return {
+        ms: Math.round((performance.now() - t0) * 100) / 100,
+        step: d?.currentStep,
+        p0: a[0]?.percentage,
+        p1: a[1]?.percentage
+      };
+    });
+    console.log(`[RESIDUARY_SAVE_LATENCY] project=${test.info().project.name} ${JSON.stringify(saveLatencyMs)}`);
+    expect(saveLatencyMs.step).toBe(4);
+    expect(saveLatencyMs.p0).toBe(70);
+    expect(saveLatencyMs.p1).toBe(30);
+
     await page.reload({ waitUntil: 'networkidle' });
     await page.waitForTimeout(300);
     await page.evaluate(async () => {
