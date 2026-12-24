@@ -213,6 +213,174 @@ async function runTests() {
     });
     assert.equal(cr.status, 403, `Server-only collection /${col} must reject client list with 403`);
   }
+
+  // Extended Firestore Rules Coverage (test/firebase-rules-coverage)
+  // 1a. wills: list denied, client update/delete denied, doc with NO owner field denied
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/wills`, {
+    headers: { Authorization: makeJwt(ownerUid) }
+  });
+  assert.equal(r.status, 403, 'Client list on /wills must be denied');
+
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/wills/${validRuleWillId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Authorization: makeJwt(ownerUid) },
+    body: JSON.stringify({ fields: { title: { stringValue: 'Tampered Will' } } })
+  });
+  assert.equal(r.status, 403, 'Client update on /wills/{willId} must be denied');
+
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/wills/${validRuleWillId}`, {
+    method: 'DELETE',
+    headers: { Authorization: makeJwt(ownerUid) }
+  });
+  assert.equal(r.status, 403, 'Client delete on /wills/{willId} must be denied');
+
+  const orphanWillId = `will-orphan-${Date.now()}`;
+  await db.collection('wills').doc(orphanWillId).set({ title: 'No Owner Field' });
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/wills/${orphanWillId}`, {
+    headers: { Authorization: makeJwt(ownerUid) }
+  });
+  assert.equal(r.status, 403, 'Will doc with no owner field must deny client read');
+
+  // 1b. evidence and evidenceUploads: owner can read, non-owner cannot, client write denied
+  await db.collection('wills').doc(validRuleWillId).collection('evidence').doc('ev-1').set({ status: 'VERIFIED' });
+  await db.collection('wills').doc(validRuleWillId).collection('evidenceUploads').doc('up-1').set({ status: 'UPLOADED' });
+
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/wills/${validRuleWillId}/evidence/ev-1`, {
+    headers: { Authorization: makeJwt(ownerUid) }
+  });
+  assert.equal(r.status, 200, 'Owner read of /evidence/{id} must succeed');
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/wills/${validRuleWillId}/evidence/ev-1`, {
+    headers: { Authorization: makeJwt(attackerUid) }
+  });
+  assert.equal(r.status, 403, 'Non-owner read of /evidence/{id} must be denied');
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/wills/${validRuleWillId}/evidence/ev-1`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Authorization: makeJwt(ownerUid) },
+    body: JSON.stringify({ fields: { status: { stringValue: 'SPOOFED' } } })
+  });
+  assert.equal(r.status, 403, 'Client write to /evidence/{id} must be denied');
+
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/wills/${validRuleWillId}/evidenceUploads/up-1`, {
+    headers: { Authorization: makeJwt(ownerUid) }
+  });
+  assert.equal(r.status, 200, 'Owner read of /evidenceUploads/{id} must succeed');
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/wills/${validRuleWillId}/evidenceUploads/up-1`, {
+    headers: { Authorization: makeJwt(attackerUid) }
+  });
+  assert.equal(r.status, 403, 'Non-owner read of /evidenceUploads/{id} must be denied');
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/wills/${validRuleWillId}/evidenceUploads/up-1`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Authorization: makeJwt(ownerUid) },
+    body: JSON.stringify({ fields: { status: { stringValue: 'SPOOFED' } } })
+  });
+  assert.equal(r.status, 403, 'Client write to /evidenceUploads/{id} must be denied');
+
+  // 1c. users/{userId}: referredBy and referredAt cannot be set on create or changed on update
+  const newRefUserUid = `emu-ref-create-${Date.now()}`;
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/users?documentId=${newRefUserUid}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: makeJwt(newRefUserUid) },
+    body: JSON.stringify({ fields: { fullName: { stringValue: 'Test' }, referredBy: { stringValue: attackerUid } } })
+  });
+  assert.equal(r.status, 403, 'Client create on /users with referredBy must be denied');
+
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/users?documentId=${newRefUserUid}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: makeJwt(newRefUserUid) },
+    body: JSON.stringify({ fields: { fullName: { stringValue: 'Test' }, referredAt: { stringValue: '2026-01-01T00:00:00Z' } } })
+  });
+  assert.equal(r.status, 403, 'Client create on /users with referredAt must be denied');
+
+  await db.collection('users').doc(ownerUid).set({
+    fullName: 'Owner Original',
+    email: 'owner@example.test',
+    referredBy: 'orig-referrer',
+    referredAt: '2026-01-01T00:00:00Z'
+  });
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/users/${ownerUid}?updateMask.fieldPaths=referredBy`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Authorization: makeJwt(ownerUid) },
+    body: JSON.stringify({ fields: { referredBy: { stringValue: attackerUid } } })
+  });
+  assert.equal(r.status, 403, 'Client update changing referredBy on /users must be denied');
+
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/users/${ownerUid}?updateMask.fieldPaths=referredAt`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Authorization: makeJwt(ownerUid) },
+    body: JSON.stringify({ fields: { referredAt: { stringValue: '2026-12-24T00:00:00Z' } } })
+  });
+  assert.equal(r.status, 403, 'Client update changing referredAt on /users must be denied');
+
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/users/${ownerUid}?updateMask.fieldPaths=fullName`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Authorization: makeJwt(ownerUid) },
+    body: JSON.stringify({ fields: { fullName: { stringValue: 'Owner Updated' } } })
+  });
+  assert.equal(r.status, 200, 'Client update changing only fullName on /users must succeed');
+
+  // 1d. orders (incl. versionAllowance, receiptEmail) and referralCredits: client writes denied
+  const ruleOrderId = `SW_RULE_ORD_${Date.now()}`;
+  await db.collection('orders').doc(ruleOrderId).set({
+    orderId: ruleOrderId,
+    uid: ownerUid,
+    status: 'PAID',
+    versionAllowance: { baseVersions: 3, referralBonusGranted: false, issuedSnapshotHashes: [] },
+    receiptEmail: { status: 'SENT', attempts: 1 }
+  });
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/orders/${ruleOrderId}`, {
+    headers: { Authorization: makeJwt(ownerUid) }
+  });
+  assert.equal(r.status, 200, 'Owner read of own /orders/{id} must succeed');
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/orders/${ruleOrderId}`, {
+    headers: { Authorization: makeJwt(attackerUid) }
+  });
+  assert.equal(r.status, 403, 'Non-owner read of /orders/{id} must be denied');
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/orders?documentId=client-forged-order`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: makeJwt(ownerUid) },
+    body: JSON.stringify({ fields: { uid: { stringValue: ownerUid }, status: { stringValue: 'PAID' } } })
+  });
+  assert.equal(r.status, 403, 'Client create on /orders must be denied');
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/orders/${ruleOrderId}?updateMask.fieldPaths=versionAllowance`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Authorization: makeJwt(ownerUid) },
+    body: JSON.stringify({ fields: { versionAllowance: { mapValue: { fields: { baseVersions: { integerValue: '99' } } } } } })
+  });
+  assert.equal(r.status, 403, 'Client update to orders.versionAllowance must be denied');
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/orders/${ruleOrderId}?updateMask.fieldPaths=receiptEmail`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Authorization: makeJwt(ownerUid) },
+    body: JSON.stringify({ fields: { receiptEmail: { mapValue: { fields: { status: { stringValue: 'PENDING' } } } } } })
+  });
+  assert.equal(r.status, 403, 'Client update to orders.receiptEmail must be denied');
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/orders/${ruleOrderId}`, {
+    method: 'DELETE',
+    headers: { Authorization: makeJwt(ownerUid) }
+  });
+  assert.equal(r.status, 403, 'Client delete on /orders must be denied');
+
+  await db.collection('referralCredits').doc(ownerUid).set({
+    balance: 50, totalEarned: 50, totalReferred: 1, unusedReferralVersionBonus: 1
+  });
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/referralCredits/${ownerUid}`, {
+    headers: { Authorization: makeJwt(ownerUid) }
+  });
+  assert.equal(r.status, 200, 'Owner read of own /referralCredits/{uid} must succeed');
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/referralCredits/${ownerUid}`, {
+    headers: { Authorization: makeJwt(attackerUid) }
+  });
+  assert.equal(r.status, 403, 'Non-owner read of /referralCredits/{uid} must be denied');
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/referralCredits/${ownerUid}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Authorization: makeJwt(ownerUid) },
+    body: JSON.stringify({ fields: { balance: { integerValue: '5000' } } })
+  });
+  assert.equal(r.status, 403, 'Client write to /referralCredits must be denied');
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/referralCredits/${ownerUid}`, {
+    method: 'DELETE',
+    headers: { Authorization: makeJwt(ownerUid) }
+  });
+  assert.equal(r.status, 403, 'Client delete on /referralCredits must be denied');
   console.log('PASS [1]: Hardened firestore.rules verified against live Firestore Emulator');
 
   // 2. Storage Security Rules Verification (Size / MIME / Metadata / Create-Only)
@@ -266,6 +434,71 @@ async function runTests() {
     headers: { Authorization: makeJwt(ownerUid) }
   });
   assert.equal(r.status, 403, 'Storage rules must deny delete');
+
+  // Extended Storage Rules Coverage (test/firebase-rules-coverage)
+  // 2a. Over 10 MB denied
+  const over10Mb = Buffer.alloc(10 * 1024 * 1024 + 1, 0x41);
+  r = await fetch(`http://${storageHost}/v0/b/${bucketName}/o?name=${encodeURIComponent(storagePath + '.oversize.pdf')}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/pdf', Authorization: makeJwt(ownerUid) },
+    body: over10Mb
+  });
+  assert.equal(r.status, 403, 'Storage rules must deny uploads over 10 MB');
+
+  // 2b. JPEG and PNG allowed (PDF already verified 200 above)
+  r = await fetch(`http://${storageHost}/v0/b/${bucketName}/o?name=${encodeURIComponent(storagePath + '.ok.jpg')}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'image/jpeg', Authorization: makeJwt(ownerUid) },
+    body: Buffer.from([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01])
+  });
+  assert.equal(r.status, 200, 'Storage rules must allow valid owner image/jpeg upload');
+
+  r = await fetch(`http://${storageHost}/v0/b/${bucketName}/o?name=${encodeURIComponent(storagePath + '.ok.png')}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'image/png', Authorization: makeJwt(ownerUid) },
+    body: Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+  });
+  assert.equal(r.status, 200, 'Storage rules must allow valid owner image/png upload');
+
+  // Helper for multipart metadata upload tests
+  const uploadWithMetadata = async (suffix, metadata) => {
+    const b = 'sw_meta_rule_cov_456';
+    const metaJson = JSON.stringify({ contentType: 'application/pdf', metadata });
+    const body = `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metaJson}\r\n--${b}\r\nContent-Type: application/pdf\r\n\r\n%PDF-1.4\nMetaTest\n%%EOF\r\n--${b}--`;
+    return fetch(`http://${storageHost}/v0/b/${bucketName}/o?uploadType=multipart&name=${encodeURIComponent(storagePath + suffix)}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': `multipart/related; boundary=${b}`,
+        Authorization: makeJwt(ownerUid)
+      },
+      body
+    });
+  };
+
+  // 2c. Wrong userId or willId metadata denied
+  r = await uploadWithMetadata('.wrong_uid.pdf', { userId: attackerUid, willId: validRuleWillId });
+  assert.equal(r.status, 403, 'Storage rules must deny mismatched userId metadata');
+
+  r = await uploadWithMetadata('.wrong_will.pdf', { userId: ownerUid, willId: 'will-other-999' });
+  assert.equal(r.status, 403, 'Storage rules must deny mismatched willId metadata');
+
+  // 2d. Every forbidden metadata key in storage.rules denied
+  for (const forbiddenKey of [
+    'malwareScanStatus',
+    'scanResult',
+    'scanner',
+    'scannerId',
+    'scanTimestamp',
+    'scannedAt',
+    'verifiedByServer'
+  ]) {
+    r = await uploadWithMetadata(`.forbid_${forbiddenKey}.pdf`, {
+      userId: ownerUid,
+      willId: validRuleWillId,
+      [forbiddenKey]: 'CLEAN'
+    });
+    assert.equal(r.status, 403, `Storage rules must deny forbidden metadata key '${forbiddenKey}'`);
+  }
   console.log('PASS [2]: Hardened storage.rules verified against live Storage Emulator');
 
   // 3. CF-01 + Flow B Full End-to-End Pipeline & Concurrent Replay Contention against Live Emulators
