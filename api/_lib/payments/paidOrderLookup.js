@@ -79,7 +79,7 @@ async function findPaidOrdersForWill(db, { uid, willId, tx = null }) {
       ? order.orderId.trim()
       : (doc && typeof doc.id === 'string' ? doc.id.trim() : '');
     if (isValidPaidOrderRecord(order, { uid, willId, orderId })) {
-      validOrders.push({ orderId, order, paidAtMs: toComparableMs(order.paidAt) });
+      validOrders.push({ orderId, order, ref: doc && doc.ref ? doc.ref : null, paidAtMs: toComparableMs(order.paidAt) });
     } else {
       invalidOrders.push({ orderId: orderId || null });
     }

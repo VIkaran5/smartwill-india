@@ -121,14 +121,67 @@ function isReferralStorageActive(storedData, currentTime) {
  *   payerCreditDoc    — DocumentSnapshot or null (null when no read needed)
  *   referrerCreditDoc — DocumentSnapshot or null (null when no read needed)
  */
+function toComparableMs(value) {
+  if (!value) return 0;
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? 0 : value.getTime();
+  if (typeof value === 'object') {
+    if (typeof value.toDate === 'function') {
+      try {
+        const d = value.toDate();
+        if (d instanceof Date && !Number.isNaN(d.getTime())) return d.getTime();
+      } catch (_) {}
+    }
+    const secs = value._seconds !== undefined ? Number(value._seconds) : Number(value.seconds);
+    if (Number.isFinite(secs)) return secs * 1000;
+  }
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 0;
+}
+
+function isValidSettledOrderForBonus(order, { expectedUid, orderId }) {
+  if (!order || typeof order !== 'object') return false;
+  if (!expectedUid || !orderId) return false;
+  const expectedAmount = Number(order.expectedAmount);
+  return Boolean(
+    order.uid === expectedUid &&
+    order.status === 'PAID' &&
+    order.currency === 'INR' &&
+    Number.isFinite(expectedAmount) && expectedAmount >= 0 &&
+    Number(order.amount) === expectedAmount &&
+    Number(order.amount_paid) === expectedAmount &&
+    order.cashfreeOrderId === orderId &&
+    order.cashfreeCustomerId === expectedUid &&
+    order.paidAt &&
+    order.verifiedAt
+  );
+}
+
 async function fetchCreditDocs(t, db, { payerUid, referredBy, creditRedeemed, isPaid }) {
   let payerCreditDoc = null;
   let referrerCreditDoc = null;
+  let referrerPaidOrdersSnap = null;
+  let payerPriorReferredOrdersSnap = null;
 
   if (isPaid) {
     payerCreditDoc = await t.get(db.collection('referralCredits').doc(payerUid));
     if (referredBy && referredBy !== payerUid) {
       referrerCreditDoc = await t.get(db.collection('referralCredits').doc(referredBy));
+      const ordersCol = db.collection('orders');
+      if (ordersCol && typeof ordersCol.where === 'function') {
+        referrerPaidOrdersSnap = await t.get(
+          ordersCol.where('uid', '==', referredBy).where('status', '==', 'PAID')
+        );
+        payerPriorReferredOrdersSnap = await t.get(
+          ordersCol
+            .where('uid', '==', payerUid)
+            .where('referredBy', '==', referredBy)
+            .where('status', '==', 'PAID')
+        );
+      }
     }
   } else {
     // Failed/cancelled: only need payer doc to clear the pending intent marker
@@ -137,7 +190,12 @@ async function fetchCreditDocs(t, db, { payerUid, referredBy, creditRedeemed, is
     }
   }
 
-  return { payerCreditDoc, referrerCreditDoc };
+  return {
+    payerCreditDoc,
+    referrerCreditDoc,
+    referrerPaidOrdersSnap,
+    payerPriorReferredOrdersSnap
+  };
 }
 
 /**
@@ -156,10 +214,14 @@ async function fetchCreditDocs(t, db, { payerUid, referredBy, creditRedeemed, is
  * @param {boolean} isPaid            Whether payment was confirmed PAID
  * @param {object|null} payerCreditDoc     Pre-fetched payer credit snapshot
  * @param {object|null} referrerCreditDoc  Pre-fetched referrer credit snapshot
+ * @param {object|null} referrerPaidOrdersSnap       Pre-fetched referrer PAID orders snapshot
+ * @param {object|null} payerPriorReferredOrdersSnap Pre-fetched payer prior referred PAID orders snapshot
  */
 function applyCreditWrites(t, db, admin, {
   orderId, payerUid, referredBy, creditRedeemed, isPaid,
-  payerCreditDoc, referrerCreditDoc
+  payerCreditDoc, referrerCreditDoc,
+  referrerPaidOrdersSnap = null,
+  payerPriorReferredOrdersSnap = null
 }) {
   if (isPaid) {
     // 1. Deduct redeemed credit only when this exact order owns the
@@ -186,22 +248,35 @@ function applyCreditWrites(t, db, admin, {
     }
 
     // 2. Reward referrer (idempotent via processReferralRewardState)
-    //    Keeps existing ₹50 referral credit unchanged AND grants at most 1 banked
-    //    referral version bonus per friend's FIRST paid order (no self-referral).
+    //    Keeps existing ₹50 referral credit unchanged AND grants at most +1
+    //    version bonus per friend's FIRST paid order (no self-referral, no legacy repeat).
+    //    Applies directly to referrer's latest valid PAID order lacking a bonus in the
+    //    same transaction; banks at most 1 bonus only when no eligible PAID order exists.
+    //    Always stores the friend's orderId so a manual refund can revoke the bonus.
     if (referredBy && referredBy !== payerUid && referrerCreditDoc) {
       const refData = referrerCreditDoc.exists ? referrerCreditDoc.data() : {};
       const { shouldCredit } = processReferralRewardState(refData, orderId);
       if (shouldCredit) {
+        const cleanRefUid = referredBy.trim();
+        const cleanPayerUid = payerUid ? payerUid.trim() : '';
         const creditedFriends = Array.isArray(refData.creditedFriendUids) ? refData.creditedFriendUids : [];
-        const friendBonusEligible = Boolean(
-          referredBy &&
-          payerUid &&
-          referredBy.trim() !== payerUid.trim() &&
-          !creditedFriends.includes(payerUid.trim())
+        const hasLegacyPriorCreditedOrder = Boolean(
+          payerPriorReferredOrdersSnap &&
+          Array.isArray(payerPriorReferredOrdersSnap.docs) &&
+          payerPriorReferredOrdersSnap.docs.some((doc) => {
+            if (!doc || doc.id === orderId) return false;
+            const d = typeof doc.data === 'function' ? (doc.data() || {}) : {};
+            return d.status === 'PAID';
+          })
         );
-        const nextUnusedBonus = friendBonusEligible
-          ? Math.min(1, Number(refData.unusedReferralVersionBonus || 0) + 1)
-          : Number(refData.unusedReferralVersionBonus || 0);
+        const friendBonusEligible = Boolean(
+          cleanRefUid &&
+          cleanPayerUid &&
+          cleanRefUid !== cleanPayerUid &&
+          !creditedFriends.includes(cleanPayerUid) &&
+          !hasLegacyPriorCreditedOrder
+        );
+
         const refUpdate = {
           balance: (refData.balance || 0) + 50,
           totalEarned: (refData.totalEarned || 0) + 50,
@@ -209,9 +284,60 @@ function applyCreditWrites(t, db, admin, {
           creditedOrderIds: admin.firestore.FieldValue.arrayUnion(orderId),
           lastCreditedAt: admin.firestore.FieldValue.serverTimestamp()
         };
+
         if (friendBonusEligible) {
-          refUpdate.creditedFriendUids = admin.firestore.FieldValue.arrayUnion(payerUid.trim());
-          refUpdate.unusedReferralVersionBonus = nextUnusedBonus;
+          refUpdate.creditedFriendUids = admin.firestore.FieldValue.arrayUnion(cleanPayerUid);
+
+          // Find referrer's latest valid PAID order lacking a referral bonus yet.
+          let targetOrder = null;
+          if (referrerPaidOrdersSnap && Array.isArray(referrerPaidOrdersSnap.docs)) {
+            const candidates = [];
+            for (const doc of referrerPaidOrdersSnap.docs) {
+              if (!doc) continue;
+              const d = typeof doc.data === 'function' ? (doc.data() || {}) : {};
+              const candidateId = (d.orderId && typeof d.orderId === 'string' && d.orderId.trim())
+                ? d.orderId.trim()
+                : (typeof doc.id === 'string' ? doc.id.trim() : '');
+              if (!isValidSettledOrderForBonus(d, { expectedUid: cleanRefUid, orderId: candidateId })) continue;
+              const va = (d.versionAllowance && typeof d.versionAllowance === 'object') ? d.versionAllowance : {};
+              if (va.referralBonusGranted === true) continue;
+              candidates.push({
+                ref: doc.ref || db.collection('orders').doc(candidateId),
+                data: d,
+                paidAtMs: toComparableMs(d.paidAt)
+              });
+            }
+            candidates.sort((a, b) => b.paidAtMs - a.paidAtMs);
+            if (candidates.length > 0) targetOrder = candidates[0];
+          }
+
+          if (targetOrder) {
+            const existingVa = (targetOrder.data.versionAllowance && typeof targetOrder.data.versionAllowance === 'object')
+              ? targetOrder.data.versionAllowance
+              : {};
+            const nextBase = (Number.isFinite(Number(existingVa.baseVersions)) && Number(existingVa.baseVersions) > 0)
+              ? Math.floor(Number(existingVa.baseVersions))
+              : 3;
+            const nextIssued = Array.isArray(existingVa.issuedSnapshotHashes)
+              ? existingVa.issuedSnapshotHashes.filter((h) => typeof h === 'string' && h.length === 64)
+              : [];
+            t.set(targetOrder.ref, {
+              versionAllowance: {
+                baseVersions: nextBase,
+                referralBonusGranted: true,
+                referralBonusOrderId: orderId,
+                referralBonusRevoked: false,
+                issuedSnapshotHashes: nextIssued
+              }
+            }, { merge: true });
+          } else {
+            // No eligible PAID order: bank at most 1 bonus with the friend's orderId.
+            const existingBanked = Number(refData.unusedReferralVersionBonus || 0);
+            if (existingBanked < 1) {
+              refUpdate.unusedReferralVersionBonus = 1;
+              refUpdate.unusedReferralVersionBonusOrderId = orderId;
+            }
+          }
         }
         t.set(db.collection('referralCredits').doc(referredBy), refUpdate, { merge: true });
       }

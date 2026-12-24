@@ -120,16 +120,9 @@ export async function generateWillPDF(willData) {
     throw new Error(`ERR_NON_GOA_LEGAL_APPROVAL_REQUIRED: ${gateMsg}`);
   }
 
-  // ── Update versions-left indicator when server returns versionAllowance ──
+  // ── Update versions-left indicator & Pay ₹299 button when server returns versionAllowance ──
   if (typeof document !== 'undefined' && legalEvaluation?.versionAllowance) {
-    const va = legalEvaluation.versionAllowance;
-    const vaEl = document.getElementById('versionAllowanceDisplay');
-    if (vaEl) {
-      vaEl.classList.remove('hidden');
-      vaEl.textContent = va.remaining > 0
-        ? `Versions used: ${va.used} of ${va.totalAllowed} (${va.remaining} edit${va.remaining === 1 ? '' : 's'} left) — re-downloads are free.`
-        : `All ${va.totalAllowed} Will versions used — re-downloads remain free. Refer a friend for 1 extra version or start a new ₹299 pack.`;
-    }
+    renderVersionAllowanceUI(legalEvaluation.versionAllowance);
   }
 
   // ── Payment + V2 issuance authorization (after successful legal evaluation) ──
@@ -249,6 +242,11 @@ export async function generateWillPDF(willData) {
     if (code === 'ERR_PAYMENT_NOT_VERIFIED') {
       showToast('error', 'Payment Verification Failed', msg);
       resetPaymentState();
+    } else if (code === 'ERR_VERSION_LIMIT_REACHED') {
+      if (errPayload.versionAllowance) {
+        renderVersionAllowanceUI(errPayload.versionAllowance);
+      }
+      showToast('error', 'Version Limit Reached', msg);
     } else if (code === 'ERR_TOKEN_ALREADY_CONSUMED') {
       showToast('error', 'Token Already Consumed', 'This PDF issuance token has already been consumed. Please re-evaluate your Will.');
     } else if (code === 'ERR_STALE_EVALUATION_SNAPSHOT') {
@@ -469,6 +467,44 @@ export async function savePdfToDevice(docOrBlob, fileName) {
 // Security (Stage 4.2C Option A): Client-side final Will renderers (generateEnglishWillPDF and
 // generateRegionalWillPDF) are permanently removed. All official PDFs are generated and authorized
 // server-side via POST /api/generate-pdf.
+
+function renderVersionAllowanceUI(va) {
+  if (typeof document === 'undefined' || !va || typeof va !== 'object') return;
+  const vaEl = document.getElementById('versionAllowanceDisplay');
+  const limitBox = document.getElementById('versionLimitReachedBox');
+  const limitText = document.getElementById('versionLimitReachedText');
+  const repayBtn = document.getElementById('payNewVersionPackBtn');
+
+  const used = Number(va.used || 0);
+  const totalAllowed = Number(va.totalAllowed || 3);
+  const remaining = Number(va.remaining || 0);
+
+  if (vaEl) {
+    vaEl.classList.remove('hidden');
+    vaEl.textContent = remaining > 0
+      ? `Versions used: ${used} of ${totalAllowed} (${remaining} edit${remaining === 1 ? '' : 's'} left) — re-downloads are free.`
+      : `All ${totalAllowed} Will versions used — re-downloads remain free. Refer a friend for 1 extra version or pay ₹299 for 3 more versions.`;
+  }
+
+  if (limitBox && limitText) {
+    if (remaining <= 0) {
+      limitText.textContent = `All ${totalAllowed} Will versions used — re-downloads remain free. Refer a friend for 1 extra version or pay ₹299 for 3 more versions.`;
+      limitBox.classList.remove('hidden');
+      if (repayBtn && !repayBtn.dataset.bound) {
+        repayBtn.dataset.bound = '1';
+        repayBtn.addEventListener('click', () => {
+          resetPaymentState();
+          const payNowBtn = document.getElementById('payNowBtn');
+          if (payNowBtn && typeof payNowBtn.focus === 'function') {
+            payNowBtn.focus();
+          }
+        });
+      }
+    } else {
+      limitBox.classList.add('hidden');
+    }
+  }
+}
 
 // Global window attachments
 window.generateWillPDF = generateWillPDF;

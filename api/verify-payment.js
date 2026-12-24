@@ -191,7 +191,7 @@ module.exports = async function handler(req, res, testDeps = {}) {
           const shouldApplyCredits = Boolean(isPaid);
           const creditParams = { payerUid: auth.uid, referredBy, creditRedeemed, isPaid: shouldApplyCredits };
           const creditDocs = await fetchCreditDocs(t, effectiveDb, creditParams);
-          const { payerCreditDoc, referrerCreditDoc } = creditDocs;
+          const { payerCreditDoc } = creditDocs;
 
           // ── PHASE 2: ALL WRITES ─────────────────────────────────────────
           const verifiedStatus = isPaid ? 'PAID' : resolveCashfreeOrderStatus(result, isPaid);
@@ -220,18 +220,22 @@ module.exports = async function handler(req, res, testDeps = {}) {
           if (isPaid) {
             orderUpdatePayload.receiptEmail = { status: 'PENDING', attempts: 0 };
             orderUpdatePayload.versionAllowance = createInitialVersionAllowance({
-              referralBonusGranted: consumeBankedVersionBonus
+              referralBonusGranted: consumeBankedVersionBonus,
+              referralBonusOrderId: consumeBankedVersionBonus
+                ? (payerCreditData.unusedReferralVersionBonusOrderId || null)
+                : null
             });
           }
           t.update(orderRef, orderUpdatePayload);
           if (consumeBankedVersionBonus) {
             t.set(effectiveDb.collection('referralCredits').doc(auth.uid), {
-              unusedReferralVersionBonus: 0
+              unusedReferralVersionBonus: 0,
+              unusedReferralVersionBonusOrderId: null
             }, { merge: true });
           }
 
           applyCreditWrites(t, effectiveDb, admin, {
-            orderId, ...creditParams, payerCreditDoc, referrerCreditDoc
+            orderId, ...creditParams, ...creditDocs
           });
 
           t.set(auditLogRef, {

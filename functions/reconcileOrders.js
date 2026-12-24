@@ -241,7 +241,8 @@ async function runReconciliation(context = {}, overrides = {}) {
         if (!fresh.exists || fresh.data().status !== 'PENDING') return;
 
         // Pre-fetch whichever credit docs the write phase will need
-        const { payerCreditDoc, referrerCreditDoc } = await fetchCreditDocs(t, effectiveDb, creditParams);
+        const creditDocs = await fetchCreditDocs(t, effectiveDb, creditParams);
+        const { payerCreditDoc } = creditDocs;
 
         // ── PHASE 2: ALL WRITES ─────────────────────────────────────────
         const reconcileOrderUpdate = {
@@ -259,13 +260,17 @@ async function runReconciliation(context = {}, overrides = {}) {
         if (isPaid) {
           reconcileOrderUpdate.receiptEmail = { status: 'PENDING', attempts: 0 };
           reconcileOrderUpdate.versionAllowance = createInitialVersionAllowance({
-            referralBonusGranted: consumeBankedVersionBonus
+            referralBonusGranted: consumeBankedVersionBonus,
+            referralBonusOrderId: consumeBankedVersionBonus
+              ? (payerCreditData.unusedReferralVersionBonusOrderId || null)
+              : null
           });
         }
         t.update(orderRef, reconcileOrderUpdate);
         if (consumeBankedVersionBonus) {
           t.set(effectiveDb.collection('referralCredits').doc(orderData.uid), {
-            unusedReferralVersionBonus: 0
+            unusedReferralVersionBonus: 0,
+            unusedReferralVersionBonusOrderId: null
           }, { merge: true });
         }
 
@@ -278,7 +283,7 @@ async function runReconciliation(context = {}, overrides = {}) {
         // Referral credit writes — same logic as verify-payment.js (primary path),
         // one implementation, two callers.
         applyCreditWrites(t, effectiveDb, admin, {
-          orderId, ...creditParams, payerCreditDoc, referrerCreditDoc
+          orderId, ...creditParams, ...creditDocs
         });
       });
 

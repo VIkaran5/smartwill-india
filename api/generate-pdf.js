@@ -831,9 +831,13 @@ function createGeneratePdfHandler(factoryDeps = {}) {
           txGets.push(transaction.get(revocationRef));
         }
         const [txOrderDoc, txWillDoc, txEvalDoc, txIssuanceDoc, txApprovalDoc, txRevocationDoc] = await Promise.all(txGets);
-        const txAllValidOrders = paidOrdersQuery
-          ? (await findPaidOrdersForWill(effectiveDb, { uid: auth.uid, willId, tx: transaction })).validOrders.map(v => v.order)
+        const txValidOrderRecords = paidOrdersQuery
+          ? (await findPaidOrdersForWill(effectiveDb, { uid: auth.uid, willId, tx: transaction })).validOrders
           : [];
+        const txAllValidOrders = txValidOrderRecords.map(v => v.order);
+        const txAllValidOrderEntries = txValidOrderRecords
+          .filter(v => v && v.ref)
+          .map(v => ({ orderId: v.orderId, ref: v.ref, data: v.order, paidAtMs: v.paidAtMs }));
 
         if (!txOrderDoc.exists) throw new Error('ERR_ORDER_NOT_FOUND');
         if (!txWillDoc.exists) throw new Error('ERR_WILL_NOT_FOUND');
@@ -962,6 +966,7 @@ function createGeneratePdfHandler(factoryDeps = {}) {
           orderRef,
           orderData: txOrder,
           allValidOrdersForWill: txAllValidOrders.length > 0 ? txAllValidOrders : [txOrder],
+          allValidOrderEntries: txAllValidOrderEntries,
           snapshotHash: claims.snapshotHash
         });
 

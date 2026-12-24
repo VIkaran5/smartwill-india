@@ -329,6 +329,111 @@ async function main() {
   assert.equal((await db.collection('referralCredits').doc(mismatchUid).get()).data().balance, 50);
   console.log('PASS TEST 4: mismatched reservation fails closed and transaction rolls back');
 
+  // TEST 5 (Live Firestore Emulator): Item 1, Item 4, Item 5 — Referral version bonus lifecycle
+  const { checkAndRecordVersionIssuanceInTx } = require('../../functions/willVersionLimit.internal.cjs');
+  const { findPaidOrdersForWill } = require('../../api/_lib/payments/paidOrderLookup');
+
+  const refUid = 'emulator-vl-referrer';
+  const friend1Uid = 'emulator-vl-friend-1';
+  const legacyFriendUid = 'emulator-vl-friend-legacy';
+  await reset(refUid);
+  await reset(friend1Uid);
+  await reset(legacyFriendUid);
+  // Also delete any prior referrer order documents created in this block
+  await db.collection('orders').doc('SW_VL_REF_ORD_1').delete().catch(() => {});
+  await db.collection('orders').doc('SW_VL_FRIEND_ORD_1').delete().catch(() => {});
+  await db.collection('orders').doc('SW_VL_LEGACY_ORD_1').delete().catch(() => {});
+  await db.collection('orders').doc('SW_VL_LEGACY_ORD_2').delete().catch(() => {});
+
+  // 5a: Referrer already has a valid PAID order lacking a bonus -> friend's first PAID order applies bonus directly
+  const nowIso = new Date().toISOString();
+  await db.collection('orders').doc('SW_VL_REF_ORD_1').set({
+    orderId: 'SW_VL_REF_ORD_1', uid: refUid, willId: `will-${refUid}`,
+    status: 'PAID', currency: 'INR', expectedAmount: 299, amount: 299, amount_paid: 299,
+    cashfreeOrderId: 'SW_VL_REF_ORD_1', cashfreeCustomerId: refUid,
+    paidAt: nowIso, verifiedAt: nowIso,
+    versionAllowance: { baseVersions: 3, referralBonusGranted: false, referralBonusOrderId: null, referralBonusRevoked: false, issuedSnapshotHashes: ['1'.repeat(64)] }
+  });
+  await db.collection('orders').doc('SW_VL_FRIEND_ORD_1').set({
+    orderId: 'SW_VL_FRIEND_ORD_1', uid: friend1Uid, willId: `will-${friend1Uid}`,
+    status: 'PENDING', currency: 'INR', expectedAmount: 299, amount: 299,
+    referredBy: refUid, creditRedeemed: 0
+  });
+  const f1Settle = await settleOrder(friend1Uid, 'SW_VL_FRIEND_ORD_1');
+  assert.equal(f1Settle.statusCode, 200, 'friend 1 order must settle cleanly');
+
+  const refOrderAfter = (await db.collection('orders').doc('SW_VL_REF_ORD_1').get()).data();
+  const refCreditsAfter = (await db.collection('referralCredits').doc(refUid).get()).data();
+  assert.equal(refOrderAfter.versionAllowance.referralBonusGranted, true, 'bonus must apply directly to referrer existing PAID order');
+  assert.equal(refOrderAfter.versionAllowance.referralBonusOrderId, 'SW_VL_FRIEND_ORD_1', 'friend orderId must be saved on applied bonus');
+  assert.equal(refOrderAfter.versionAllowance.referralBonusRevoked, false);
+  assert.equal(refCreditsAfter.unusedReferralVersionBonus || 0, 0, 'bonus must NOT be banked when referrer has eligible PAID order');
+  assert.equal(refCreditsAfter.balance, 50, 'existing ₹50 referral credit must remain unchanged');
+  console.log('PASS TEST 5a: referral bonus applied directly to referrer existing PAID order in same tx with friend orderId');
+
+  // 5b: Legacy friend who already had a PAID order (before creditedFriendUids existed) gets NO second bonus
+  await db.collection('referralCredits').doc(refUid).set({
+    creditedOrderIds: ['SW_VL_LEGACY_ORD_1'],
+    creditedFriendUids: []
+  }, { merge: true });
+  await db.collection('orders').doc('SW_VL_LEGACY_ORD_1').set({
+    orderId: 'SW_VL_LEGACY_ORD_1', uid: legacyFriendUid, willId: `will-${legacyFriendUid}`,
+    status: 'PAID', currency: 'INR', expectedAmount: 299, amount: 299, amount_paid: 299,
+    cashfreeOrderId: 'SW_VL_LEGACY_ORD_1', cashfreeCustomerId: legacyFriendUid,
+    referredBy: refUid, paidAt: nowIso, verifiedAt: nowIso
+  });
+  await db.collection('orders').doc('SW_VL_LEGACY_ORD_2').set({
+    orderId: 'SW_VL_LEGACY_ORD_2', uid: legacyFriendUid, willId: `will-${legacyFriendUid}`,
+    status: 'PENDING', currency: 'INR', expectedAmount: 299, amount: 299,
+    referredBy: refUid, creditRedeemed: 0
+  });
+  const legacySettle = await settleOrder(legacyFriendUid, 'SW_VL_LEGACY_ORD_2');
+  assert.equal(legacySettle.statusCode, 200);
+  const refCreditsAfterLegacy = (await db.collection('referralCredits').doc(refUid).get()).data();
+  assert.equal(refCreditsAfterLegacy.unusedReferralVersionBonus || 0, 0, 'legacy already-credited friend must NOT grant bonus');
+  assert.equal(Boolean(refCreditsAfterLegacy.unusedReferralVersionBonusOrderId), false, 'no banked orderId for legacy friend');
+  console.log('PASS TEST 5b: legacy friend prior PAID order blocks repeat version bonus');
+
+  // TEST 6 (Live Firestore Emulator): Item 2 — Issuance counts on latest valid PAID order with free slot
+  const vlUid = 'emulator-vl-issuance';
+  const vlWillId = `will-${vlUid}`;
+  await reset(vlUid);
+  await db.collection('orders').doc('SW_VL_EXHAUSTED').set({
+    orderId: 'SW_VL_EXHAUSTED', uid: vlUid, willId: vlWillId,
+    status: 'PAID', currency: 'INR', expectedAmount: 299, amount: 299, amount_paid: 299,
+    cashfreeOrderId: 'SW_VL_EXHAUSTED', cashfreeCustomerId: vlUid,
+    paidAt: '2026-11-01T10:00:00.000Z', verifiedAt: '2026-11-01T10:00:05.000Z',
+    versionAllowance: { baseVersions: 3, referralBonusGranted: false, referralBonusOrderId: null, referralBonusRevoked: false, issuedSnapshotHashes: ['a'.repeat(64), 'b'.repeat(64), 'c'.repeat(64)] }
+  });
+  await db.collection('orders').doc('SW_VL_FRESH').set({
+    orderId: 'SW_VL_FRESH', uid: vlUid, willId: vlWillId,
+    status: 'PAID', currency: 'INR', expectedAmount: 299, amount: 299, amount_paid: 299,
+    cashfreeOrderId: 'SW_VL_FRESH', cashfreeCustomerId: vlUid,
+    paidAt: '2026-12-20T10:00:00.000Z', verifiedAt: '2026-12-20T10:00:05.000Z',
+    versionAllowance: { baseVersions: 3, referralBonusGranted: false, referralBonusOrderId: null, referralBonusRevoked: false, issuedSnapshotHashes: [] }
+  });
+
+  // Token names SW_VL_EXHAUSTED, but SW_VL_FRESH has free slots -> MUST count on SW_VL_FRESH
+  const issueRes = await db.runTransaction(async (tx) => {
+    const oldRef = db.collection('orders').doc('SW_VL_EXHAUSTED');
+    const oldDoc = await tx.get(oldRef);
+    const found = await findPaidOrdersForWill(db, { uid: vlUid, willId: vlWillId, tx });
+    return checkAndRecordVersionIssuanceInTx({
+      tx,
+      orderRef: oldRef,
+      orderData: oldDoc.data(),
+      allValidOrdersForWill: found.validOrders.map((v) => v.order),
+      allValidOrderEntries: found.validOrders.map((v) => ({ orderId: v.orderId, ref: v.ref, data: v.order, paidAtMs: v.paidAtMs })),
+      snapshotHash: 'd'.repeat(64)
+    });
+  });
+  assert.equal(issueRes.allowed, true);
+  assert.equal(issueRes.isRedownload, false);
+  assert.equal(issueRes.countedOrderId, 'SW_VL_FRESH');
+  assert.equal((await db.collection('orders').doc('SW_VL_EXHAUSTED').get()).data().versionAllowance.issuedSnapshotHashes.length, 3);
+  assert.deepEqual((await db.collection('orders').doc('SW_VL_FRESH').get()).data().versionAllowance.issuedSnapshotHashes, ['d'.repeat(64)]);
+  console.log('PASS TEST 6: issuance counts on latest valid PAID order with free slot even when token names older order');
+
   console.log('ALL REFERRAL CREDIT EMULATOR TESTS PASSED');
 }
 

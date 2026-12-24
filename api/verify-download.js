@@ -89,9 +89,13 @@ module.exports = async function handler(req, res, testDeps = {}) {
         transaction.get(issuanceRef)
       ]);
       const hasOrdersWhere = typeof effectiveDb.collection('orders').where === 'function';
-      const txAllValidOrders = hasOrdersWhere
-        ? (await findPaidOrdersForWill(effectiveDb, { uid: auth.uid, willId, tx: transaction })).validOrders.map(v => v.order)
+      const txValidOrderRecords = hasOrdersWhere
+        ? (await findPaidOrdersForWill(effectiveDb, { uid: auth.uid, willId, tx: transaction })).validOrders
         : [];
+      const txAllValidOrders = txValidOrderRecords.map(v => v.order);
+      const txAllValidOrderEntries = txValidOrderRecords
+        .filter(v => v && v.ref)
+        .map(v => ({ orderId: v.orderId, ref: v.ref, data: v.order, paidAtMs: v.paidAtMs }));
 
       // Requirement 1.3: If order document does not exist, reject with HTTP 403
       if (!orderDoc.exists) throw new Error('ERR_ORDER_NOT_FOUND');
@@ -201,6 +205,7 @@ module.exports = async function handler(req, res, testDeps = {}) {
         orderRef,
         orderData: order,
         allValidOrdersForWill: txAllValidOrders.length > 0 ? txAllValidOrders : [order],
+        allValidOrderEntries: txAllValidOrderEntries,
         snapshotHash: claims.snapshotHash
       });
 

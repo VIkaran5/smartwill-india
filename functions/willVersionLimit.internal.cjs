@@ -113,33 +113,60 @@ async function checkAndRecordVersionIssuanceInTx({
   orderRef,
   orderData,
   allValidOrdersForWill = [],
+  allValidOrderEntries = [],
   snapshotHash
 }) {
-  const candidates = Array.isArray(allValidOrdersForWill) && allValidOrdersForWill.length > 0
-    ? allValidOrdersForWill
-    : (orderData ? [orderData] : []);
+  const entries = Array.isArray(allValidOrderEntries) && allValidOrderEntries.length > 0
+    ? allValidOrderEntries
+    : [];
+  const candidates = entries.length > 0
+    ? entries.map((e) => e && e.data).filter(Boolean)
+    : (Array.isArray(allValidOrdersForWill) && allValidOrdersForWill.length > 0
+        ? allValidOrdersForWill
+        : (orderData ? [orderData] : []));
 
   const currentAllowance = computeVersionAllowance(orderData);
   if (isSnapshotHashAlreadyIssued(snapshotHash, candidates)) {
     return {
       allowed: true,
       isRedownload: true,
+      countedOrderId: null,
       allowance: currentAllowance
     };
   }
 
-  if (currentAllowance.used >= currentAllowance.totalAllowed) {
+  // Item 2: count a new version on the user's LATEST valid PAID order for this
+  // Will that still has a free slot, even if the token names an older order.
+  let targetRef = orderRef;
+  let targetData = orderData;
+  let targetOrderId = (orderData && orderData.orderId) || (orderRef && orderRef.id) || null;
+  let targetAllowance = currentAllowance;
+
+  if (entries.length > 0) {
+    const withSlot = entries.find((e) => e && e.ref && e.data && computeVersionAllowance(e.data).remaining > 0);
+    if (withSlot) {
+      targetRef = withSlot.ref;
+      targetData = withSlot.data;
+      targetOrderId = withSlot.orderId || (withSlot.data && withSlot.data.orderId) || (withSlot.ref && withSlot.ref.id) || null;
+      targetAllowance = computeVersionAllowance(withSlot.data);
+    } else {
+      const latestAllowance = computeVersionAllowance(entries[0].data);
+      const err = new Error('ERR_VERSION_LIMIT_REACHED');
+      err.versionAllowance = latestAllowance;
+      throw err;
+    }
+  } else if (currentAllowance.used >= currentAllowance.totalAllowed) {
     const err = new Error('ERR_VERSION_LIMIT_REACHED');
     err.versionAllowance = currentAllowance;
     throw err;
   }
 
-  const nextIssued = [...currentAllowance.issuedSnapshotHashes, snapshotHash];
-  const existingVa = (orderData && orderData.versionAllowance && typeof orderData.versionAllowance === 'object')
-    ? orderData.versionAllowance
+  const nextIssued = [...targetAllowance.issuedSnapshotHashes, snapshotHash];
+  const existingVa = (targetData && targetData.versionAllowance && typeof targetData.versionAllowance === 'object')
+    ? targetData.versionAllowance
     : {};
   const nextVa = {
-    baseVersions: currentAllowance.baseVersions,
+    baseVersions: targetAllowance.baseVersions,
     referralBonusGranted: Boolean(existingVa.referralBonusGranted),
     referralBonusOrderId: existingVa.referralBonusOrderId || null,
     referralBonusRevoked: Boolean(existingVa.referralBonusRevoked),
@@ -147,14 +174,15 @@ async function checkAndRecordVersionIssuanceInTx({
   };
 
   if (typeof tx.update === 'function') {
-    await tx.update(orderRef, { versionAllowance: nextVa });
+    await tx.update(targetRef, { versionAllowance: nextVa });
   } else {
-    await tx.set(orderRef, { versionAllowance: nextVa }, { merge: true });
+    await tx.set(targetRef, { versionAllowance: nextVa }, { merge: true });
   }
   return {
     allowed: true,
     isRedownload: false,
-    allowance: computeVersionAllowance({ ...orderData, versionAllowance: nextVa })
+    countedOrderId: targetOrderId,
+    allowance: computeVersionAllowance({ ...targetData, versionAllowance: nextVa })
   };
 }
 

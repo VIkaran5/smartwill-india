@@ -198,4 +198,144 @@ describe('Will Version Limit — shared functions/willVersionLimit.internal.cjs'
     const h2 = crypto.createHash('sha256').update(canonicalizeWillSnapshot({ ...migrateDraft(serializeDraft(JSON.parse(JSON.stringify(will)))), userId: will.userId, willId: will.willId }), 'utf8').digest('hex');
     expect(h1).toBe(h2);
   });
+
+  it('Item 2: counts a new snapshotHash on the latest valid PAID order with a free slot even if token names an older exhausted order', async () => {
+    const { checkAndRecordVersionIssuanceInTx } = require('../../functions/willVersionLimit.internal.cjs');
+    const oldOrder = makeOrder({
+      orderId: 'SW_ORD_OLD',
+      paidAt: '2026-11-01T10:00:00.000Z',
+      versionAllowance: { baseVersions: 3, referralBonusGranted: false, referralBonusRevoked: false, issuedSnapshotHashes: ['a'.repeat(64), 'b'.repeat(64), 'c'.repeat(64)] }
+    });
+    const newOrder = makeOrder({
+      orderId: 'SW_ORD_NEW',
+      paidAt: '2026-12-20T10:00:00.000Z',
+      versionAllowance: { baseVersions: 3, referralBonusGranted: false, referralBonusRevoked: false, issuedSnapshotHashes: [] }
+    });
+    const store = new Map([['SW_ORD_OLD', oldOrder], ['SW_ORD_NEW', newOrder]]);
+    const oldRef = makeMockOrderRef(store, 'SW_ORD_OLD');
+    const newRef = makeMockOrderRef(store, 'SW_ORD_NEW');
+    const tx = { update: (r, p) => r.update(p) };
+
+    const res = await checkAndRecordVersionIssuanceInTx({
+      tx,
+      orderRef: oldRef,
+      orderData: oldOrder,
+      allValidOrdersForWill: [newOrder, oldOrder],
+      allValidOrderEntries: [
+        { orderId: 'SW_ORD_NEW', ref: newRef, data: newOrder, paidAtMs: Date.parse(newOrder.paidAt) },
+        { orderId: 'SW_ORD_OLD', ref: oldRef, data: oldOrder, paidAtMs: Date.parse(oldOrder.paidAt) }
+      ],
+      snapshotHash: 'd'.repeat(64)
+    });
+    expect(res.allowed).toBe(true);
+    expect(res.isRedownload).toBe(false);
+    expect(res.countedOrderId).toBe('SW_ORD_NEW');
+    expect(store.get('SW_ORD_OLD').versionAllowance.issuedSnapshotHashes).toHaveLength(3);
+    expect(store.get('SW_ORD_NEW').versionAllowance.issuedSnapshotHashes).toEqual(['d'.repeat(64)]);
+  });
+
+  it('Item 1 & 4: applyCreditWrites applies bonus directly to referrer latest valid PAID order with friend orderId (not banked)', () => {
+    const { applyCreditWrites } = require('../../functions/referral-helpers.js');
+    const writes = [];
+    const fakeAdmin = {
+      firestore: {
+        FieldValue: {
+          serverTimestamp: () => 'SERVER_TS',
+          arrayUnion: (v) => ({ __arrayUnion: v })
+        }
+      }
+    };
+    const t = {
+      set: (ref, data, opts) => writes.push({ path: ref.path, data, opts }),
+      update: (ref, data) => writes.push({ path: ref.path, data })
+    };
+    const db = {
+      collection: (col) => ({
+        doc: (id) => ({ path: `${col}/${id}` })
+      })
+    };
+    const refOrder = makeOrder({
+      orderId: 'SW_REF_ORD_1',
+      uid: 'uid_ref',
+      paidAt: '2026-12-10T10:00:00.000Z',
+      versionAllowance: { baseVersions: 3, referralBonusGranted: false, referralBonusRevoked: false, issuedSnapshotHashes: ['a'.repeat(64)] }
+    });
+    applyCreditWrites(t, db, fakeAdmin, {
+      orderId: 'SW_FRIEND_ORD_1',
+      payerUid: 'uid_friend',
+      referredBy: 'uid_ref',
+      creditRedeemed: 0,
+      isPaid: true,
+      payerCreditDoc: { exists: false, data: () => ({}) },
+      referrerCreditDoc: { exists: true, data: () => ({ balance: 0, totalEarned: 0, totalReferred: 0, creditedOrderIds: [], creditedFriendUids: [] }) },
+      referrerPaidOrdersSnap: { empty: false, docs: [{ id: 'SW_REF_ORD_1', ref: { path: 'orders/SW_REF_ORD_1' }, data: () => refOrder }] },
+      payerPriorReferredOrdersSnap: { empty: true, docs: [] }
+    });
+
+    const orderWrite = writes.find((w) => w.path === 'orders/SW_REF_ORD_1');
+    const creditWrite = writes.find((w) => w.path === 'referralCredits/uid_ref');
+    expect(orderWrite).toBeDefined();
+    expect(orderWrite.data.versionAllowance.referralBonusGranted).toBe(true);
+    expect(orderWrite.data.versionAllowance.referralBonusOrderId).toBe('SW_FRIEND_ORD_1');
+    expect(orderWrite.data.versionAllowance.referralBonusRevoked).toBe(false);
+    expect(orderWrite.data.versionAllowance.issuedSnapshotHashes).toEqual(['a'.repeat(64)]);
+    expect(creditWrite.data.unusedReferralVersionBonus).toBeUndefined();
+    expect(creditWrite.data.balance).toBe(50);
+  });
+
+  it('Item 4 & 5: banks with unusedReferralVersionBonusOrderId when no eligible order; blocks legacy prior-credited friend', () => {
+    const { applyCreditWrites } = require('../../functions/referral-helpers.js');
+    const fakeAdmin = {
+      firestore: {
+        FieldValue: {
+          serverTimestamp: () => 'SERVER_TS',
+          arrayUnion: (v) => ({ __arrayUnion: v })
+        }
+      }
+    };
+    const db = { collection: (col) => ({ doc: (id) => ({ path: `${col}/${id}` }) }) };
+
+    // Bank when no eligible order
+    const bankWrites = [];
+    applyCreditWrites(
+      { set: (ref, data, opts) => bankWrites.push({ path: ref.path, data, opts }), update: () => {} },
+      db, fakeAdmin,
+      {
+        orderId: 'SW_FRIEND_ORD_BANK',
+        payerUid: 'uid_friend_new',
+        referredBy: 'uid_ref',
+        creditRedeemed: 0,
+        isPaid: true,
+        payerCreditDoc: { exists: false, data: () => ({}) },
+        referrerCreditDoc: { exists: false, data: () => ({}) },
+        referrerPaidOrdersSnap: { empty: true, docs: [] },
+        payerPriorReferredOrdersSnap: { empty: true, docs: [] }
+      }
+    );
+    const bankCreditWrite = bankWrites.find((w) => w.path === 'referralCredits/uid_ref');
+    expect(bankCreditWrite.data.unusedReferralVersionBonus).toBe(1);
+    expect(bankCreditWrite.data.unusedReferralVersionBonusOrderId).toBe('SW_FRIEND_ORD_BANK');
+
+    // Legacy friend with prior PAID order absent from creditedFriendUids -> NO bonus
+    const legacyWrites = [];
+    applyCreditWrites(
+      { set: (ref, data, opts) => legacyWrites.push({ path: ref.path, data, opts }), update: () => {} },
+      db, fakeAdmin,
+      {
+        orderId: 'SW_FRIEND_ORD_2',
+        payerUid: 'uid_friend_legacy',
+        referredBy: 'uid_ref',
+        creditRedeemed: 0,
+        isPaid: true,
+        payerCreditDoc: { exists: false, data: () => ({}) },
+        referrerCreditDoc: { exists: true, data: () => ({ balance: 50, totalEarned: 50, totalReferred: 1, creditedOrderIds: ['SW_FRIEND_ORD_1'], creditedFriendUids: [] }) },
+        referrerPaidOrdersSnap: { empty: true, docs: [] },
+        payerPriorReferredOrdersSnap: { empty: false, docs: [{ id: 'SW_FRIEND_ORD_1', data: () => makeOrder({ orderId: 'SW_FRIEND_ORD_1', uid: 'uid_friend_legacy', referredBy: 'uid_ref' }) }] }
+      }
+    );
+    const legacyCreditWrite = legacyWrites.find((w) => w.path === 'referralCredits/uid_ref');
+    expect(legacyCreditWrite.data.unusedReferralVersionBonus).toBeUndefined();
+    expect(legacyCreditWrite.data.unusedReferralVersionBonusOrderId).toBeUndefined();
+    expect(legacyCreditWrite.data.creditedFriendUids).toBeUndefined();
+  });
 });
