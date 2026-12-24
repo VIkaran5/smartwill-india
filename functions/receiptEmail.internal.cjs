@@ -32,8 +32,51 @@ const INITIAL_PAID_RECEIPT_EMAIL = Object.freeze({
   attempts: 0
 });
 
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function toValidDate(value) {
+  if (value === null || value === undefined) return new Date();
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? new Date() : value;
+  }
+  if (typeof value === 'object') {
+    if (typeof value.toDate === 'function') {
+      try {
+        const d = value.toDate();
+        if (d instanceof Date && !Number.isNaN(d.getTime())) return d;
+      } catch (_) {}
+    }
+    const secs = value._seconds !== undefined ? Number(value._seconds) : Number(value.seconds);
+    const nanos = value._nanoseconds !== undefined ? Number(value._nanoseconds) : Number(value.nanoseconds || 0);
+    if (Number.isFinite(secs)) {
+      const d = new Date(secs * 1000 + Math.floor((Number.isFinite(nanos) ? nanos : 0) / 1e6));
+      if (!Number.isNaN(d.getTime())) return d;
+    }
+    return new Date();
+  }
+  if (typeof value === 'number' || typeof value === 'string') {
+    const d = new Date(value);
+    if (!Number.isNaN(d.getTime())) return d;
+  }
+  return new Date();
+}
+
+function formatPaidAtDate(paidAt) {
+  return toValidDate(paidAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' });
+}
+
 function buildReceiptHtml({ name, orderId, amount, dateStr }) {
-  const safeName = name || 'Customer';
+  const safeName = escapeHtml(name || 'Customer');
+  const safeOrderId = escapeHtml(orderId || '');
+  const safeDateStr = escapeHtml(dateStr || '');
+  const safeAmount = escapeHtml(amount ?? '');
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -68,17 +111,17 @@ function buildReceiptHtml({ name, orderId, amount, dateStr }) {
         Dear <strong>${safeName}</strong>,
       </p>
       <p style="font-size: 14px; line-height: 1.6; color: #cbd5e1;">
-        Thank you for choosing SmartWill India. Your payment of <strong>₹${amount} INR</strong> has been verified successfully via Cashfree, and your legally structured Will document is finalized.
+        Thank you for choosing SmartWill India. Your payment of <strong>₹${safeAmount} INR</strong> has been verified successfully via Cashfree, and your legally structured Will document is finalized.
       </p>
 
       <div class="receipt-box">
         <div class="receipt-row">
           <span style="color: #94a3b8;">Order Reference:</span>
-          <span style="font-family: monospace; color: #f1f5f9;">${orderId}</span>
+          <span style="font-family: monospace; color: #f1f5f9;">${safeOrderId}</span>
         </div>
         <div class="receipt-row">
           <span style="color: #94a3b8;">Date &amp; Time:</span>
-          <span>${dateStr}</span>
+          <span>${safeDateStr}</span>
         </div>
         <div class="receipt-row">
           <span style="color: #94a3b8;">Status:</span>
@@ -86,7 +129,7 @@ function buildReceiptHtml({ name, orderId, amount, dateStr }) {
         </div>
         <div class="receipt-row">
           <span>Amount Paid:</span>
-          <span>₹${amount} INR</span>
+          <span>₹${safeAmount} INR</span>
         </div>
       </div>
 
@@ -170,13 +213,12 @@ async function sendTransactionEmail({ to, name, orderId, amount, paidAt, timeout
     return { success: false, reason: 'Invalid recipient email' };
   }
 
-  const dateStr = paidAt
-    ? new Date(paidAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })
-    : new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' });
+  const dateStr = formatPaidAtDate(paidAt);
   const html = buildReceiptHtml({ name, orderId, amount: amount || 299, dateStr });
   const text = buildReceiptText({ name, orderId, amount: amount || 299, dateStr });
   const subject = `Order Confirmed: Your Will Document (Order #${orderId}) — SmartWill India`;
 
+  const senderEmail = process.env.SENDER_EMAIL || SENDER_EMAIL;
   const resendApiKey = process.env.RESEND_API_KEY;
   if (!resendApiKey) {
     console.log(`[Mailer Prepared] Automated receipt prepared for ${to} (Order #${orderId}). To send live emails, set RESEND_API_KEY.`);
@@ -197,7 +239,7 @@ async function sendTransactionEmail({ to, name, orderId, amount, paidAt, timeout
         'Idempotency-Key': `receipt-${String(orderId).slice(0, 200)}`
       },
       body: JSON.stringify({
-        from: SENDER_EMAIL,
+        from: senderEmail,
         to: [to],
         subject,
         html,

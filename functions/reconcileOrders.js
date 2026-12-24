@@ -272,11 +272,34 @@ async function runReconciliation(context = {}, overrides = {}) {
       });
 
       if (isPaid) {
+        let recipientEmail = orderData.customerEmail || orderData.email || null;
+        let recipientName = orderData.customerName || orderData.name || null;
+        const isMissingOrPlaceholder = !recipientEmail ||
+          typeof recipientEmail !== 'string' ||
+          !recipientEmail.includes('@') ||
+          recipientEmail.trim().toLowerCase() === 'customer@smartwill.in';
+        if (isMissingOrPlaceholder && orderData.uid) {
+          try {
+            const authClient = overrides.authAdmin || (typeof admin.auth === 'function' ? admin.auth() : null);
+            if (authClient && typeof authClient.getUser === 'function') {
+              const userRecord = await authClient.getUser(orderData.uid);
+              if (userRecord && typeof userRecord.email === 'string' && userRecord.email.includes('@')) {
+                recipientEmail = userRecord.email;
+              }
+              if (!recipientName && userRecord && userRecord.displayName) {
+                recipientName = userRecord.displayName;
+              }
+            }
+          } catch (authErr) {
+            console.warn(`[Reconcile Auth Lookup Warning] orderId=${orderId}, error=${authErr.message}`);
+          }
+        }
         await dispatchOrderReceiptEmail({
           db: effectiveDb,
           orderId,
-          recipientEmail: orderData.customerEmail || orderData.email || null,
-          recipientName: orderData.customerName || orderData.name || null
+          recipientEmail,
+          recipientName,
+          ...(overrides.sendEmail ? { sendEmail: overrides.sendEmail } : {})
         }).catch((emailErr) => {
           console.warn(`[Reconcile Mailer Warning] orderId=${orderId}, error=${emailErr.message}`);
         });
@@ -307,7 +330,9 @@ async function runReconciliation(context = {}, overrides = {}) {
   return { runId, results };
 }
 
-const scheduledFunction = functions.pubsub
+const scheduledFunction = functions
+  .runWith({ secrets: ['RESEND_API_KEY', 'SENDER_EMAIL'] })
+  .pubsub
   .schedule('every 60 minutes')
   .onRun((context) => runReconciliation(context));
 

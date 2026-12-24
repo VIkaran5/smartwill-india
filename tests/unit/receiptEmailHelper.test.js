@@ -225,4 +225,121 @@ describe('Receipt Email Helper (shared functions/ module)', () => {
     expect(db._store.get('ORD_TIMEOUT').receiptEmail.status).toBe('FAILED');
     expect(db._store.get('ORD_TIMEOUT').receiptEmail.lastError).toMatch(/timeout/i);
   });
+
+  it('formats Firestore Timestamp, Date, ISO string, number, and invalid paidAt without ever outputting Invalid Date', async () => {
+    const admin = require('firebase-admin');
+    const { sendTransactionEmail } = require('../../functions/receiptEmail.internal.cjs');
+    const bodies = [];
+    global.fetch = vi.fn(async (_url, opts) => {
+      bodies.push(JSON.parse(opts.body));
+      return { ok: true, json: async () => ({ id: 're_ts_1' }) };
+    });
+
+    const realTs = admin.firestore.Timestamp.fromDate(new Date('2026-12-24T05:30:00.000Z'));
+    const cases = [
+      realTs,
+      { _seconds: 1798089600, _nanoseconds: 0 },
+      new Date('2026-12-24T05:30:00.000Z'),
+      '2026-12-24T05:30:00.000Z',
+      Date.parse('2026-12-24T05:30:00.000Z'),
+      'not-a-real-date'
+    ];
+    for (let i = 0; i < cases.length; i += 1) {
+      await sendTransactionEmail({
+        to: 'buyer@example.com',
+        name: 'Ravi',
+        orderId: `ORD_TS_${i}`,
+        amount: 299,
+        paidAt: cases[i]
+      });
+    }
+    expect(bodies).toHaveLength(cases.length);
+    for (const b of bodies) {
+      expect(b.html).not.toContain('Invalid Date');
+      expect(b.text).not.toContain('Invalid Date');
+    }
+    expect(bodies[0].text).toContain('24/12/2026');
+  });
+
+  it('HTML-escapes customer name (e.g. <a href=x>) inside receipt HTML', () => {
+    const { buildReceiptHtml } = require('../../functions/receiptEmail.internal.cjs');
+    const html = buildReceiptHtml({
+      name: '<a href=x>Click & "Win"</a>',
+      orderId: 'ORD_XSS_1',
+      amount: 299,
+      dateStr: '24/12/2026, 11:00:00 am'
+    });
+    expect(html).not.toContain('<a href=x>');
+    expect(html).toContain('&lt;a href=x&gt;Click &amp; &quot;Win&quot;&lt;/a&gt;');
+  });
+
+  it('reconcileOrders looks up customer email from Firebase Auth by order.uid when order has no email field', async () => {
+    const { runReconciliation } = require('../../functions/reconcileOrders.js');
+    const orderId = 'ORD_RECON_NO_EMAIL';
+    const orderDoc = {
+      orderId,
+      uid: 'uid_auth_lookup_1',
+      status: 'PENDING',
+      amount: 299,
+      expectedAmount: 299,
+      currency: 'INR',
+      createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString()
+    };
+    const db = createInMemoryOrdersDb({ [orderId]: orderDoc });
+    const origCollection = db.collection.bind(db);
+    db.collection = (name) => {
+      if (name === 'orders') {
+        return {
+          ...origCollection('orders'),
+          where() {
+            return {
+              where() {
+                return {
+                  limit() {
+                    return {
+                      async get() {
+                        const cur = db._store.get(orderId);
+                        return {
+                          empty: !cur || cur.status !== 'PENDING',
+                          docs: cur ? [{ id: orderId, data: () => structuredClone(cur) }] : []
+                        };
+                      }
+                    };
+                  }
+                };
+              }
+            };
+          }
+        };
+      }
+      return origCollection(name);
+    };
+    const sendEmail = vi.fn().mockResolvedValue({ success: true, provider: 'resend', id: 're_recon_1' });
+    const getUser = vi.fn().mockResolvedValue({ email: 'auth.user@example.com', displayName: 'Auth User' });
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        order_id: orderId,
+        order_status: 'PAID',
+        order_amount: 299,
+        order_currency: 'INR',
+        customer_details: { customer_id: 'uid_auth_lookup_1' }
+      })
+    });
+
+    await runReconciliation({}, {
+      db,
+      env: {
+        GCLOUD_PROJECT: 'smartwill-india-staging-65a7f',
+        CASHFREE_ENV: 'SANDBOX',
+        CASHFREE_APP_ID: 'TEST_app_12345',
+        CASHFREE_SECRET_KEY: 'cfsk_ma_test_secret_12345'
+      },
+      sendEmail,
+      authAdmin: { getUser }
+    });
+    expect(getUser).toHaveBeenCalledWith('uid_auth_lookup_1');
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+    expect(sendEmail.mock.calls[0][0].to).toBe('auth.user@example.com');
+  });
 });
