@@ -126,9 +126,7 @@ async function fetchCreditDocs(t, db, { payerUid, referredBy, creditRedeemed, is
   let referrerCreditDoc = null;
 
   if (isPaid) {
-    if (creditRedeemed > 0) {
-      payerCreditDoc = await t.get(db.collection('referralCredits').doc(payerUid));
-    }
+    payerCreditDoc = await t.get(db.collection('referralCredits').doc(payerUid));
     if (referredBy && referredBy !== payerUid) {
       referrerCreditDoc = await t.get(db.collection('referralCredits').doc(referredBy));
     }
@@ -188,17 +186,34 @@ function applyCreditWrites(t, db, admin, {
     }
 
     // 2. Reward referrer (idempotent via processReferralRewardState)
+    //    Keeps existing ₹50 referral credit unchanged AND grants at most 1 banked
+    //    referral version bonus per friend's FIRST paid order (no self-referral).
     if (referredBy && referredBy !== payerUid && referrerCreditDoc) {
       const refData = referrerCreditDoc.exists ? referrerCreditDoc.data() : {};
       const { shouldCredit } = processReferralRewardState(refData, orderId);
       if (shouldCredit) {
-        t.set(db.collection('referralCredits').doc(referredBy), {
+        const creditedFriends = Array.isArray(refData.creditedFriendUids) ? refData.creditedFriendUids : [];
+        const friendBonusEligible = Boolean(
+          referredBy &&
+          payerUid &&
+          referredBy.trim() !== payerUid.trim() &&
+          !creditedFriends.includes(payerUid.trim())
+        );
+        const nextUnusedBonus = friendBonusEligible
+          ? Math.min(1, Number(refData.unusedReferralVersionBonus || 0) + 1)
+          : Number(refData.unusedReferralVersionBonus || 0);
+        const refUpdate = {
           balance: (refData.balance || 0) + 50,
           totalEarned: (refData.totalEarned || 0) + 50,
           totalReferred: (refData.totalReferred || 0) + 1,
           creditedOrderIds: admin.firestore.FieldValue.arrayUnion(orderId),
           lastCreditedAt: admin.firestore.FieldValue.serverTimestamp()
-        }, { merge: true });
+        };
+        if (friendBonusEligible) {
+          refUpdate.creditedFriendUids = admin.firestore.FieldValue.arrayUnion(payerUid.trim());
+          refUpdate.unusedReferralVersionBonus = nextUnusedBonus;
+        }
+        t.set(db.collection('referralCredits').doc(referredBy), refUpdate, { merge: true });
       }
     }
   } else {

@@ -4,6 +4,8 @@ const { verifyCryptographicContextToken, verifyCryptographicContextTokenDistribu
 const { canonicalizeWillSnapshot } = require('../functions/willSnapshotSerializer.cjs');
 const crypto = require('crypto');
 const { validateAssetAllocations } = require('./_lib/validation/assetAllocationValidator.cjs');
+const { checkAndRecordVersionIssuanceInTx } = require('../functions/willVersionLimit.internal.cjs');
+const { findPaidOrdersForWill } = require('./_lib/payments/paidOrderLookup');
 
 module.exports = async function handler(req, res, testDeps = {}) {
   const effectiveDb = testDeps.db !== undefined ? testDeps.db : db;
@@ -86,6 +88,10 @@ module.exports = async function handler(req, res, testDeps = {}) {
         transaction.get(evalRef),
         transaction.get(issuanceRef)
       ]);
+      const hasOrdersWhere = typeof effectiveDb.collection('orders').where === 'function';
+      const txAllValidOrders = hasOrdersWhere
+        ? (await findPaidOrdersForWill(effectiveDb, { uid: auth.uid, willId, tx: transaction })).validOrders.map(v => v.order)
+        : [];
 
       // Requirement 1.3: If order document does not exist, reject with HTTP 403
       if (!orderDoc.exists) throw new Error('ERR_ORDER_NOT_FOUND');
@@ -189,6 +195,15 @@ module.exports = async function handler(req, res, testDeps = {}) {
         timestamp: serverTimestamp
       };
 
+      // Shared atomic version-limit check & recorder (keeps Goa verify-download in parity with generate-pdf).
+      await checkAndRecordVersionIssuanceInTx({
+        tx: transaction,
+        orderRef,
+        orderData: order,
+        allValidOrdersForWill: txAllValidOrders.length > 0 ? txAllValidOrders : [order],
+        snapshotHash: claims.snapshotHash
+      });
+
       // Use create semantics so Firestore rejects an already-existing JTI.
       // The transaction has already read issuanceRef; contention causes a
       // transaction retry, which then observes exists and fails closed.
@@ -215,7 +230,7 @@ module.exports = async function handler(req, res, testDeps = {}) {
       'ERR_STALE_EVALUATION_SNAPSHOT', 'ERR_TOKEN_REPLAY_ATTACK', 'ERR_UNBOUND_LEGACY_ORDER',
       'ERR_EVALUATION_NOT_FOUND', 'ERR_EVALUATION_OWNER_MISMATCH', 'ERR_EVALUATION_SNAPSHOT_MISMATCH',
       'ERR_EVALUATION_CANNOT_GENERATE', 'ERR_EVALUATION_PROVISIONAL', 'ERR_EVALUATION_ORDER_MISMATCH',
-      'ERR_TOKEN_ALREADY_CONSUMED', 'ERR_INVALID_ASSET_ALLOCATIONS'
+      'ERR_TOKEN_ALREADY_CONSUMED', 'ERR_INVALID_ASSET_ALLOCATIONS', 'ERR_VERSION_LIMIT_REACHED'
     ]);
     const code = known.has(error.message) ? error.message : 'ERR_ISSUANCE_AUTHORIZATION_FAILED';
 
@@ -233,6 +248,13 @@ module.exports = async function handler(req, res, testDeps = {}) {
         : (code === 'ERR_WILL_NOT_FOUND' || code === 'ERR_EVALUATION_NOT_FOUND' ? 404 : 403));
 
     console.error(`[Download Verify Error] requestId=${requestId}, uid=${auth.uid}, code=${code}, error=${error.message}`);
-    return res.status(status).json({ authorized: false, code, error: 'PDF issuance authorization failed.' });
+    return res.status(status).json({
+      authorized: false,
+      code,
+      ...(error && error.versionAllowance ? { versionAllowance: error.versionAllowance } : {}),
+      error: code === 'ERR_VERSION_LIMIT_REACHED'
+        ? 'All changed Will versions on this order have been used. Re-downloads of existing versions remain free.'
+        : 'PDF issuance authorization failed.'
+    });
   }
 };

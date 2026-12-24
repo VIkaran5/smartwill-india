@@ -2921,7 +2921,15 @@ describe('SmartWill India — Stage 1 Revision 14.1 Acceptance Tests (1–30)', 
                 get: async () => ({
                   exists: Boolean(mockOrdersStore[orderId]),
                   data: () => mockOrdersStore[orderId]
-                })
+                }),
+                set: async (data, opts) => {
+                  mockOrdersStore[orderId] = (opts && opts.merge && mockOrdersStore[orderId])
+                    ? { ...mockOrdersStore[orderId], ...data }
+                    : data;
+                },
+                update: async (patch) => {
+                  mockOrdersStore[orderId] = { ...(mockOrdersStore[orderId] || {}), ...patch };
+                }
               })
             };
           }

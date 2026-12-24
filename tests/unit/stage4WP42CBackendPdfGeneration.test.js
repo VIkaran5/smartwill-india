@@ -492,6 +492,12 @@ function createMockFirestore(initialData = {}, options = {}) {
               throw err;
             }
             pendingWrites.push({ ref, val, key });
+          },
+          update: (ref, patch) => {
+            const key = ref.parentDocId ? `${ref.parentDocId}_${ref.id}` : ref.id;
+            const map = ref.colName === 'auditLogs' ? store._auditLogsMap : (store[ref.colName] || new Map());
+            const existing = map?.get(key) || {};
+            pendingWrites.push({ ref, val: { ...existing, ...JSON.parse(JSON.stringify(patch)) }, key });
           }
         };
 

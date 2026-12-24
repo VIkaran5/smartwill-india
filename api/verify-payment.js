@@ -1,6 +1,7 @@
 const { db } = require('./_lib/firebase');
 const { handleCORS, enforcePost, getValidatedCashfreeConfig, verifyAuth, generateRequestId, checkRateLimit } = require('./_lib/middleware');
 const { fetchCreditDocs, applyCreditWrites } = require('./_lib/referral-helpers');
+const { createInitialVersionAllowance } = require('../functions/willVersionLimit.internal.cjs');
 const { validateVerifyPaymentPayload } = require('./_lib/validation/verifyPaymentSchema');
 const emailMailer = require('./email');
 
@@ -214,10 +215,20 @@ module.exports = async function handler(req, res, testDeps = {}) {
             verifiedAt: serverTimestamp,
             paidAt: isPaid ? serverTimestamp : null
           };
+          const payerCreditData = (payerCreditDoc && payerCreditDoc.exists) ? (payerCreditDoc.data() || {}) : {};
+          const consumeBankedVersionBonus = Boolean(isPaid && Number(payerCreditData.unusedReferralVersionBonus || 0) >= 1);
           if (isPaid) {
             orderUpdatePayload.receiptEmail = { status: 'PENDING', attempts: 0 };
+            orderUpdatePayload.versionAllowance = createInitialVersionAllowance({
+              referralBonusGranted: consumeBankedVersionBonus
+            });
           }
           t.update(orderRef, orderUpdatePayload);
+          if (consumeBankedVersionBonus) {
+            t.set(effectiveDb.collection('referralCredits').doc(auth.uid), {
+              unusedReferralVersionBonus: 0
+            }, { merge: true });
+          }
 
           applyCreditWrites(t, effectiveDb, admin, {
             orderId, ...creditParams, payerCreditDoc, referrerCreditDoc

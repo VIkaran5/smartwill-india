@@ -32,6 +32,8 @@ const {
 const { canonicalizeWillSnapshot } = require('../functions/willSnapshotSerializer.cjs');
 const crypto = require('crypto');
 const { validateAssetAllocations } = require('./_lib/validation/assetAllocationValidator.cjs');
+const { checkAndRecordVersionIssuanceInTx } = require('../functions/willVersionLimit.internal.cjs');
+const { findPaidOrdersForWill } = require('./_lib/payments/paidOrderLookup');
 
 /**
  * Strict validator for Firestore payment timestamps.
@@ -820,11 +822,18 @@ function createGeneratePdfHandler(factoryDeps = {}) {
           transaction.get(evalRef),
           transaction.get(issuanceRef)
         ];
+        const hasOrdersWhere = typeof effectiveDb.collection('orders').where === 'function';
+        const paidOrdersQuery = hasOrdersWhere
+          ? effectiveDb.collection('orders').where('uid', '==', auth.uid).where('willId', '==', willId).where('status', '==', 'PAID')
+          : null;
         if (approvalRef && revocationRef) {
           txGets.push(transaction.get(approvalRef));
           txGets.push(transaction.get(revocationRef));
         }
         const [txOrderDoc, txWillDoc, txEvalDoc, txIssuanceDoc, txApprovalDoc, txRevocationDoc] = await Promise.all(txGets);
+        const txAllValidOrders = paidOrdersQuery
+          ? (await findPaidOrdersForWill(effectiveDb, { uid: auth.uid, willId, tx: transaction })).validOrders.map(v => v.order)
+          : [];
 
         if (!txOrderDoc.exists) throw new Error('ERR_ORDER_NOT_FOUND');
         if (!txWillDoc.exists) throw new Error('ERR_WILL_NOT_FOUND');
@@ -946,6 +955,16 @@ function createGeneratePdfHandler(factoryDeps = {}) {
           timestamp: serverTimestamp
         };
 
+        // Atomic version-limit check & recorder (runs AFTER PDF bytes verified in Phase C;
+        // re-downloads of ANY hash issued on ANY valid PAID order for this Will are free).
+        await checkAndRecordVersionIssuanceInTx({
+          tx: transaction,
+          orderRef,
+          orderData: txOrder,
+          allValidOrdersForWill: txAllValidOrders.length > 0 ? txAllValidOrders : [txOrder],
+          snapshotHash: claims.snapshotHash
+        });
+
         // Strict create-only semantics — fails closed if record already exists
         transaction.create(issuanceRef, issuanceRecord);
         transaction.create(auditRef, auditRecord);
@@ -980,7 +999,7 @@ function createGeneratePdfHandler(factoryDeps = {}) {
         'ERR_EVALUATION_NOT_FOUND', 'ERR_EVALUATION_OWNER_MISMATCH', 'ERR_EVALUATION_SNAPSHOT_MISMATCH',
         'ERR_EVALUATION_CANNOT_GENERATE', 'ERR_EVALUATION_PROVISIONAL', 'ERR_EVALUATION_ORDER_MISMATCH',
         'ERR_TOKEN_ALREADY_CONSUMED', 'ERR_INVALID_ASSET_ALLOCATIONS', 'ERR_JURISDICTION_CONTEXT_MISMATCH',
-        'ERR_NON_GOA_LEGAL_APPROVAL_REQUIRED', 'ERR_EXECUTION_READINESS_FAILED'
+        'ERR_NON_GOA_LEGAL_APPROVAL_REQUIRED', 'ERR_EXECUTION_READINESS_FAILED', 'ERR_VERSION_LIMIT_REACHED'
       ]);
 
       const code = knownErrors.has(err.message) ? err.message : 'ERR_PDF_ISSUANCE_FAILED';
@@ -994,7 +1013,10 @@ function createGeneratePdfHandler(factoryDeps = {}) {
       return res.status(status).json({
         success: false,
         code,
-        error: 'PDF generation and authorization failed.'
+        ...(err && err.versionAllowance ? { versionAllowance: err.versionAllowance } : {}),
+        error: code === 'ERR_VERSION_LIMIT_REACHED'
+          ? 'All changed Will versions on this order have been used. Re-downloads of existing versions remain free.'
+          : 'PDF generation and authorization failed.'
       });
     }
   };

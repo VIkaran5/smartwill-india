@@ -42,6 +42,7 @@ const { canonicalizeWillSnapshot } = require('../functions/willSnapshotSerialize
 const { validateWillDataPayload } = require('./_lib/validation/willDataSchema');
 const { validateAssetAllocations } = require('./_lib/validation/assetAllocationValidator.cjs');
 const { resolveAuthoritativePaidOrderForEvaluation } = require('./_lib/payments/paidOrderLookup');
+const { computeVersionAllowance } = require('../functions/willVersionLimit.internal.cjs');
 
 function persistedImmutableToPlainDto(value) {
   if (value === null || value === undefined || typeof value !== 'object') return value;
@@ -769,6 +770,7 @@ function createEvaluateLegalHandler({
       // The final /api/verify-download transaction repeats these checks before authorization.
       let isVerifiedPaidOrderForWill = false;
       let resolvedOrderId = null;
+      let resolvedVersionAllowance = null;
       if (canGenerateWill === true) {
         try {
           const orderResolution = await resolveAuthoritativePaidOrderForEvaluation(effectiveDb, {
@@ -778,11 +780,15 @@ function createEvaluateLegalHandler({
           });
           isVerifiedPaidOrderForWill = orderResolution.isVerifiedPaid;
           resolvedOrderId = orderResolution.orderId;
+          resolvedVersionAllowance = orderResolution.order
+            ? computeVersionAllowance(orderResolution.order)
+            : null;
         } catch (orderLookupError) {
           // Payment/order lookup failure must never mint a PDF issuance token.
           console.error('[PDF Issuance Order Check Failed]', orderLookupError.message);
           isVerifiedPaidOrderForWill = false;
           resolvedOrderId = null;
+          resolvedVersionAllowance = null;
         }
       }
 
@@ -961,6 +967,7 @@ function createEvaluateLegalHandler({
             },
         snapshotHash,
         paidOrderId: resolvedOrderId || null,
+        versionAllowance: resolvedVersionAllowance,
         pdfIssuanceToken,
         inheritanceCalculation,
         evaluatedWillData: {

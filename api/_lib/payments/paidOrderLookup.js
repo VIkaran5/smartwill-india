@@ -1,5 +1,7 @@
 'use strict';
 
+const { computeVersionAllowance } = require('../../../functions/willVersionLimit.internal.cjs');
+
 /**
  * SmartWill India — Shared Authoritative Paid-Order Lookup & Single Repayment Gate
  *
@@ -106,12 +108,25 @@ async function evaluateRepaymentEligibility(db, { uid, willId, tx = null }) {
   }
 
   if (validOrders.length > 0) {
+    const allowance = computeVersionAllowance(validOrders[0].order);
+    if (allowance.remaining > 0) {
+      return {
+        allowed: false,
+        code: 'ERR_WILL_ALREADY_PAID',
+        httpStatus: 409,
+        orderId: validOrders[0].orderId,
+        versionAllowance: allowance,
+        message: `This Will is already paid (${allowance.remaining} edit${allowance.remaining === 1 ? '' : 's'} remaining). You can download it without paying again.`
+      };
+    }
+    // Allowance exhausted on the latest valid PAID order: allow a fresh ₹299 payment.
     return {
-      allowed: false,
-      code: 'ERR_WILL_ALREADY_PAID',
-      httpStatus: 409,
-      orderId: validOrders[0].orderId,
-      message: 'This Will is already paid. You can download it without paying again.'
+      allowed: true,
+      code: null,
+      httpStatus: 200,
+      orderId: null,
+      versionAllowance: allowance,
+      message: null
     };
   }
 

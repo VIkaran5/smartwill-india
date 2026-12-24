@@ -120,6 +120,18 @@ export async function generateWillPDF(willData) {
     throw new Error(`ERR_NON_GOA_LEGAL_APPROVAL_REQUIRED: ${gateMsg}`);
   }
 
+  // ── Update versions-left indicator when server returns versionAllowance ──
+  if (typeof document !== 'undefined' && legalEvaluation?.versionAllowance) {
+    const va = legalEvaluation.versionAllowance;
+    const vaEl = document.getElementById('versionAllowanceDisplay');
+    if (vaEl) {
+      vaEl.classList.remove('hidden');
+      vaEl.textContent = va.remaining > 0
+        ? `Versions used: ${va.used} of ${va.totalAllowed} (${va.remaining} edit${va.remaining === 1 ? '' : 's'} left) — re-downloads are free.`
+        : `All ${va.totalAllowed} Will versions used — re-downloads remain free. Refer a friend for 1 extra version or start a new ₹299 pack.`;
+    }
+  }
+
   // ── Payment + V2 issuance authorization (after successful legal evaluation) ──
   // Always prefer authoritative server paidOrderId over localStorage and replace/clear stale cache.
   // Real server always returns paidOrderId (string or null); only allow local orderId fallback when

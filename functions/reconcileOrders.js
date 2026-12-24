@@ -26,6 +26,7 @@ const functions = require('firebase-functions');
 const admin = require('firebase-admin');
 const { fetchCreditDocs, applyCreditWrites } = require('./referral-helpers');
 const { dispatchOrderReceiptEmail } = require('./receiptEmail.internal.cjs');
+const { createInitialVersionAllowance } = require('./willVersionLimit.internal.cjs');
 const { isCashfreeOrderPaymentValid, resolveCashfreeOrderStatus } = require('./cashfreePayment.cjs');
 const { getValidatedReconcileCashfreeConfig } = require('./cashfreeEnvironment.cjs');
 
@@ -253,10 +254,20 @@ async function runReconciliation(context = {}, overrides = {}) {
           reconciledAt: admin.firestore.FieldValue.serverTimestamp(),
           paidAt: isPaid ? admin.firestore.FieldValue.serverTimestamp() : null
         };
+        const payerCreditData = (payerCreditDoc && payerCreditDoc.exists) ? (payerCreditDoc.data() || {}) : {};
+        const consumeBankedVersionBonus = Boolean(isPaid && Number(payerCreditData.unusedReferralVersionBonus || 0) >= 1);
         if (isPaid) {
           reconcileOrderUpdate.receiptEmail = { status: 'PENDING', attempts: 0 };
+          reconcileOrderUpdate.versionAllowance = createInitialVersionAllowance({
+            referralBonusGranted: consumeBankedVersionBonus
+          });
         }
         t.update(orderRef, reconcileOrderUpdate);
+        if (consumeBankedVersionBonus) {
+          t.set(effectiveDb.collection('referralCredits').doc(orderData.uid), {
+            unusedReferralVersionBonus: 0
+          }, { merge: true });
+        }
 
         t.set(auditRef, {
           event: `Reconciliation: ${finalStatus}`,
