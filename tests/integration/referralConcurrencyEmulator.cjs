@@ -434,6 +434,78 @@ async function main() {
   assert.deepEqual((await db.collection('orders').doc('SW_VL_FRESH').get()).data().versionAllowance.issuedSnapshotHashes, ['d'.repeat(64)]);
   console.log('PASS TEST 6: issuance counts on latest valid PAID order with free slot even when token names older order');
 
+  // TEST 7 (Live Firestore Emulator): Aggregate allowance across ALL valid PAID orders
+  // Newest order exhausted (4/4), older order has 1 bonus slot (3/4):
+  // create-order MUST refuse payment (409 ERR_WILL_ALREADY_PAID, 0 Cashfree calls),
+  // screen aggregate shows 1 remaining, download succeeds on older order,
+  // and only once total remaining === 0 is repayment allowed.
+  const { computeTotalVersionAllowance } = require('../../functions/willVersionLimit.internal.cjs');
+  const { evaluateRepaymentEligibility } = require('../../api/_lib/payments/paidOrderLookup');
+
+  const aggUid = 'emulator-vl-aggregate';
+  const aggWillId = `will-${aggUid}`;
+  await reset(aggUid);
+  await db.collection('users').doc(aggUid).set({});
+  await db.collection('orders').doc('SW_AGG_OLDER').set({
+    orderId: 'SW_AGG_OLDER', uid: aggUid, willId: aggWillId,
+    status: 'PAID', currency: 'INR', expectedAmount: 299, amount: 299, amount_paid: 299,
+    cashfreeOrderId: 'SW_AGG_OLDER', cashfreeCustomerId: aggUid,
+    paidAt: '2026-11-01T10:00:00.000Z', verifiedAt: '2026-11-01T10:00:05.000Z',
+    versionAllowance: {
+      baseVersions: 3, referralBonusGranted: true, referralBonusOrderId: 'SW_AGG_F1',
+      referralBonusRevoked: false, issuedSnapshotHashes: ['1'.repeat(64), '2'.repeat(64), '3'.repeat(64)]
+    }
+  });
+  await db.collection('orders').doc('SW_AGG_NEWEST').set({
+    orderId: 'SW_AGG_NEWEST', uid: aggUid, willId: aggWillId,
+    status: 'PAID', currency: 'INR', expectedAmount: 299, amount: 299, amount_paid: 299,
+    cashfreeOrderId: 'SW_AGG_NEWEST', cashfreeCustomerId: aggUid,
+    paidAt: '2026-12-20T10:00:00.000Z', verifiedAt: '2026-12-20T10:00:05.000Z',
+    versionAllowance: {
+      baseVersions: 3, referralBonusGranted: true, referralBonusOrderId: 'SW_AGG_F2',
+      referralBonusRevoked: false, issuedSnapshotHashes: ['4'.repeat(64), '5'.repeat(64), '6'.repeat(64), '7'.repeat(64)]
+    }
+  });
+
+  // create-order MUST refuse with 409 ERR_WILL_ALREADY_PAID and 0 Cashfree calls
+  const aggCfTracker = { calls: 0 };
+  const aggCreate = await createOrder(aggUid, aggWillId, 'success', aggCfTracker);
+  assert.equal(aggCreate.res.statusCode, 409, 'create-order must refuse payment while older order has 1 bonus slot');
+  assert.equal(aggCreate.res.body?.code, 'ERR_WILL_ALREADY_PAID');
+  assert.equal(aggCfTracker.calls, 0, 'Cashfree must not be called when a bonus slot remains on an older order');
+
+  // Aggregate allowance shows 1 remaining (7/8 used)
+  const aggFoundBefore = await findPaidOrdersForWill(db, { uid: aggUid, willId: aggWillId });
+  const aggAllowanceBefore = computeTotalVersionAllowance(aggFoundBefore.validOrders.map((v) => v.order));
+  assert.equal(aggAllowanceBefore.totalAllowed, 8);
+  assert.equal(aggAllowanceBefore.used, 7);
+  assert.equal(aggAllowanceBefore.remaining, 1);
+
+  // Download consumes the 1 bonus slot on SW_AGG_OLDER
+  const aggIssueRes = await db.runTransaction(async (tx) => {
+    const newestRef = db.collection('orders').doc('SW_AGG_NEWEST');
+    const newestDoc = await tx.get(newestRef);
+    const found = await findPaidOrdersForWill(db, { uid: aggUid, willId: aggWillId, tx });
+    return checkAndRecordVersionIssuanceInTx({
+      tx,
+      orderRef: newestRef,
+      orderData: newestDoc.data(),
+      allValidOrdersForWill: found.validOrders.map((v) => v.order),
+      allValidOrderEntries: found.validOrders.map((v) => ({ orderId: v.orderId, ref: v.ref, data: v.order, paidAtMs: v.paidAtMs })),
+      snapshotHash: '8'.repeat(64)
+    });
+  });
+  assert.equal(aggIssueRes.allowed, true);
+  assert.equal(aggIssueRes.countedOrderId, 'SW_AGG_OLDER');
+  assert.equal(aggIssueRes.allowance.remaining, 0);
+  assert.equal(aggIssueRes.allowance.used, 8);
+
+  // Now total remaining === 0 across ALL valid PAID orders -> repayment IS allowed
+  const aggRepayAfter = await evaluateRepaymentEligibility(db, { uid: aggUid, willId: aggWillId });
+  assert.equal(aggRepayAfter.allowed, true);
+  assert.equal(aggRepayAfter.versionAllowance.remaining, 0);
+  console.log('PASS TEST 7: aggregate allowance blocks create-order while older order has bonus slot, downloads on older order, allows repayment at 0');
+
   console.log('ALL REFERRAL CREDIT EMULATOR TESTS PASSED');
 }
 

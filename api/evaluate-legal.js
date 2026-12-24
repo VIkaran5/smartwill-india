@@ -42,7 +42,7 @@ const { canonicalizeWillSnapshot } = require('../functions/willSnapshotSerialize
 const { validateWillDataPayload } = require('./_lib/validation/willDataSchema');
 const { validateAssetAllocations } = require('./_lib/validation/assetAllocationValidator.cjs');
 const { resolveAuthoritativePaidOrderForEvaluation } = require('./_lib/payments/paidOrderLookup');
-const { computeVersionAllowance } = require('../functions/willVersionLimit.internal.cjs');
+const { computeTotalVersionAllowance } = require('../functions/willVersionLimit.internal.cjs');
 
 function persistedImmutableToPlainDto(value) {
   if (value === null || value === undefined || typeof value !== 'object') return value;
@@ -780,9 +780,9 @@ function createEvaluateLegalHandler({
           });
           isVerifiedPaidOrderForWill = orderResolution.isVerifiedPaid;
           resolvedOrderId = orderResolution.orderId;
-          resolvedVersionAllowance = orderResolution.order
-            ? computeVersionAllowance(orderResolution.order)
-            : null;
+          resolvedVersionAllowance = (orderResolution.allValidOrders && orderResolution.allValidOrders.length > 0)
+            ? computeTotalVersionAllowance(orderResolution.allValidOrders)
+            : (orderResolution.order ? computeTotalVersionAllowance([orderResolution.order]) : null);
         } catch (orderLookupError) {
           // Payment/order lookup failure must never mint a PDF issuance token.
           console.error('[PDF Issuance Order Check Failed]', orderLookupError.message);

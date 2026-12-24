@@ -71,6 +71,49 @@ function computeVersionAllowance(order) {
   };
 }
 
+/**
+ * Single source of truth for total version allowance across ALL valid PAID orders
+ * belonging to a user + Will. A new ₹299 payment is allowed ONLY when `remaining === 0`.
+ */
+function computeTotalVersionAllowance(allValidOrders = []) {
+  const orders = Array.isArray(allValidOrders) ? allValidOrders.filter(Boolean) : [];
+  if (orders.length === 0) {
+    return {
+      baseVersions: 0,
+      referralBonus: 0,
+      totalAllowed: 0,
+      used: 0,
+      remaining: 0,
+      orderCount: 0,
+      issuedSnapshotHashes: []
+    };
+  }
+  let baseVersions = 0;
+  let referralBonus = 0;
+  let totalAllowed = 0;
+  let used = 0;
+  let remaining = 0;
+  const hashSet = new Set();
+  for (const ord of orders) {
+    const va = computeVersionAllowance(ord);
+    baseVersions += va.baseVersions;
+    referralBonus += va.referralBonus;
+    totalAllowed += va.totalAllowed;
+    used += va.used;
+    remaining += va.remaining;
+    for (const h of va.issuedSnapshotHashes) hashSet.add(h);
+  }
+  return {
+    baseVersions,
+    referralBonus,
+    totalAllowed,
+    used,
+    remaining,
+    orderCount: orders.length,
+    issuedSnapshotHashes: Array.from(hashSet)
+  };
+}
+
 function isSnapshotHashAlreadyIssued(snapshotHash, allValidOrdersForWill = []) {
   if (typeof snapshotHash !== 'string' || !snapshotHash) return false;
   for (const ord of allValidOrdersForWill) {
@@ -125,7 +168,7 @@ async function checkAndRecordVersionIssuanceInTx({
         ? allValidOrdersForWill
         : (orderData ? [orderData] : []));
 
-  const currentAllowance = computeVersionAllowance(orderData);
+  const currentAllowance = computeTotalVersionAllowance(candidates);
   if (isSnapshotHashAlreadyIssued(snapshotHash, candidates)) {
     return {
       allowed: true,
@@ -140,22 +183,24 @@ async function checkAndRecordVersionIssuanceInTx({
   let targetRef = orderRef;
   let targetData = orderData;
   let targetOrderId = (orderData && orderData.orderId) || (orderRef && orderRef.id) || null;
-  let targetAllowance = currentAllowance;
+  let targetIdx = -1;
+  let targetAllowance = computeVersionAllowance(orderData);
 
   if (entries.length > 0) {
-    const withSlot = entries.find((e) => e && e.ref && e.data && computeVersionAllowance(e.data).remaining > 0);
-    if (withSlot) {
+    const idx = entries.findIndex((e) => e && e.ref && e.data && computeVersionAllowance(e.data).remaining > 0);
+    if (idx >= 0) {
+      const withSlot = entries[idx];
+      targetIdx = idx;
       targetRef = withSlot.ref;
       targetData = withSlot.data;
       targetOrderId = withSlot.orderId || (withSlot.data && withSlot.data.orderId) || (withSlot.ref && withSlot.ref.id) || null;
       targetAllowance = computeVersionAllowance(withSlot.data);
     } else {
-      const latestAllowance = computeVersionAllowance(entries[0].data);
       const err = new Error('ERR_VERSION_LIMIT_REACHED');
-      err.versionAllowance = latestAllowance;
+      err.versionAllowance = currentAllowance;
       throw err;
     }
-  } else if (currentAllowance.used >= currentAllowance.totalAllowed) {
+  } else if (targetAllowance.used >= targetAllowance.totalAllowed) {
     const err = new Error('ERR_VERSION_LIMIT_REACHED');
     err.versionAllowance = currentAllowance;
     throw err;
@@ -178,11 +223,15 @@ async function checkAndRecordVersionIssuanceInTx({
   } else {
     await tx.set(targetRef, { versionAllowance: nextVa }, { merge: true });
   }
+  const updatedOrderData = { ...targetData, versionAllowance: nextVa };
+  const updatedCandidates = targetIdx >= 0
+    ? candidates.map((c, i) => (i === targetIdx ? updatedOrderData : c))
+    : [updatedOrderData];
   return {
     allowed: true,
     isRedownload: false,
     countedOrderId: targetOrderId,
-    allowance: computeVersionAllowance({ ...targetData, versionAllowance: nextVa })
+    allowance: computeTotalVersionAllowance(updatedCandidates)
   };
 }
 
@@ -191,6 +240,7 @@ module.exports = {
   INITIAL_VERSION_ALLOWANCE,
   createInitialVersionAllowance,
   computeVersionAllowance,
+  computeTotalVersionAllowance,
   isSnapshotHashAlreadyIssued,
   computeReferralVersionBonus,
   checkAndRecordVersionIssuanceInTx

@@ -1,6 +1,9 @@
 'use strict';
 
-const { computeVersionAllowance } = require('../../../functions/willVersionLimit.internal.cjs');
+const {
+  computeVersionAllowance,
+  computeTotalVersionAllowance
+} = require('../../../functions/willVersionLimit.internal.cjs');
 
 /**
  * SmartWill India — Shared Authoritative Paid-Order Lookup & Single Repayment Gate
@@ -108,18 +111,19 @@ async function evaluateRepaymentEligibility(db, { uid, willId, tx = null }) {
   }
 
   if (validOrders.length > 0) {
-    const allowance = computeVersionAllowance(validOrders[0].order);
+    const allowance = computeTotalVersionAllowance(validOrders.map((v) => v.order));
     if (allowance.remaining > 0) {
+      const orderWithSlot = validOrders.find((v) => computeVersionAllowance(v.order).remaining > 0) || validOrders[0];
       return {
         allowed: false,
         code: 'ERR_WILL_ALREADY_PAID',
         httpStatus: 409,
-        orderId: validOrders[0].orderId,
+        orderId: orderWithSlot.orderId,
         versionAllowance: allowance,
         message: `This Will is already paid (${allowance.remaining} edit${allowance.remaining === 1 ? '' : 's'} remaining). You can download it without paying again.`
       };
     }
-    // Allowance exhausted on the latest valid PAID order: allow a fresh ₹299 payment.
+    // Total allowance exhausted across ALL valid PAID orders: allow a fresh ₹299 payment.
     return {
       allowed: true,
       code: null,
@@ -149,25 +153,34 @@ async function evaluateRepaymentEligibility(db, { uid, willId, tx = null }) {
  */
 async function resolveAuthoritativePaidOrderForEvaluation(db, { uid, willId, requestedOrderId = null }) {
   if (!db || !uid || !willId) {
-    return { orderId: null, order: null, isVerifiedPaid: false };
+    return { orderId: null, order: null, allValidOrders: [], isVerifiedPaid: false };
   }
 
   if (requestedOrderId) {
     const orderDoc = await db.collection('orders').doc(requestedOrderId).get();
     const order = orderDoc && orderDoc.exists ? (orderDoc.data() || {}) : null;
     if (isValidPaidOrderRecord(order, { uid, willId, orderId: requestedOrderId })) {
-      return { orderId: requestedOrderId, order, isVerifiedPaid: true };
+      let allValidOrders = [order];
+      const ordersCol = db.collection('orders');
+      if (ordersCol && typeof ordersCol.where === 'function') {
+        const found = await findPaidOrdersForWill(db, { uid, willId });
+        if (found.validOrders.length > 0) {
+          allValidOrders = found.validOrders.map((v) => v.order);
+        }
+      }
+      return { orderId: requestedOrderId, order, allValidOrders, isVerifiedPaid: true };
     }
-    return { orderId: null, order: null, isVerifiedPaid: false };
+    return { orderId: null, order: null, allValidOrders: [], isVerifiedPaid: false };
   }
 
   const { validOrders } = await findPaidOrdersForWill(db, { uid, willId });
   if (validOrders.length === 0) {
-    return { orderId: null, order: null, isVerifiedPaid: false };
+    return { orderId: null, order: null, allValidOrders: [], isVerifiedPaid: false };
   }
   return {
     orderId: validOrders[0].orderId,
     order: validOrders[0].order,
+    allValidOrders: validOrders.map((v) => v.order),
     isVerifiedPaid: true
   };
 }

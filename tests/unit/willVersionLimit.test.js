@@ -338,4 +338,112 @@ describe('Will Version Limit — shared functions/willVersionLimit.internal.cjs'
     expect(legacyCreditWrite.data.unusedReferralVersionBonusOrderId).toBeUndefined();
     expect(legacyCreditWrite.data.creditedFriendUids).toBeUndefined();
   });
+
+  it('Aggregate allowance: newest order exhausted (4/4), older order has 1 bonus slot (3/4) blocks repayment, shows 1 left, downloads on older order, then allows repayment at 0', async () => {
+    const {
+      computeTotalVersionAllowance,
+      checkAndRecordVersionIssuanceInTx
+    } = require('../../functions/willVersionLimit.internal.cjs');
+    const {
+      evaluateRepaymentEligibility,
+      resolveAuthoritativePaidOrderForEvaluation
+    } = require('../../api/_lib/payments/paidOrderLookup.js');
+
+    const olderOrder = makeOrder({
+      orderId: 'SW_ORD_OLDER_BONUS',
+      paidAt: '2026-11-01T10:00:00.000Z',
+      versionAllowance: {
+        baseVersions: 3,
+        referralBonusGranted: true,
+        referralBonusOrderId: 'SW_FRIEND_ORD_9',
+        referralBonusRevoked: false,
+        issuedSnapshotHashes: ['1'.repeat(64), '2'.repeat(64), '3'.repeat(64)]
+      }
+    });
+    const newestOrder = makeOrder({
+      orderId: 'SW_ORD_NEWEST_FULL',
+      paidAt: '2026-12-20T10:00:00.000Z',
+      versionAllowance: {
+        baseVersions: 3,
+        referralBonusGranted: true,
+        referralBonusOrderId: 'SW_FRIEND_ORD_10',
+        referralBonusRevoked: false,
+        issuedSnapshotHashes: ['4'.repeat(64), '5'.repeat(64), '6'.repeat(64), '7'.repeat(64)]
+      }
+    });
+
+    const store = new Map([
+      ['SW_ORD_OLDER_BONUS', olderOrder],
+      ['SW_ORD_NEWEST_FULL', newestOrder]
+    ]);
+    const oldRef = makeMockOrderRef(store, 'SW_ORD_OLDER_BONUS');
+    const newRef = makeMockOrderRef(store, 'SW_ORD_NEWEST_FULL');
+    const db = {
+      collection() {
+        return {
+          doc: (id) => makeMockOrderRef(store, id),
+          where() {
+            const q = {
+              where() { return q; },
+              async get() {
+                const docs = Array.from(store.entries()).map(([id, data]) => ({
+                  id,
+                  ref: makeMockOrderRef(store, id),
+                  data: () => structuredClone(data)
+                }));
+                return { empty: docs.length === 0, docs };
+              }
+            };
+            return q;
+          }
+        };
+      }
+    };
+
+    // 1. Single aggregate function returns 1 remaining across all orders
+    const agg = computeTotalVersionAllowance([newestOrder, olderOrder]);
+    expect(agg.totalAllowed).toBe(8);
+    expect(agg.used).toBe(7);
+    expect(agg.remaining).toBe(1);
+
+    // 2. evaluateRepaymentEligibility MUST refuse payment while 1 slot remains on older order
+    const repayBefore = await evaluateRepaymentEligibility(db, { uid: 'uid_user1', willId: 'will-uid_user1' });
+    expect(repayBefore.allowed).toBe(false);
+    expect(repayBefore.code).toBe('ERR_WILL_ALREADY_PAID');
+    expect(repayBefore.versionAllowance.remaining).toBe(1);
+
+    // 3. resolveAuthoritativePaidOrderForEvaluation returns allValidOrders even when newest orderId is passed
+    const resolved = await resolveAuthoritativePaidOrderForEvaluation(db, {
+      uid: 'uid_user1',
+      willId: 'will-uid_user1',
+      requestedOrderId: 'SW_ORD_NEWEST_FULL'
+    });
+    expect(resolved.isVerifiedPaid).toBe(true);
+    expect(resolved.allValidOrders).toHaveLength(2);
+    expect(computeTotalVersionAllowance(resolved.allValidOrders).remaining).toBe(1);
+
+    // 4. Issuance uses the 1 remaining slot on the older order (leaving newest untouched)
+    const tx = { update: (r, p) => r.update(p) };
+    const issueRes = await checkAndRecordVersionIssuanceInTx({
+      tx,
+      orderRef: newRef,
+      orderData: newestOrder,
+      allValidOrdersForWill: [newestOrder, olderOrder],
+      allValidOrderEntries: [
+        { orderId: 'SW_ORD_NEWEST_FULL', ref: newRef, data: newestOrder, paidAtMs: Date.parse(newestOrder.paidAt) },
+        { orderId: 'SW_ORD_OLDER_BONUS', ref: oldRef, data: olderOrder, paidAtMs: Date.parse(olderOrder.paidAt) }
+      ],
+      snapshotHash: '8'.repeat(64)
+    });
+    expect(issueRes.allowed).toBe(true);
+    expect(issueRes.countedOrderId).toBe('SW_ORD_OLDER_BONUS');
+    expect(issueRes.allowance.remaining).toBe(0);
+    expect(issueRes.allowance.totalAllowed).toBe(8);
+    expect(issueRes.allowance.used).toBe(8);
+
+    // 5. After that slot is consumed (total remaining === 0), repayment IS allowed
+    const repayAfter = await evaluateRepaymentEligibility(db, { uid: 'uid_user1', willId: 'will-uid_user1' });
+    expect(repayAfter.allowed).toBe(true);
+    expect(repayAfter.versionAllowance.remaining).toBe(0);
+  });
 });
