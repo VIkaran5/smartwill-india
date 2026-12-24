@@ -82,8 +82,7 @@ function getKeyMaterialString(preferLegacy = false, explicitUid = null) {
   return uid ? `${deviceId}_${uid}` : deviceId;
 }
 
-function deriveKey(preferLegacy = false, explicitUid = null) {
-  const keyMaterialString = getKeyMaterialString(preferLegacy, explicitUid);
+function deriveKeyByMaterial(keyMaterialString) {
   if (derivedKeyCache.has(keyMaterialString)) {
     return derivedKeyCache.get(keyMaterialString);
   }
@@ -112,8 +111,12 @@ function deriveKey(preferLegacy = false, explicitUid = null) {
   return keyPromise;
 }
 
-async function encryptPayload(plaintext, explicitUid = null, { forceDeviceLegacy = false } = {}) {
-  const key = await deriveKey(Boolean(forceDeviceLegacy), explicitUid);
+function deriveKey(preferLegacy = false, explicitUid = null) {
+  return deriveKeyByMaterial(getKeyMaterialString(preferLegacy, explicitUid));
+}
+
+async function encryptPayloadByKeyMaterial(plaintext, keyMaterialString) {
+  const key = await deriveKeyByMaterial(keyMaterialString);
   const iv = window.crypto.getRandomValues(new Uint8Array(12));
   const ciphertext = await window.crypto.subtle.encrypt(
     { name: 'AES-GCM', iv },
@@ -225,7 +228,7 @@ function startDrainLoop() {
             continue;
           }
           const encoded = isCryptoAvailable()
-            ? await encryptPayload(entry.payload, entry.explicitUid, { forceDeviceLegacy: entry.forceDeviceLegacy })
+            ? await encryptPayloadByKeyMaterial(entry.payload, entry.capturedKeyMaterial)
             : btoa(encodeURIComponent(entry.payload));
           if (entry.startEpoch !== storageEpoch || localStorage.getItem(DEVICE_ID_KEY) !== entry.startDeviceId) {
             continue;
@@ -256,6 +259,9 @@ export function saveDraft(stateData, explicitUid = null, { forceDeviceLegacy = f
   const startEpoch = storageEpoch;
   const startDeviceId = getDeviceId();
   const resolvedUid = forceDeviceLegacy ? '' : resolveActiveUid(explicitUid);
+  const capturedKeyMaterial = forceDeviceLegacy
+    ? startDeviceId
+    : (resolvedUid ? `${startDeviceId}_${resolvedUid}` : startDeviceId);
   const scopeKey = JSON.stringify([STORAGE_KEY, startDeviceId, resolvedUid, Boolean(forceDeviceLegacy)]);
   const savedAt = Number.isFinite(Number(stateData?.updatedAtClient)) && Number(stateData.updatedAtClient) > 0
     ? Number(stateData.updatedAtClient)
@@ -276,22 +282,24 @@ export function saveDraft(stateData, explicitUid = null, { forceDeviceLegacy = f
   });
 
   return new Promise((resolve) => {
-    // Rule 1: Merge/coalesce pending writes ONLY for the exact same user + storage key + epoch.
+    // Rule 1 & Point 3: Merge/coalesce pending writes ONLY for the exact same
+    // user + storage key + epoch, and place the merged entry at the TAIL so the
+    // latest saveDraft call is always written LAST (e.g. A, B, A -> B, A).
     // Never let one user's write replace or cancel another's.
-    const existing = pendingWrites.find((e) => e.scopeKey === scopeKey && e.startEpoch === startEpoch);
-    if (existing) {
+    const existingIdx = pendingWrites.findIndex((e) => e.scopeKey === scopeKey && e.startEpoch === startEpoch);
+    if (existingIdx >= 0) {
+      const [existing] = pendingWrites.splice(existingIdx, 1);
       existing.payload = payload;
-      existing.explicitUid = explicitUid;
-      existing.forceDeviceLegacy = Boolean(forceDeviceLegacy);
+      existing.capturedKeyMaterial = capturedKeyMaterial;
       existing.waiters.push(resolve);
+      pendingWrites.push(existing);
     } else {
       pendingWrites.push({
         scopeKey,
         startEpoch,
         startDeviceId,
+        capturedKeyMaterial,
         payload,
-        explicitUid,
-        forceDeviceLegacy: Boolean(forceDeviceLegacy),
         waiters: [resolve]
       });
     }
