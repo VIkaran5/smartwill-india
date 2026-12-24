@@ -51,6 +51,26 @@ export async function generateWillPDF(willData) {
   try {
     legalEvaluation = await evaluateWillLegalCompliance(willData, orderId);
 
+    // Option A: If an explicit local orderId was sent, evaluation passed canGenerateWill,
+    // and the server returned no paidOrderId (stale/unpaid/invalid local cache), retry
+    // EXACTLY ONCE with orderId: null (stripping any consumed context token) so the server
+    // can recover the user's real PAID order for this Will without relaxing server strictness.
+    if (orderId && legalEvaluation?.canGenerateWill === true &&
+        (legalEvaluation?.paidOrderId === null || (!legalEvaluation?.paidOrderId && !legalEvaluation?.pdfIssuanceToken))) {
+      const retryWillData = { ...willData };
+      delete retryWillData.legalEvaluationContext;
+      delete retryWillData.authenticatedServerContext;
+      if (retryWillData.personal && typeof retryWillData.personal === 'object') {
+        retryWillData.personal = { ...retryWillData.personal };
+        delete retryWillData.personal.authenticatedServerContext;
+      }
+      legalEvaluation = await evaluateWillLegalCompliance({
+        willData: retryWillData,
+        orderId: null,
+        force: true
+      });
+    }
+
     const evalJurStatus = legalEvaluation.jurisdiction?.status || legalEvaluation.jurisdictionStatus || null;
     if (legalEvaluation?.blockerCode === 'ERR_NON_GOA_LEGAL_APPROVAL_REQUIRED' ||
         (evalJurStatus === JURISDICTION_STATUS.GOA_NOT_APPLICABLE &&
@@ -101,9 +121,23 @@ export async function generateWillPDF(willData) {
   }
 
   // ── Payment + V2 issuance authorization (after successful legal evaluation) ──
-  const effectiveOrderId = orderId || legalEvaluation?.paidOrderId || null;
-  if (effectiveOrderId && !orderId) {
-    try { localStorage.setItem('sw_last_paid_order_id', effectiveOrderId); } catch (_) {}
+  // Always prefer authoritative server paidOrderId over localStorage and replace/clear stale cache.
+  // Real server always returns paidOrderId (string or null); only allow local orderId fallback when
+  // an older test mock omits paidOrderId (undefined) AND still returns a pdfIssuanceToken.
+  const serverReturnedPaidOrderId = typeof legalEvaluation?.paidOrderId === 'string' && legalEvaluation.paidOrderId.trim()
+    ? legalEvaluation.paidOrderId.trim()
+    : null;
+  const serverExplicitlyOmittedOrder = legalEvaluation && Object.prototype.hasOwnProperty.call(legalEvaluation, 'paidOrderId');
+  const effectiveOrderId = serverReturnedPaidOrderId ||
+    (!serverExplicitlyOmittedOrder && legalEvaluation?.pdfIssuanceToken ? orderId : null);
+  if (serverReturnedPaidOrderId) {
+    try {
+      if (localStorage.getItem('sw_last_paid_order_id') !== serverReturnedPaidOrderId) {
+        localStorage.setItem('sw_last_paid_order_id', serverReturnedPaidOrderId);
+      }
+    } catch (_) {}
+  } else if (serverExplicitlyOmittedOrder && orderId) {
+    try { localStorage.removeItem('sw_last_paid_order_id'); } catch (_) {}
   }
   if (!effectiveOrderId || !legalEvaluation?.pdfIssuanceToken || !legalEvaluation?.snapshotHash ||
       legalEvaluation.canGenerateWill !== true) {

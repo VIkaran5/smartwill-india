@@ -125,10 +125,12 @@ async function evaluateRepaymentEligibility(db, { uid, willId, tx = null }) {
 }
 
 /**
- * Resolves the authoritative PAID order for /api/evaluate-legal.
- * - If requestedOrderId is provided: strictly validates ownership, Will binding, and settlement.
- *   Never leaks or falls back to another order if the supplied orderId is invalid.
- * - If requestedOrderId is omitted: safely recovers the user's latest valid PAID order for this Will.
+ * Resolves the authoritative PAID order for /api/evaluate-legal (Option A).
+ * - If requestedOrderId is explicitly supplied: strictly validates ownership, Will binding,
+ *   and settlement. If invalid, returns null/false (NO fallback) so Stage 1 test 33b.2 stays intact.
+ * - If requestedOrderId is omitted (null): recovers this user's own latest valid PAID order
+ *   for this Will. Invalid/broken PAID records never block download when a valid PAID order exists
+ *   (invalid records block only create-order via evaluateRepaymentEligibility).
  */
 async function resolveAuthoritativePaidOrderForEvaluation(db, { uid, willId, requestedOrderId = null }) {
   if (!db || !uid || !willId) {
@@ -144,8 +146,8 @@ async function resolveAuthoritativePaidOrderForEvaluation(db, { uid, willId, req
     return { orderId: null, order: null, isVerifiedPaid: false };
   }
 
-  const { validOrders, invalidOrders } = await findPaidOrdersForWill(db, { uid, willId });
-  if (invalidOrders.length > 0 || validOrders.length === 0) {
+  const { validOrders } = await findPaidOrdersForWill(db, { uid, willId });
+  if (validOrders.length === 0) {
     return { orderId: null, order: null, isVerifiedPaid: false };
   }
   return {
