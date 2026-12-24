@@ -205,7 +205,7 @@ module.exports = async function handler(req, res, testDeps = {}) {
             ? auth.uid
             : (storedCustomerId || null);
 
-          t.update(orderRef, {
+          const orderUpdatePayload = {
             status: verifiedStatus,
             amount_paid: Number(result.order_amount),
             currency: result.order_currency,
@@ -213,7 +213,11 @@ module.exports = async function handler(req, res, testDeps = {}) {
             cashfreeCustomerId: verifiedCustomerId,
             verifiedAt: serverTimestamp,
             paidAt: isPaid ? serverTimestamp : null
-          });
+          };
+          if (isPaid) {
+            orderUpdatePayload.receiptEmail = { status: 'PENDING', attempts: 0 };
+          }
+          t.update(orderRef, orderUpdatePayload);
 
           applyCreditWrites(t, effectiveDb, admin, {
             orderId, ...creditParams, payerCreditDoc, referrerCreditDoc
@@ -300,14 +304,14 @@ module.exports = async function handler(req, res, testDeps = {}) {
 
     console.log(`[Order Verified] requestId=${requestId}, uid=${auth.uid}, orderId=${orderId}, status=${txOutcome.status}, isPaid=${txOutcome.is_paid}, preservedSettled=${Boolean(txOutcome.preservedSettledPaid)}`);
 
-    // 8. Automated Transaction & Thank You Email (Non-blocking)
-    if (txOutcome.transitionedToPaid === true && auth && auth.email && typeof effectiveSendEmail === 'function') {
-      effectiveSendEmail({
-        to: auth.email,
-        name: auth.name || auth.displayName || null,
-        orderId: orderId,
-        amount: txOutcome.amount,
-        paidAt: Date.now()
+    // 8. Shared Idempotent Receipt Email (awaited with timeout; never fails payment response)
+    if (txOutcome.status === 'PAID' && typeof emailMailer.dispatchOrderReceiptEmail === 'function') {
+      await emailMailer.dispatchOrderReceiptEmail({
+        db: effectiveDb,
+        orderId,
+        recipientEmail: (auth && auth.email) || null,
+        recipientName: (auth && (auth.name || auth.displayName)) || null,
+        sendEmail: effectiveSendEmail
       }).catch((emailErr) => {
         console.warn(`[Automated Mailer Warning] orderId=${orderId}, error=${emailErr.message}`);
       });

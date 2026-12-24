@@ -25,6 +25,7 @@
 const functions = require('firebase-functions');
 const admin = require('firebase-admin');
 const { fetchCreditDocs, applyCreditWrites } = require('./referral-helpers');
+const { dispatchOrderReceiptEmail } = require('./receiptEmail.internal.cjs');
 const { isCashfreeOrderPaymentValid, resolveCashfreeOrderStatus } = require('./cashfreePayment.cjs');
 const { getValidatedReconcileCashfreeConfig } = require('./cashfreeEnvironment.cjs');
 
@@ -242,7 +243,7 @@ async function runReconciliation(context = {}, overrides = {}) {
         const { payerCreditDoc, referrerCreditDoc } = await fetchCreditDocs(t, effectiveDb, creditParams);
 
         // ── PHASE 2: ALL WRITES ─────────────────────────────────────────
-        t.update(orderRef, {
+        const reconcileOrderUpdate = {
           status: finalStatus,
           amount_paid: Number(cfData.order_amount),
           currency: cfData.order_currency,
@@ -251,7 +252,11 @@ async function runReconciliation(context = {}, overrides = {}) {
           verifiedAt: admin.firestore.FieldValue.serverTimestamp(),
           reconciledAt: admin.firestore.FieldValue.serverTimestamp(),
           paidAt: isPaid ? admin.firestore.FieldValue.serverTimestamp() : null
-        });
+        };
+        if (isPaid) {
+          reconcileOrderUpdate.receiptEmail = { status: 'PENDING', attempts: 0 };
+        }
+        t.update(orderRef, reconcileOrderUpdate);
 
         t.set(auditRef, {
           event: `Reconciliation: ${finalStatus}`,
@@ -265,6 +270,17 @@ async function runReconciliation(context = {}, overrides = {}) {
           orderId, ...creditParams, payerCreditDoc, referrerCreditDoc
         });
       });
+
+      if (isPaid) {
+        await dispatchOrderReceiptEmail({
+          db: effectiveDb,
+          orderId,
+          recipientEmail: orderData.customerEmail || orderData.email || null,
+          recipientName: orderData.customerName || orderData.name || null
+        }).catch((emailErr) => {
+          console.warn(`[Reconcile Mailer Warning] orderId=${orderId}, error=${emailErr.message}`);
+        });
+      }
 
       console.log(`[Reconcile] ${orderId} -> ${finalStatus}. runId=${runId}`);
       results.reconciled++;
