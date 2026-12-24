@@ -101,7 +101,11 @@ export async function generateWillPDF(willData) {
   }
 
   // ── Payment + V2 issuance authorization (after successful legal evaluation) ──
-  if (!orderId || !legalEvaluation?.pdfIssuanceToken || !legalEvaluation?.snapshotHash ||
+  const effectiveOrderId = orderId || legalEvaluation?.paidOrderId || null;
+  if (effectiveOrderId && !orderId) {
+    try { localStorage.setItem('sw_last_paid_order_id', effectiveOrderId); } catch (_) {}
+  }
+  if (!effectiveOrderId || !legalEvaluation?.pdfIssuanceToken || !legalEvaluation?.snapshotHash ||
       legalEvaluation.canGenerateWill !== true) {
     throw new Error('ERR_ISSUANCE_AUTHORIZATION_MISSING: A paid order and valid backend issuance token are required.');
   }
@@ -172,7 +176,7 @@ export async function generateWillPDF(willData) {
       method: 'POST',
       headers,
       body: JSON.stringify({
-        orderId,
+        orderId: effectiveOrderId,
         willId: legalEvaluation.willId,
         snapshotHash: legalEvaluation.snapshotHash,
         pdfIssuanceToken: legalEvaluation.pdfIssuanceToken,

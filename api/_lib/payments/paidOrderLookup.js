@@ -1,0 +1,163 @@
+'use strict';
+
+/**
+ * SmartWill India — Shared Authoritative Paid-Order Lookup & Single Repayment Gate
+ *
+ * Centralizes two server-side invariants:
+ *  1. `resolveAuthoritativePaidOrderForEvaluation`: recovers a user's own valid PAID
+ *     order for a given Will when a new device has no local sw_last_paid_order_id,
+ *     and strictly ignores any client-supplied orderId that does not belong to the
+ *     authenticated user + Will (never leaking another order).
+ *  2. `evaluateRepaymentEligibility`: THE single server function deciding whether a
+ *     user may create a new payable order for a Will. Any future version-limit policy
+ *     should be enforced exclusively here.
+ */
+
+function toComparableMs(value) {
+  if (!value) return 0;
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? 0 : value.getTime();
+  if (typeof value === 'object') {
+    if (typeof value.toDate === 'function') {
+      try {
+        const d = value.toDate();
+        if (d instanceof Date && !Number.isNaN(d.getTime())) return d.getTime();
+      } catch (_) {}
+    }
+    const secs = value._seconds !== undefined ? Number(value._seconds) : Number(value.seconds);
+    if (Number.isFinite(secs)) return secs * 1000;
+  }
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 0;
+}
+
+function isValidPaidOrderRecord(order, { uid, willId, orderId }) {
+  if (!order || typeof order !== 'object') return false;
+  if (!uid || !willId || !orderId) return false;
+  const expectedAmount = Number(order.expectedAmount);
+  return Boolean(
+    order.uid === uid &&
+    order.willId === willId &&
+    order.status === 'PAID' &&
+    order.currency === 'INR' &&
+    Number.isFinite(expectedAmount) && expectedAmount >= 0 &&
+    Number(order.amount) === expectedAmount &&
+    Number(order.amount_paid) === expectedAmount &&
+    order.cashfreeOrderId === orderId &&
+    order.cashfreeCustomerId === uid &&
+    order.paidAt &&
+    order.verifiedAt
+  );
+}
+
+async function findPaidOrdersForWill(db, { uid, willId, tx = null }) {
+  if (!db || !uid || !willId) {
+    return { validOrders: [], invalidOrders: [] };
+  }
+  const ordersCol = db.collection('orders');
+  const query = ordersCol
+    .where('uid', '==', uid)
+    .where('willId', '==', willId)
+    .where('status', '==', 'PAID');
+
+  const snap = tx ? await tx.get(query) : await query.get();
+  if (!snap || snap.empty || !Array.isArray(snap.docs)) {
+    return { validOrders: [], invalidOrders: [] };
+  }
+
+  const validOrders = [];
+  const invalidOrders = [];
+
+  for (const doc of snap.docs) {
+    const order = (doc && typeof doc.data === 'function' ? doc.data() : null) || {};
+    const orderId = (order.orderId && typeof order.orderId === 'string' && order.orderId.trim())
+      ? order.orderId.trim()
+      : (doc && typeof doc.id === 'string' ? doc.id.trim() : '');
+    if (isValidPaidOrderRecord(order, { uid, willId, orderId })) {
+      validOrders.push({ orderId, order, paidAtMs: toComparableMs(order.paidAt) });
+    } else {
+      invalidOrders.push({ orderId: orderId || null });
+    }
+  }
+
+  validOrders.sort((a, b) => b.paidAtMs - a.paidAtMs);
+  return { validOrders, invalidOrders };
+}
+
+/**
+ * Single server function deciding: "may this user pay again for this Will?"
+ * No version limit yet — any valid PAID order blocks a second charge with ERR_WILL_ALREADY_PAID,
+ * and any invalid/inconsistent PAID order fails closed with ERR_PAID_ORDER_NEEDS_REVIEW.
+ */
+async function evaluateRepaymentEligibility(db, { uid, willId, tx = null }) {
+  const { validOrders, invalidOrders } = await findPaidOrdersForWill(db, { uid, willId, tx });
+
+  if (invalidOrders.length > 0) {
+    return {
+      allowed: false,
+      code: 'ERR_PAID_ORDER_NEEDS_REVIEW',
+      httpStatus: 409,
+      orderId: null,
+      message: 'An existing payment record for this Will could not be verified automatically. Please contact support before paying again.'
+    };
+  }
+
+  if (validOrders.length > 0) {
+    return {
+      allowed: false,
+      code: 'ERR_WILL_ALREADY_PAID',
+      httpStatus: 409,
+      orderId: validOrders[0].orderId,
+      message: 'This Will is already paid. You can download it without paying again.'
+    };
+  }
+
+  return {
+    allowed: true,
+    code: null,
+    httpStatus: 200,
+    orderId: null,
+    message: null
+  };
+}
+
+/**
+ * Resolves the authoritative PAID order for /api/evaluate-legal.
+ * - If requestedOrderId is provided: strictly validates ownership, Will binding, and settlement.
+ *   Never leaks or falls back to another order if the supplied orderId is invalid.
+ * - If requestedOrderId is omitted: safely recovers the user's latest valid PAID order for this Will.
+ */
+async function resolveAuthoritativePaidOrderForEvaluation(db, { uid, willId, requestedOrderId = null }) {
+  if (!db || !uid || !willId) {
+    return { orderId: null, order: null, isVerifiedPaid: false };
+  }
+
+  if (requestedOrderId) {
+    const orderDoc = await db.collection('orders').doc(requestedOrderId).get();
+    const order = orderDoc && orderDoc.exists ? (orderDoc.data() || {}) : null;
+    if (isValidPaidOrderRecord(order, { uid, willId, orderId: requestedOrderId })) {
+      return { orderId: requestedOrderId, order, isVerifiedPaid: true };
+    }
+    return { orderId: null, order: null, isVerifiedPaid: false };
+  }
+
+  const { validOrders, invalidOrders } = await findPaidOrdersForWill(db, { uid, willId });
+  if (invalidOrders.length > 0 || validOrders.length === 0) {
+    return { orderId: null, order: null, isVerifiedPaid: false };
+  }
+  return {
+    orderId: validOrders[0].orderId,
+    order: validOrders[0].order,
+    isVerifiedPaid: true
+  };
+}
+
+module.exports = {
+  isValidPaidOrderRecord,
+  findPaidOrdersForWill,
+  evaluateRepaymentEligibility,
+  resolveAuthoritativePaidOrderForEvaluation
+};

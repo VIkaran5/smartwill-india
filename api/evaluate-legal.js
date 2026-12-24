@@ -41,6 +41,7 @@ const {
 const { canonicalizeWillSnapshot } = require('../functions/willSnapshotSerializer.cjs');
 const { validateWillDataPayload } = require('./_lib/validation/willDataSchema');
 const { validateAssetAllocations } = require('./_lib/validation/assetAllocationValidator.cjs');
+const { resolveAuthoritativePaidOrderForEvaluation } = require('./_lib/payments/paidOrderLookup');
 
 function persistedImmutableToPlainDto(value) {
   if (value === null || value === undefined || typeof value !== 'object') return value;
@@ -767,29 +768,21 @@ function createEvaluateLegalHandler({
       // A V2 PDF token is issued only for the exact server-persisted, verified PAID order.
       // The final /api/verify-download transaction repeats these checks before authorization.
       let isVerifiedPaidOrderForWill = false;
-      if (canGenerateWill === true && cleanOrderId) {
+      let resolvedOrderId = null;
+      if (canGenerateWill === true) {
         try {
-          const orderDoc = await effectiveDb.collection('orders').doc(cleanOrderId).get();
-          const order = orderDoc && orderDoc.exists ? (orderDoc.data() || {}) : null;
-          const expectedAmount = Number(order && order.expectedAmount);
-          isVerifiedPaidOrderForWill = Boolean(
-            order &&
-            order.uid === auth.uid &&
-            order.willId === cleanWillId &&
-            order.status === 'PAID' &&
-            order.currency === 'INR' &&
-            Number.isFinite(expectedAmount) && expectedAmount >= 0 &&
-            Number(order.amount) === expectedAmount &&
-            Number(order.amount_paid) === expectedAmount &&
-            order.cashfreeOrderId === cleanOrderId &&
-            order.cashfreeCustomerId === auth.uid &&
-            order.paidAt &&
-            order.verifiedAt
-          );
+          const orderResolution = await resolveAuthoritativePaidOrderForEvaluation(effectiveDb, {
+            uid: auth.uid,
+            willId: cleanWillId,
+            requestedOrderId: cleanOrderId
+          });
+          isVerifiedPaidOrderForWill = orderResolution.isVerifiedPaid;
+          resolvedOrderId = orderResolution.orderId;
         } catch (orderLookupError) {
           // Payment/order lookup failure must never mint a PDF issuance token.
           console.error('[PDF Issuance Order Check Failed]', orderLookupError.message);
           isVerifiedPaidOrderForWill = false;
+          resolvedOrderId = null;
         }
       }
 
@@ -804,7 +797,7 @@ function createEvaluateLegalHandler({
         snapshotHash,
         isProvisional,
         canGenerateWill,
-        orderId: cleanOrderId || null,
+        orderId: resolvedOrderId || null,
         jurisdictionStatus: jurisdiction.status || null,
         releaseGate: isNonGoaRegime
           ? {
@@ -901,7 +894,7 @@ function createEvaluateLegalHandler({
             inputLegalEvaluationJti: phaseASource.consumedInputJti,
             isProvisional,
             requestedPurpose: requestedPurpose || null,
-            cleanOrderId,
+            cleanOrderId: resolvedOrderId,
             snapshotHash,
             jurisdictionStatus: jurisdiction.status,
             canGenerateWill,
@@ -967,6 +960,7 @@ function createEvaluateLegalHandler({
               scope: 'GOA_SECTION_333_NOT_GATED'
             },
         snapshotHash,
+        paidOrderId: resolvedOrderId || null,
         pdfIssuanceToken,
         inheritanceCalculation,
         evaluatedWillData: {

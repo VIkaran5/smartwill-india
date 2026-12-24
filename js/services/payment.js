@@ -557,7 +557,14 @@ export function initPaymentService() {
           activeOrderSession = null;
           const serverBlockerCode = sessionData && (sessionData.blockerCode || sessionData.code);
           const errMsg = (sessionData && sessionData.error) ? sessionData.error : 'Could not initialize Cashfree checkout.';
-          if (serverBlockerCode && sessionData?.eligibleForCheckout === false) {
+          if (serverBlockerCode === 'ERR_WILL_ALREADY_PAID' && sessionData?.orderId) {
+            try { localStorage.setItem('sw_last_paid_order_id', sessionData.orderId); } catch (_) {}
+            unlockPostPaymentUI(sessionData.orderId, false, {
+              willId: currentWillId,
+              evaluationId: eligibility?.evaluationId || null
+            });
+            showToast('success', 'Already Paid', errMsg);
+          } else if (serverBlockerCode && sessionData?.eligibleForCheckout === false) {
             const blockedAssessment = {
               eligibleForCheckout: false,
               blockerCode: serverBlockerCode,

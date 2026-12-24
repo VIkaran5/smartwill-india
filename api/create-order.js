@@ -2,6 +2,7 @@ const { db } = require('./_lib/firebase');
 const { handleCORS, enforcePost, getValidatedCashfreeConfig, verifyAuth, generateRequestId, checkRateLimit } = require('./_lib/middleware');
 const { validateCreateOrderPayload } = require('./_lib/validation/createOrderSchema');
 const { verifyCheckoutEligibility } = require('./_lib/validation/checkoutEligibilityValidator');
+const { evaluateRepaymentEligibility } = require('./_lib/payments/paidOrderLookup');
 const { calculateReferralDiscount } = require('./_lib/referral-helpers');
 
 const WILL_PRICE_INR = 299;
@@ -288,6 +289,17 @@ module.exports = async function handler(req, res, testDeps = {}) {
           return { kind: 'evaluation_already_bound', boundOrderId: String(txEvalData.orderId).trim() };
         }
 
+        // Single server repayment gate: never charge twice when a valid or
+        // unverified/inconsistent PAID order already exists for this uid + willId.
+        const repaymentCheck = await evaluateRepaymentEligibility(effectiveDb, {
+          uid: auth.uid,
+          willId: cleanWillId,
+          tx: t
+        });
+        if (!repaymentCheck.allowed) {
+          return { kind: 'repayment_blocked', repaymentCheck };
+        }
+
         // First serialize web checkouts for the exact user + Will. This lock
         // exists even when referral credit is zero or below the redemption
         // threshold, unlike creditPendingOrderId.
@@ -437,6 +449,18 @@ module.exports = async function handler(req, res, testDeps = {}) {
         };
       });
 
+      if (reservationResult.kind === 'repayment_blocked') {
+        createdOrderId = null;
+        const rc = reservationResult.repaymentCheck;
+        return res.status(rc.httpStatus || 409).json({
+          error: rc.message,
+          code: rc.code,
+          blockerCode: rc.code,
+          ...(rc.orderId ? { alreadyPaid: true, orderId: rc.orderId } : {}),
+          canGenerateWill: true,
+          eligibleForCheckout: false
+        });
+      }
       if (reservationResult.kind === 'evaluation_already_bound') {
         createdOrderId = null;
         return res.status(409).json({
