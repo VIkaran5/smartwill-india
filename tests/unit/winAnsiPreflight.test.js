@@ -1694,4 +1694,62 @@ describe('Stage 3 — Client Preflight UX, Server Blocker Rendering & Automated 
     }
     expect(goaPdfError?.code).not.toBe('ERR_PDF_UNSUPPORTED_CHARACTER');
   });
+
+  it('17. Goa skips hidden Non-Goa-only fields (personal.addressLine2, personal.executionPlace, top-level executionPlace) while Non-Goa keeps checking them', async () => {
+    const baseNonGoa = createStage2NonGoaWill();
+    const nonGoaCases = [
+      ['personal.addressLine2', { ...baseNonGoa, personal: { ...baseNonGoa.personal, addressLine2: 'Plot 5 ड' } }],
+      ['personal.executionPlace', { ...baseNonGoa, personal: { ...baseNonGoa.personal, executionPlace: 'Pune ड' } }],
+      ['executionPlace', { ...baseNonGoa, executionPlace: 'Pune ड' }]
+    ];
+    for (const [expectedField, w] of nonGoaCases) {
+      const res = findUnsupportedCharacter(w, { normalize: false });
+      expect(res.ok, `Non-Goa must still reject ${expectedField}`).toBe(false);
+      expect(res.code).toBe('ERR_PDF_UNSUPPORTED_CHARACTER');
+      expect(res.field).toBe(expectedField);
+    }
+
+    // Goa PDF does not print addressLine2 or executionPlace -> must NOT block Goa validator, preflight, or PDF
+    const goaWill = createStage2GoaWill({ includeDeclaredEntries: true });
+    goaWill.personal.addressState = 'Goa';
+    goaWill.personal.addressLine2 = 'Bairro ప్రియ';
+    goaWill.personal.executionPlace = 'पणजी';
+    goaWill.executionPlace = 'मडगांव';
+
+    expect(findUnsupportedCharacter(goaWill, { normalize: true, includeTrustees: false })).toEqual({
+      ok: true,
+      field: null,
+      codePoint: null
+    });
+
+    const goaClientDraft = {
+      personal: {
+        fullName: "Dr. José Conceição D'Souza",
+        addressState: 'Goa',
+        addressLine2: 'Bairro ప్రియ',
+        executionPlace: 'पणजी'
+      },
+      executionPlace: 'मडगांव',
+      assets: [
+        {
+          id: 'ast-1',
+          type: 'Bank Account / FD',
+          desc: 'SBI FD Goa',
+          value: 500000,
+          details: { bankName: 'State Bank of India', last4: '1234' },
+          allocations: [{ beneficiaryId: 'b1', percentage: 100 }]
+        }
+      ],
+      beneficiaries: [{ id: 'b1', name: 'Kevin Fernandes', relation: 'Son' }]
+    };
+    expect(validateDraftForPdfIssuance(goaClientDraft)).toEqual({ ok: true });
+
+    let goaPdfError = null;
+    try {
+      await generateGoaSection333PDF(goaWill);
+    } catch (err) {
+      goaPdfError = err;
+    }
+    expect(goaPdfError?.code).not.toBe('ERR_PDF_UNSUPPORTED_CHARACTER');
+  });
 });

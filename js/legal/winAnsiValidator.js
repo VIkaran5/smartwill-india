@@ -129,6 +129,9 @@ function validateNestedWinAnsiStrings(value, basePath, seen = new Set(), options
 
 function scanWinAnsiDynamicText(willData = {}, options = {}) {
   const { normalize = true, onIssue, includeTrustees = true } = options;
+  const includeNonGoaOnlyFields = options.includeNonGoaOnlyFields !== undefined
+    ? options.includeNonGoaOnlyFields !== false
+    : includeTrustees !== false;
   const check = (val, field) => {
     checkStringValue(val, field, { normalize, onIssue });
   };
@@ -143,13 +146,16 @@ function scanWinAnsiDynamicText(willData = {}, options = {}) {
     'fullName', 'fatherName', 'motherName', 'occupation', 'maritalStatus',
     'gender', 'dob', 'pob', 'fatherPob', 'motherPob',
     'addressLine1', 'addressCity', 'addressState', 'pincode', 'addressPincode', 'matrimonialRegime', 'antenuptialDeedRef',
-    'addressLine2', 'executionPlace', 'govtIdType', 'govtIdDigits'
+    'govtIdType', 'govtIdDigits',
+    ...(includeNonGoaOnlyFields ? ['addressLine2', 'executionPlace'] : [])
   ]);
   checkFields(willData.executor, 'executor', [
     'name', 'relation', 'address', 'phone', 'fatherName',
     'alternateName', 'alternateRelation', 'altFatherName', 'altAge', 'altAddress'
   ]);
-  check(willData.executionPlace, 'executionPlace');
+  if (includeNonGoaOnlyFields) {
+    check(willData.executionPlace, 'executionPlace');
+  }
   if (includeTrustees !== false) {
     checkFields(willData.trustees, 'trustees', ['primaryName', 'alternateName']);
   }
