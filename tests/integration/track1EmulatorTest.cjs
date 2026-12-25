@@ -469,11 +469,16 @@ async function runTests() {
       method: 'POST',
       headers: {
         'Content-Type': `multipart/related; boundary=${b}`,
+        'X-Goog-Upload-Protocol': 'multipart',
         Authorization: makeJwt(ownerUid)
       },
       body
     });
   };
+
+  // Positive control: identical multipart upload with valid matching metadata MUST succeed (200)
+  r = await uploadWithMetadata('.valid_meta.pdf', { userId: ownerUid, willId: validRuleWillId });
+  assert.equal(r.status, 200, 'Multipart upload with valid metadata must succeed');
 
   // 2c. Wrong userId or willId metadata denied
   r = await uploadWithMetadata('.wrong_uid.pdf', { userId: attackerUid, willId: validRuleWillId });
