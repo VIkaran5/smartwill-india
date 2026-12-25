@@ -142,7 +142,7 @@ function scanWinAnsiDynamicText(willData = {}, options = {}) {
   checkFields(willData.personal, 'personal', [
     'fullName', 'fatherName', 'motherName', 'occupation', 'maritalStatus',
     'gender', 'dob', 'pob', 'fatherPob', 'motherPob',
-    'addressLine1', 'addressCity', 'pincode', 'matrimonialRegime', 'antenuptialDeedRef'
+    'addressLine1', 'addressCity', 'addressState', 'pincode', 'addressPincode', 'matrimonialRegime', 'antenuptialDeedRef'
   ]);
   checkFields(willData.executor, 'executor', ['name', 'relation', 'address', 'phone']);
   if (includeTrustees !== false) {

@@ -26,6 +26,11 @@ import {
   CompoundBlock,
   CustomRenderBlock
 } from './pdfLayoutEngine.js';
+import { assertWinAnsiDynamicText } from '../legal/winAnsiValidator.js';
+import {
+  sanitizeBlockTreeForWinAnsi,
+  withWinAnsiTextSinkGuard
+} from './pdfWinAnsiGuard.js';
 
 /**
  * Converts ISO date string (YYYY-MM-DD) to standard Indian DD/MM/YYYY format.
@@ -1052,11 +1057,14 @@ export async function generateEnglishWillPDFDynamic(willData = {}, authContextOr
     }
   };
 
-  // 4. Construct declarative block tree
+  // 4. Construct declarative block tree & enforce fail-closed WinAnsi safeguards
+  //    (mirrors Goa Section 333: pre-flight dynamic check + Layer 1 block tree + Layer 2 sink guard).
+  assertWinAnsiDynamicText(renderData, { normalize: true });
   const blockTree = buildEnglishWillBlockTree(renderData, doc, config);
+  sanitizeBlockTreeForWinAnsi(blockTree);
 
-  // 5. Execute two-pass virtual measurement & concrete render
-  const renderResult = await renderDocument(doc, config, blockTree);
+  // 5. Execute two-pass virtual measurement & concrete render under WinAnsi sink guard
+  const renderResult = await withWinAnsiTextSinkGuard(doc, () => renderDocument(doc, config, blockTree));
   doc._smartwillLayoutResult = renderResult;
 
   // 6. Return decorated jsPDF instance (Preserving caller's download responsibilities)
