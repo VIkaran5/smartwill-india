@@ -142,9 +142,14 @@ function scanWinAnsiDynamicText(willData = {}, options = {}) {
   checkFields(willData.personal, 'personal', [
     'fullName', 'fatherName', 'motherName', 'occupation', 'maritalStatus',
     'gender', 'dob', 'pob', 'fatherPob', 'motherPob',
-    'addressLine1', 'addressCity', 'addressState', 'pincode', 'addressPincode', 'matrimonialRegime', 'antenuptialDeedRef'
+    'addressLine1', 'addressCity', 'addressState', 'pincode', 'addressPincode', 'matrimonialRegime', 'antenuptialDeedRef',
+    'addressLine2', 'executionPlace', 'govtIdType', 'govtIdDigits'
   ]);
-  checkFields(willData.executor, 'executor', ['name', 'relation', 'address', 'phone']);
+  checkFields(willData.executor, 'executor', [
+    'name', 'relation', 'address', 'phone', 'fatherName',
+    'alternateName', 'alternateRelation', 'altFatherName', 'altAge', 'altAddress'
+  ]);
+  check(willData.executionPlace, 'executionPlace');
   if (includeTrustees !== false) {
     checkFields(willData.trustees, 'trustees', ['primaryName', 'alternateName']);
   }
@@ -161,7 +166,7 @@ function scanWinAnsiDynamicText(willData = {}, options = {}) {
   });
 
   (Array.isArray(willData.beneficiaries) ? willData.beneficiaries : []).forEach((ben, idx) => {
-    checkFields(ben, `beneficiaries[${idx}]`, ['name', 'relation', 'relationship', 'address', 'notes']);
+    checkFields(ben, `beneficiaries[${idx}]`, ['name', 'relation', 'relationship', 'address', 'notes', 'idType', 'idDigits']);
   });
 
   (Array.isArray(willData.debts) ? willData.debts : []).forEach((debt, idx) => {
