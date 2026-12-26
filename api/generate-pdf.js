@@ -34,6 +34,7 @@ const crypto = require('crypto');
 const { validateAssetAllocations } = require('./_lib/validation/assetAllocationValidator.cjs');
 const { checkAndRecordVersionIssuanceInTx } = require('../functions/willVersionLimit.internal.cjs');
 const { findPaidOrdersForWill } = require('./_lib/payments/paidOrderLookup');
+const { isRoiSelfDeclarationEnabled } = require('./_lib/validation/roiSelfDeclarationConfig');
 
 /**
  * Strict validator for Firestore payment timestamps.
@@ -468,12 +469,46 @@ function createGeneratePdfHandler(factoryDeps = {}) {
       // signed status === 'ACTIVE', pinned Ed25519 signature, and live pdfEnglish.js SHA-256.
       const { verifyNonGoaReleaseGovernance } = require('./_lib/validation/releaseApprovalValidator.js');
       const effectiveReleaseConfig = testDeps.releaseGovernanceConfig || factoryDeps.releaseGovernanceConfig;
+      const roiEffectiveEnv = testDeps.env || process.env;
+      const roiRuntimePolicy = (effectiveReleaseConfig && effectiveReleaseConfig.runtimePolicy) || testDeps.runtimePolicy || null;
+      const roiDeclEnabled = isRoiSelfDeclarationEnabled({
+        env: roiEffectiveEnv,
+        runtimePolicy: roiRuntimePolicy
+      });
+
+      const usesRoiSelfDeclaration = Boolean(
+        evaluation.roiSelfDeclarationUsed === true ||
+        (will.personal && will.personal.roiSelfDeclaration && typeof will.personal.roiSelfDeclaration === 'object')
+      );
+      if (isNonGoaEnglishRegime && usesRoiSelfDeclaration) {
+        if (!roiDeclEnabled) {
+          return res.status(403).json({
+            success: false,
+            code: 'ERR_ROI_SELF_DECLARATION_DISABLED',
+            error: 'Rest-of-India factual self-declaration is disabled in this environment (Preview only until legal approval).'
+          });
+        }
+        const { validateRoiSelfDeclaration } = await import('../js/legal/roiSelfDeclaration.js');
+        const roiCheck = validateRoiSelfDeclaration(will.personal || {}, {
+          fullWill: will,
+          requireServerStamp: true,
+          expectedUid: auth.uid
+        });
+        if (!roiCheck.valid) {
+          return res.status(403).json({
+            success: false,
+            code: roiCheck.code || 'ERR_ROI_SELF_DECLARATION_INVALID',
+            error: roiCheck.reason || 'Rest-of-India factual self-declaration is missing, stale, or invalid.'
+          });
+        }
+      }
+
       let releaseGateResult = { approved: true, approvalId: null, releaseApprovalHash: null };
       if (isNonGoaEnglishRegime) {
         const evalGate = evaluation.releaseGate && typeof evaluation.releaseGate === 'object' ? evaluation.releaseGate : null;
         releaseGateResult = await verifyNonGoaReleaseGovernance({
           db: effectiveDb,
-          env: process.env,
+          env: roiEffectiveEnv,
           runtimeConfig: effectiveReleaseConfig,
           requiredRegime: evaluation.personalLaw && evaluation.personalLaw.regime ? evaluation.personalLaw.regime : null,
           expectedApprovalId: evalGate && evalGate.approvalId ? evalGate.approvalId : null,
@@ -752,7 +787,11 @@ function createGeneratePdfHandler(factoryDeps = {}) {
           doc = await pdfGeneratorFn(evaluatedWillData);
         } else {
           const englishPdfGeneratorFn = testDeps.generateEnglishPdf || testDeps.generatePdf || (await import('../js/services/pdfEnglish.js')).generateEnglishWillPDFDynamic;
-          doc = await englishPdfGeneratorFn(evaluatedWillData, serverContext);
+          doc = await englishPdfGeneratorFn(evaluatedWillData, {
+            ...serverContext,
+            authContext: serverContext,
+            allowRoiSelfDeclaration: roiDeclEnabled
+          });
         }
       } catch (pdfGenErr) {
         console.error(`[PDF Engine Error] requestId=${requestId}, error=${pdfGenErr.message}`);

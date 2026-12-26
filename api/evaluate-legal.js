@@ -41,6 +41,7 @@ const {
 const { canonicalizeWillSnapshot } = require('../functions/willSnapshotSerializer.cjs');
 const { validateWillDataPayload } = require('./_lib/validation/willDataSchema');
 const { validateAssetAllocations } = require('./_lib/validation/assetAllocationValidator.cjs');
+const { isRoiSelfDeclarationEnabled } = require('./_lib/validation/roiSelfDeclarationConfig.js');
 const { resolveAuthoritativePaidOrderForEvaluation } = require('./_lib/payments/paidOrderLookup');
 const { computeTotalVersionAllowance } = require('../functions/willVersionLimit.internal.cjs');
 
@@ -390,6 +391,10 @@ function createEvaluateLegalHandler({
         }
       }
 
+      const roiMod = await import('../js/legal/roiSelfDeclaration.js');
+      const effectiveRoiEnv = (runtimePolicy.allowTestDouble && testDeps.env) ? testDeps.env : process.env;
+      const roiDeclEnabled = isRoiSelfDeclarationEnabled({ env: effectiveRoiEnv, runtimePolicy });
+
       if (hasClientData) {
         if (saveBeforeEvaluate === true && !isPreviewOnly) {
           const sanitizedUpdates = sanitizeWillData(callerWillData);
@@ -439,6 +444,71 @@ function createEvaluateLegalHandler({
                 delete nextDraftPersonal[evKey];
               }
               // Case 3: a new object replaces the stored one (top-level "personal" is rewritten whole)
+            }
+
+            // ROI Self-Declaration handling:
+            // - null explicitly removes stored declaration
+            // - client-supplied answers/language/version/fingerprint are verified & server-stamped
+            // - stale declarations whose contextFingerprint no longer matches updatedRecord are cleared/invalidated
+            const prevRoiDecl = prevPersonal && isPlainObject(prevPersonal.roiSelfDeclaration)
+              ? prevPersonal.roiSelfDeclaration
+              : null;
+            if (Object.prototype.hasOwnProperty.call(callerPersonal, 'roiSelfDeclaration') &&
+                callerPersonal.roiSelfDeclaration === null) {
+              delete nextPersonal.roiSelfDeclaration;
+              nextDraftPersonal.roiSelfDeclaration = null;
+            } else {
+              const candidateRoi = isPlainObject(nextPersonal.roiSelfDeclaration)
+                ? nextPersonal.roiSelfDeclaration
+                : null;
+              if (candidateRoi) {
+                const candidateForStamp = {
+                  version: roiMod.ROI_SELF_DECL_VERSION,
+                  textVersion: String(candidateRoi.textVersion || candidateRoi.version || roiMod.ROI_SELF_DECL_VERSION).trim(),
+                  language: candidateRoi.language,
+                  acknowledged: candidateRoi.acknowledged === true,
+                  answers: isPlainObject(candidateRoi.answers) ? { ...candidateRoi.answers } : {},
+                  localizedTextHash: candidateRoi.localizedTextHash ||
+                    roiMod.computeLocalizedDeclarationHash(candidateRoi.language, candidateRoi.textVersion || roiMod.ROI_SELF_DECL_VERSION),
+                  contextFingerprint: candidateRoi.contextFingerprint ||
+                    roiMod.computeRoiContextFingerprint(nextPersonal, updatedRecord)
+                };
+                // Check validity BEFORE stamping (strip client-supplied server fields; server computes authoritatively)
+                const preStampCheck = roiMod.validateRoiSelfDeclaration(
+                  { ...nextPersonal, roiSelfDeclaration: candidateForStamp },
+                  { fullWill: updatedRecord, requireServerStamp: false }
+                );
+                if (roiDeclEnabled && preStampCheck.valid) {
+                  const samePrevious = Boolean(
+                    prevRoiDecl &&
+                    prevRoiDecl.signedByUid === auth.uid &&
+                    prevRoiDecl.contextFingerprint === candidateForStamp.contextFingerprint &&
+                    prevRoiDecl.language === candidateForStamp.language &&
+                    prevRoiDecl.textVersion === candidateForStamp.textVersion &&
+                    prevRoiDecl.localizedTextHash === candidateForStamp.localizedTextHash &&
+                    typeof prevRoiDecl.signedAt === 'string'
+                  );
+                  const stamped = {
+                    ...candidateForStamp,
+                    signedByUid: auth.uid,
+                    signedAt: samePrevious ? prevRoiDecl.signedAt : new Date().toISOString(),
+                    declarationText: roiMod.CANONICAL_ROI_SELF_DECL_TEXT
+                  };
+                  nextPersonal.roiSelfDeclaration = stamped;
+                  nextDraftPersonal.roiSelfDeclaration = stamped;
+                } else if (candidateForStamp.contextFingerprint !== roiMod.computeRoiContextFingerprint(nextPersonal, updatedRecord)) {
+                  // Context edited after prior signing: clear stale approval so it cannot resurrect
+                  const invalidated = {
+                    ...candidateForStamp,
+                    acknowledged: false
+                  };
+                  delete invalidated.signedByUid;
+                  delete invalidated.signedAt;
+                  delete invalidated.declarationText;
+                  nextPersonal.roiSelfDeclaration = invalidated;
+                  nextDraftPersonal.roiSelfDeclaration = invalidated;
+                }
+              }
             }
             updatedRecord.personal = nextPersonal;
             draftMirrorPayload.personal = nextDraftPersonal;
@@ -595,9 +665,15 @@ function createEvaluateLegalHandler({
       }
 
       // 11. Execute Authoritative Backend Legal Evaluations
-      const jurisdiction = classifyGoaJurisdiction(effectivePersonalData, activeContext);
-      const personalLaw = resolvePersonalLawRegime(effectiveWillData, activeContext);
-      const audit = runPreFlightLegalBlockerAudit(effectiveWillData, activeContext);
+      const evalJurContext = {
+        ...activeContext,
+        allowRoiSelfDeclaration: roiDeclEnabled,
+        fullWillData: effectiveWillData,
+        requireServerStamp: !isProvisional
+      };
+      const jurisdiction = classifyGoaJurisdiction(effectivePersonalData, evalJurContext);
+      const personalLaw = resolvePersonalLawRegime(effectiveWillData, evalJurContext);
+      const audit = runPreFlightLegalBlockerAudit(effectiveWillData, evalJurContext);
       const isGoaInheritance = jurisdiction.status === 'GOA_APPLICABLE';
       const inheritanceCalculation = isGoaInheritance
         ? calculateGoaInheritance(effectiveWillData)
@@ -677,10 +753,11 @@ function createEvaluateLegalHandler({
       // Authoritative Execution-Readiness Preflight Check (WP4.3 Goa & Stage 4.2C Option A Non-Goa)
       const effectivePurpose = requestedPurpose || (activeContext && activeContext.claims && activeContext.claims.purpose) || (activeContext && activeContext.purpose);
       const isNonGoaRegime = jurisdiction.status === 'GOA_NOT_APPLICABLE';
+      const roiSelfDeclarationUsed = isNonGoaRegime && jurisdiction.classificationMethod === 'ROI_SELF_DECLARATION';
       const releaseGateResult = isNonGoaRegime
         ? await verifyNonGoaReleaseGovernance({
             db: effectiveDb,
-            env: process.env,
+            env: effectiveRoiEnv,
             runtimeConfig: effectiveReleaseConfig,
             requiredRegime: personalLaw && personalLaw.regime ? personalLaw.regime : null
           })
@@ -842,7 +919,9 @@ function createEvaluateLegalHandler({
             ? audit.draftReadinessIndex
             : null
         },
-        createdAt: new Date().toISOString()
+        createdAt: new Date().toISOString(),
+        roiSelfDeclarationEnabled: roiDeclEnabled,
+        roiSelfDeclarationUsed
       };
 
       const sanitizeForFirestore = (val) => {
@@ -953,6 +1032,8 @@ function createEvaluateLegalHandler({
                   ? { blockerCode: 'ERR_NON_GOA_LEGAL_APPROVAL_REQUIRED' }
                   : {}))),
         nonGoaReleaseApproved: isReleasePermittedForIssuance,
+        roiSelfDeclarationEnabled: roiDeclEnabled,
+        roiSelfDeclarationUsed,
         releaseStatus: isReleasePermittedForIssuance ? 'ACTIVE' : 'PENDING_LEGAL_AND_PRODUCT_APPROVAL',
         releaseGate: isNonGoaRegime
           ? {

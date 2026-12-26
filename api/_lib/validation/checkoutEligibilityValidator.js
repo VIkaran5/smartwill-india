@@ -19,6 +19,7 @@ const { canonicalizeWillSnapshot } = require('../../../functions/willSnapshotSer
 const { validateAssetAllocations } = require('./assetAllocationValidator.cjs');
 const { validateExecutionReadiness, validateNonGoaExecutionReadiness } = require('./executionReadinessValidator.js');
 const { verifyNonGoaReleaseGovernance } = require('./releaseApprovalValidator.js');
+const { isRoiSelfDeclarationEnabled } = require('./roiSelfDeclarationConfig.js');
 
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const CANONICAL_JURISDICTION_STATUSES = new Set(['GOA_APPLICABLE', 'GOA_NOT_APPLICABLE']);
@@ -417,6 +418,36 @@ async function verifyCheckoutEligibility({
   }
 
   // Non-Goa Rest-of-India English (`GOA_NOT_APPLICABLE`):
+  // If cleared via ROI self-declaration (or roiSelfDeclaration is present), verify flag is active
+  // (never in Production) and declaration remains unstamped-tamper-free & fingerprint-current.
+  if (evaluation.roiSelfDeclarationUsed === true || (will.personal && will.personal.roiSelfDeclaration)) {
+    const runtimePolicy = resolveRuntimeDeploymentPolicy();
+    const roiDeclEnabled = isRoiSelfDeclarationEnabled({ env, runtimePolicy });
+    if (!roiDeclEnabled) {
+      return rejectEligibility({
+        httpStatus: 403,
+        code: 'ERR_JURISDICTION_NOT_RESOLVED',
+        blockerCode: 'ERR_JURISDICTION_NOT_RESOLVED',
+        jurisdictionStatus,
+        error: 'Rest-of-India self-declaration is disabled in this environment; documentary jurisdiction verification is required.'
+      });
+    }
+    const { validateRoiSelfDeclaration } = await import('../../../js/legal/roiSelfDeclaration.js');
+    const roiCheck = validateRoiSelfDeclaration(will.personal || {}, {
+      fullWill: will,
+      requireServerStamp: true
+    });
+    if (!roiCheck.valid) {
+      return rejectEligibility({
+        httpStatus: 403,
+        code: 'ERR_JURISDICTION_NOT_RESOLVED',
+        blockerCode: 'ERR_JURISDICTION_NOT_RESOLVED',
+        jurisdictionStatus,
+        error: roiCheck.reason
+      });
+    }
+  }
+
   // Require BOTH execution readiness AND live Gate B legal/product release governance approval.
   const nonGoaReadiness = validateNonGoaExecutionReadiness(will, {
     purpose: evaluation.purpose,

@@ -2,6 +2,7 @@
 import { getState, initStore, isConsentGiven, runWithoutMarkingLocalEdit } from './state/store.js';
 import { renderAssets } from './render/assets.js';
 import { renderBeneficiaries } from './render/beneficiaries.js';
+import { renderAllocations } from './render/allocations.js';
 import { updateStepper, goToStep } from './wizard/stepper.js';
 import { WizardController } from './wizard/controller.js';
 import { validateCurrentStep } from './wizard/validation.js';
@@ -53,6 +54,9 @@ async function initApp() {
       initGoaPersonalMetadata();
       renderAssets();
       renderBeneficiaries();
+      if (state.currentStep >= 4 && document.getElementById('allocationContainer')) {
+        renderAllocations();
+      }
     });
 
     const dpdpBox = document.getElementById('dpdpConsentCheckbox');

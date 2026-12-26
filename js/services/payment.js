@@ -4,7 +4,8 @@ import { WizardController } from '../wizard/controller.js';
 import { showToast } from '../ui/toast.js';
 import { escapeHTML } from '../utils/sanitizer.js';
 import { logger } from './logger.js';
-import { t } from '../i18n/index.js';
+import { t, currentLang } from '../i18n/index.js';
+import { ROI_SELF_DECL_UI_TEXT } from '../legal/roiSelfDeclaration.js';
 import { WILL_PRICE_INR } from '../config/constants.js';
 import { trackBeginCheckout } from './analytics.js';
 import { initAuthService } from './auth.js';
@@ -77,11 +78,17 @@ function renderEligibilityBannerElement(bannerEl, { assessment, evaluation = nul
   const blockerCode = assessment.blockerCode || null;
 
   if (isEligible && !isPostPayment) {
+    const lang = (currentLang === 'te' || currentLang === 'hi') ? currentLang : 'en';
+    const roiUi = ROI_SELF_DECL_UI_TEXT[lang] || ROI_SELF_DECL_UI_TEXT.en;
+    const roiBannerNotice = (assessment.roiSelfDeclarationUsed || evaluation?.roiSelfDeclarationUsed)
+      ? `<div class="mt-2 p-2 text-xs" style="background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.35);border-radius:6px;color:#92400e;">${escapeHTML(roiUi.prePaymentWarning)}</div>`
+      : '';
     bannerEl.classList.remove('hidden', 'eligibility-banner--blocked');
     bannerEl.classList.add('eligibility-banner--verified');
     bannerEl.innerHTML = `
       <div class="eligibility-banner__title">✓ Legal Eligibility Verified</div>
       <div>Your Will passed statutory compliance checks and is eligible for checkout &amp; PDF generation.</div>
+      ${roiBannerNotice}
       ${evalId ? `<div class="eligibility-banner__meta"><span class="eligibility-banner__chip">Eval: ${escapeHTML(evalId)}</span></div>` : ''}
     `;
     return;
@@ -292,7 +299,7 @@ export async function syncStep6EligibilityUI({ runServerCheck = false, force = f
     return null;
   }
 
-  const assessment = assessCheckoutEligibility(evalPayload, { willId: evalPayload.willId || currentWillId });
+  const assessment = assessCheckoutEligibility(evalPayload, { willId: evalPayload.willId || currentWillId, lang: currentLang });
   lastPrePaymentAssessment = assessment;
   renderEligibilityBannerElement(preBanner, {
     assessment,
@@ -420,7 +427,7 @@ export function initPaymentService() {
       }
 
       const currentWillId = evalResult?.willId || fallbackWillId;
-      const eligibility = assessCheckoutEligibility(evalResult, { willId: currentWillId });
+      const eligibility = assessCheckoutEligibility(evalResult, { willId: currentWillId, lang: currentLang });
       lastPrePaymentAssessment = eligibility;
       renderEligibilityBannerElement(preBanner, {
         assessment: eligibility,

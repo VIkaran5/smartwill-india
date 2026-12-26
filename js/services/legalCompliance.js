@@ -51,6 +51,15 @@ export function computeEvaluationInputFingerprint(willData) {
   const maritalStatus = String(p.maritalStatus || fam.maritalStatus || '').trim().toUpperCase();
   const religion = String(p.religion || '').trim().toLowerCase();
   const gender = String(p.gender || '').trim().toLowerCase();
+  const roiDecl = p.roiSelfDeclaration && typeof p.roiSelfDeclaration === 'object'
+    ? {
+        acknowledged: p.roiSelfDeclaration.acknowledged === true,
+        language: p.roiSelfDeclaration.language || null,
+        textVersion: p.roiSelfDeclaration.textVersion || null,
+        contextFingerprint: p.roiSelfDeclaration.contextFingerprint || null,
+        answers: p.roiSelfDeclaration.answers || null
+      }
+    : null;
 
   return JSON.stringify({
     willId,
@@ -61,7 +70,8 @@ export function computeEvaluationInputFingerprint(willData) {
     occupation,
     maritalStatus,
     religion,
-    gender
+    gender,
+    ...(roiDecl ? { roiDecl } : {})
   });
 }
 

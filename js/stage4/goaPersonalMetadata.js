@@ -2,8 +2,22 @@ import { getState, updateState } from '../state/store.js';
 import { classifyGoaJurisdiction, JURISDICTION_STATUS } from '../legal/goaJurisdiction.js';
 import { getCryptographicContextVerifier, verifyServerContextToken } from '../legal/evidenceValidator.js';
 import { markEvaluationStale } from '../services/legalCompliance.js';
+import { currentLang } from '../i18n/index.js';
+import {
+  ROI_SELF_DECL_VERSION,
+  ROI_SELF_DECL_QUESTIONS,
+  ROI_SELF_DECL_UI_TEXT,
+  CANONICAL_ROI_SELF_DECL_TEXT,
+  computeLocalizedDeclarationHash,
+  computeRoiContextFingerprint,
+  detectGoaDamanDiuSignals,
+  validateRoiSelfDeclaration,
+  isProductionRoiHost
+} from '../legal/roiSelfDeclaration.js';
 
 const FIELD_ID = 'stage4GoaPersonalMetadata';
+const ROI_SECTION_ID = 'roiSelfDeclarationSection';
+let roiWindowListenersBound = false;
 
 function calculateAge(dob, now = new Date()) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dob || ''))) return '';
@@ -257,7 +271,244 @@ export function initGoaPersonalMetadata() {
   document.getElementById('dob')?.addEventListener('change', save);
   document.getElementById('addressPincode')?.addEventListener('change', save);
   save();
+  initRoiSelfDeclarationSection(section);
   return true;
+}
+
+function getEffectiveRoiLang() {
+  return (currentLang === 'te' || currentLang === 'hi') ? currentLang : 'en';
+}
+
+function isRoiSelfDeclarationUiAvailable(state) {
+  if (state?.legalEvaluation && typeof state.legalEvaluation.roiSelfDeclarationEnabled === 'boolean') {
+    return state.legalEvaluation.roiSelfDeclarationEnabled;
+  }
+  return !isProductionRoiHost();
+}
+
+export function syncRoiSelfDeclarationUiFromState(state = getState()) {
+  const hostSection = document.getElementById(FIELD_ID);
+  if (!hostSection) return false;
+  let roiEl = document.getElementById(ROI_SECTION_ID);
+  if (!isRoiSelfDeclarationUiAvailable(state)) {
+    if (roiEl) roiEl.remove();
+    return false;
+  }
+  if (!roiEl) {
+    roiEl = document.createElement('section');
+    roiEl.id = ROI_SECTION_ID;
+    roiEl.className = 'glass-card p-3 mt-3';
+    roiEl.setAttribute('aria-labelledby', 'roiSelfDeclHeading');
+    hostSection.insertAdjacentElement('afterend', roiEl);
+  }
+  renderRoiSelfDeclarationMarkup(roiEl, state);
+  return true;
+}
+
+function invalidateStaleRoiDeclarationIfNeeded(nextState) {
+  const decl = nextState?.personal?.roiSelfDeclaration;
+  if (!decl || typeof decl !== 'object' || Array.isArray(decl)) return false;
+  const signals = detectGoaDamanDiuSignals(nextState.personal || {}, nextState);
+  const currentFp = computeRoiContextFingerprint(nextState.personal || {}, nextState);
+  if (signals.detected) {
+    updateState({ personal: { roiSelfDeclaration: null } });
+    markEvaluationStale();
+    return true;
+  }
+  if (decl.acknowledged === true && decl.contextFingerprint && decl.contextFingerprint !== currentFp) {
+    updateState({
+      personal: {
+        roiSelfDeclaration: {
+          ...decl,
+          acknowledged: false,
+          contextFingerprint: currentFp,
+          signedByUid: null,
+          signedAt: null
+        }
+      }
+    });
+    markEvaluationStale();
+    return true;
+  }
+  return false;
+}
+
+function renderRoiSelfDeclarationMarkup(roiEl, state, force = false) {
+  const lang = getEffectiveRoiLang();
+  const ui = ROI_SELF_DECL_UI_TEXT[lang] || ROI_SELF_DECL_UI_TEXT.en;
+  const personal = state?.personal || {};
+  const decl = (personal.roiSelfDeclaration && typeof personal.roiSelfDeclaration === 'object' && !Array.isArray(personal.roiSelfDeclaration))
+    ? personal.roiSelfDeclaration
+    : {};
+  const answers = (decl.answers && typeof decl.answers === 'object' && !Array.isArray(decl.answers)) ? decl.answers : {};
+  const signals = detectGoaDamanDiuSignals(personal, state);
+  const check = validateRoiSelfDeclaration(personal, { fullWill: state, requireServerStamp: false });
+  const renderKey = JSON.stringify({
+    lang,
+    detected: signals.detected,
+    valid: check.valid,
+    code: check.code || null,
+    acknowledged: decl.acknowledged === true,
+    answers
+  });
+  if (!force && roiEl.dataset && roiEl.dataset.roiRenderKey === renderKey) {
+    return;
+  }
+  if (roiEl.dataset) {
+    roiEl.dataset.roiRenderKey = renderKey;
+  }
+
+  const readyMsg = ui.readyNotice || 'Rest-of-India factual self-declaration complete.';
+  const incompleteMsg = ui.incompleteNotice || 'Complete all 6 questions and tick the confirmation box to proceed without Goa/Daman/Diu documentary evidence.';
+
+  let statusHtml = '';
+  if (signals.detected) {
+    statusHtml = `<div id="roiSelfDeclStatus" class="mt-2 p-2 text-xs" style="background:rgba(239,68,68,0.1);border:1px solid rgba(239,68,68,0.35);border-radius:6px;color:#b91c1c;">${escapeAttribute(ui.blockedNotice)}</div>`;
+  } else if (check.valid) {
+    statusHtml = `<div id="roiSelfDeclStatus" class="mt-2 p-2 text-xs" style="background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.35);border-radius:6px;color:#065f46;">&#10003; ${escapeAttribute(readyMsg)}</div>`;
+  } else if (Object.keys(answers).length > 0 || decl.acknowledged === true) {
+    const isAffOrUnsure = check.code === 'ERR_ROI_DECLARATION_AFFIRMATIVE_OR_UNSURE';
+    const msg = isAffOrUnsure ? ui.blockedNotice : (check.reason || incompleteMsg);
+    const toneBg = isAffOrUnsure ? 'rgba(239,68,68,0.1)' : 'rgba(245,158,11,0.1)';
+    const toneBorder = isAffOrUnsure ? 'rgba(239,68,68,0.35)' : 'rgba(245,158,11,0.35)';
+    const toneColor = isAffOrUnsure ? '#b91c1c' : '#92400e';
+    statusHtml = `<div id="roiSelfDeclStatus" class="mt-2 p-2 text-xs" style="background:${toneBg};border:1px solid ${toneBorder};border-radius:6px;color:${toneColor};">${escapeAttribute(msg)}</div>`;
+  } else {
+    statusHtml = `<div id="roiSelfDeclStatus" class="mt-2 text-xs text-muted">${escapeAttribute(incompleteMsg)}</div>`;
+  }
+
+  const questionsHtml = ROI_SELF_DECL_QUESTIONS.map((q, idx) => {
+    const qText = (q.labels && (q.labels[lang] || q.labels.en)) || q.id;
+    const selected = answers[q.id] || '';
+    const disabledAttr = signals.detected ? 'disabled' : '';
+    const nameAttr = `roiDeclQ_${q.id}`;
+    return `
+      <fieldset class="mt-2 p-2" style="border:1px solid rgba(148,163,184,0.3);border-radius:6px;" data-roi-question="${escapeAttribute(q.id)}">
+        <legend class="text-sm font-medium" style="margin-bottom:6px;">${idx + 1}. ${escapeAttribute(qText)}</legend>
+        <div style="display:flex;gap:14px;flex-wrap:wrap;">
+          <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="radio" name="${nameAttr}" value="NO" ${selected === 'NO' ? 'checked' : ''} ${disabledAttr}>
+            <span>${escapeAttribute(ui.no)}</span>
+          </label>
+          <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="radio" name="${nameAttr}" value="YES" ${selected === 'YES' ? 'checked' : ''} ${disabledAttr}>
+            <span>${escapeAttribute(ui.yes)}</span>
+          </label>
+          <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="radio" name="${nameAttr}" value="UNSURE" ${selected === 'UNSURE' ? 'checked' : ''} ${disabledAttr}>
+            <span>${escapeAttribute(ui.unsure)}</span>
+          </label>
+        </div>
+      </fieldset>`;
+  }).join('');
+
+  const confirmChecked = !signals.detected && decl.acknowledged === true ? 'checked' : '';
+  const confirmDisabled = signals.detected ? 'disabled' : '';
+
+  roiEl.innerHTML = `
+    <h3 id="roiSelfDeclHeading">${escapeAttribute(ui.title)}</h3>
+    <p class="form-help-text">${escapeAttribute(ui.subtitle)}</p>
+    <div id="roiPrePaymentWarningNotice" class="p-2 mt-2 text-xs" style="background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.35);border-radius:6px;color:#92400e;">
+      ${escapeAttribute(ui.prePaymentWarning)}
+    </div>
+    ${questionsHtml}
+    <div class="mt-3">
+      <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;">
+        <input type="checkbox" id="roiSelfDeclConfirmCheckbox" ${confirmChecked} ${confirmDisabled}>
+        <span class="text-sm">${escapeAttribute(ui.acknowledgment)}</span>
+      </label>
+    </div>
+    ${statusHtml}
+    <div class="mt-2">
+      <button type="button" id="roiSelfDeclClearBtn" class="btn btn-outline btn-sm">${escapeAttribute(ui.clearBtn)}</button>
+    </div>
+  `;
+
+  const persistSelectionFromDom = () => {
+    const current = getState();
+    const curLang = getEffectiveRoiLang();
+    const nextAnswers = {};
+    for (const q of ROI_SELF_DECL_QUESTIONS) {
+      const checkedRadio = roiEl.querySelector(`input[name="roiDeclQ_${q.id}"]:checked`);
+      if (checkedRadio && (checkedRadio.value === 'NO' || checkedRadio.value === 'YES' || checkedRadio.value === 'UNSURE')) {
+        nextAnswers[q.id] = checkedRadio.value;
+      }
+    }
+    const checkbox = roiEl.querySelector('#roiSelfDeclConfirmCheckbox');
+    const acknowledged = Boolean(checkbox && checkbox.checked);
+    const nextDecl = {
+      version: ROI_SELF_DECL_VERSION,
+      textVersion: ROI_SELF_DECL_VERSION,
+      language: curLang,
+      localizedTextHash: computeLocalizedDeclarationHash(curLang, ROI_SELF_DECL_VERSION),
+      answers: nextAnswers,
+      acknowledged,
+      contextFingerprint: computeRoiContextFingerprint(current.personal || {}, current),
+      declarationText: CANONICAL_ROI_SELF_DECL_TEXT
+    };
+    markEvaluationStale();
+    updateState({ personal: { roiSelfDeclaration: nextDecl } });
+    renderRoiSelfDeclarationMarkup(roiEl, getState());
+  };
+
+  roiEl.querySelectorAll('input[type="radio"], #roiSelfDeclConfirmCheckbox').forEach((inputEl) => {
+    inputEl.addEventListener('change', persistSelectionFromDom);
+  });
+
+  roiEl.querySelector('#roiSelfDeclClearBtn')?.addEventListener('click', () => {
+    markEvaluationStale();
+    updateState({ personal: { roiSelfDeclaration: null } });
+    renderRoiSelfDeclarationMarkup(roiEl, getState());
+  });
+}
+
+function initRoiSelfDeclarationSection() {
+  syncRoiSelfDeclarationUiFromState(getState());
+
+  if (!roiWindowListenersBound && typeof window !== 'undefined') {
+    roiWindowListenersBound = true;
+    window.addEventListener('languageChanged', () => {
+      const st = getState();
+      const decl = st?.personal?.roiSelfDeclaration;
+      if (decl && typeof decl === 'object' && !Array.isArray(decl)) {
+        const nextLang = getEffectiveRoiLang();
+        if (decl.language !== nextLang) {
+          updateState({
+            personal: {
+              roiSelfDeclaration: {
+                ...decl,
+                language: nextLang,
+                textVersion: ROI_SELF_DECL_VERSION,
+                localizedTextHash: computeLocalizedDeclarationHash(nextLang, ROI_SELF_DECL_VERSION),
+                acknowledged: false
+              }
+            }
+          });
+        }
+      }
+      syncRoiSelfDeclarationUiFromState(getState());
+    });
+
+    window.addEventListener('smartwill_draft_rehydrated', (e) => {
+      syncRoiSelfDeclarationUiFromState(e?.detail?.state || getState());
+    });
+
+    window.addEventListener('smartwill_state_change', (e) => {
+      if (e?.detail?.isRemoteUpdate) {
+        syncRoiSelfDeclarationUiFromState(e?.detail?.state || getState());
+        return;
+      }
+      const nextState = e?.detail?.state || getState();
+      if (invalidateStaleRoiDeclarationIfNeeded(nextState)) {
+        syncRoiSelfDeclarationUiFromState(getState());
+      } else {
+        const roiEl = document.getElementById(ROI_SECTION_ID);
+        if (roiEl) {
+          renderRoiSelfDeclarationMarkup(roiEl, nextState);
+        }
+      }
+    });
+  }
 }
 
 export function validateGoaPersonalMetadata(state = getState()) {

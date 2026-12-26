@@ -204,6 +204,12 @@ export function serializeDraft(state) {
       if (sanitizedEvidence) cleanPersonal[evKey] = sanitizedEvidence;
     }
   }
+  if (rawPersonal.roiSelfDeclaration === null) {
+    cleanPersonal.roiSelfDeclaration = null;
+  } else if (isPlainRecord(rawPersonal.roiSelfDeclaration)) {
+    const sanitizedRoiDecl = sanitizePlainValue(rawPersonal.roiSelfDeclaration);
+    if (sanitizedRoiDecl) cleanPersonal.roiSelfDeclaration = sanitizedRoiDecl;
+  }
 
   const cleanAssets = Array.isArray(state.assets) ? state.assets.map(a => {
     const type = a.type || 'Bank Account / FD';

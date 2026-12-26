@@ -39,7 +39,17 @@ function buildRemoteStatePatch(migratedRemote, { userId, targetStep, updatedAtCl
     currentStep: targetStep,
     ...(updatedAtClient > 0 ? { updatedAtClient } : {}),
     ...(draftVersion > 0 ? { draftVersion } : {}),
-    personal: migratedRemote.personal || {},
+    personal: (() => {
+      const remotePersonal = migratedRemote.personal || {};
+      const localHasRoiDecl = isPlainRecord(getState()?.personal?.roiSelfDeclaration);
+      if (isPlainRecord(remotePersonal.roiSelfDeclaration)) {
+        return remotePersonal;
+      }
+      if (remotePersonal.roiSelfDeclaration === null || localHasRoiDecl) {
+        return { ...remotePersonal, roiSelfDeclaration: null };
+      }
+      return remotePersonal;
+    })(),
     assets: migratedRemote.assets || [],
     beneficiaries: migratedRemote.beneficiaries || [],
     executor: migratedRemote.executor || {},

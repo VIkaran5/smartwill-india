@@ -20,6 +20,10 @@
 import { computeAssetDesc } from '../render/assets.js';
 import { classifyGoaJurisdiction, JURISDICTION_STATUS } from '../legal/goaJurisdiction.js';
 import {
+  buildDraftPdfRoiRecitalParagraph,
+  validateRoiSelfDeclaration
+} from '../legal/roiSelfDeclaration.js';
+import {
   renderDocument,
   TextBlock,
   HeaderBlock,
@@ -348,7 +352,14 @@ export function validateEnglishWillJurisdiction(willData = {}, authContextOrOpti
   }
 
   // 3. Classify jurisdiction using production classifyGoaJurisdiction
-  const jur = classifyGoaJurisdiction(p, serverCtx);
+  const allowRoiDecl = Boolean(
+    authContextOrOptions &&
+    typeof authContextOrOptions === 'object' &&
+    authContextOrOptions.allowRoiSelfDeclaration === true
+  );
+  const jur = classifyGoaJurisdiction(p, allowRoiDecl
+    ? { ...serverCtx, allowRoiSelfDeclaration: true, fullWillData: willData, requireServerStamp: true }
+    : serverCtx);
 
   // 4. Strict fail-closed on undetermined or missing jurisdiction
   if (!jur || !jur.status || jur.status === JURISDICTION_STATUS.GOA_STATUS_UNDETERMINED) {
@@ -574,6 +585,20 @@ export function buildEnglishWillBlockTree(willData = {}, doc, config) {
         : " The applicable personal law and succession law must be determined independently; this document does not make that determination.";
   const sec3Text = "I declare that the assets and interests described in this Will are stated by me to the best of my knowledge. I intend to dispose only of such right, title and interest as I lawfully own and am legally entitled to dispose of by testamentary instrument. No statement in this Will independently verifies title, source of funds, sole ownership, self-acquisition, absence of encumbrances, or absence of co-owners, coparceners, creditors or other third-party rights. Any ownership percentage or share stated in an asset schedule is my declaration and remains subject to documentary title verification and applicable law." + personalLawQualification;
   blockTree.push(new TextBlock(sec3Text, { fontSize: 7.9, lineHeight: 3.7, spacingAfter: 4 }));
+
+  // SECTION III-A: DRAFT factual recital ONLY when Rest-of-India jurisdiction was established via ROI self-declaration.
+  // Intentionally contains NO "unverified / another law may apply" disclaimer (shown pre-payment on screen) and NO invented Act number.
+  const hasRoiSelfDeclRecital = Boolean(
+    willData._roiSelfDeclActive === true ||
+    (p.roiSelfDeclaration && validateRoiSelfDeclaration(p, { fullWill: willData, requireServerStamp: true }).valid)
+  );
+  if (hasRoiSelfDeclRecital && p.roiSelfDeclaration) {
+    blockTree.push(createSectionHeader("SECTION III-A", "TESTATOR'S FACTUAL JURISDICTIONAL DECLARATION", 16));
+    blockTree.push(new TextBlock(
+      buildDraftPdfRoiRecitalParagraph(p.roiSelfDeclaration),
+      { fontSize: 7.9, lineHeight: 3.7, spacingAfter: 4 }
+    ));
+  }
 
   // ──────────────────────────────────────────────────────────
   // SECTION IV: APPOINTMENT & OPERATIONAL POWERS OF EXECUTOR
@@ -983,7 +1008,10 @@ export async function generateEnglishWillPDFDynamic(willData = {}, authContextOr
   };
 
   // 1. Mandatory fail-closed pre-flight jurisdiction, residuary & minor-trustee validation
-  validateEnglishWillJurisdiction(renderData, serverCtx);
+  const validatedJur = validateEnglishWillJurisdiction(renderData, authContextOrOptions);
+  if (validatedJur && validatedJur.classificationMethod === 'ROI_SELF_DECLARATION') {
+    renderData._roiSelfDeclActive = true;
+  }
   validateEnglishResiduaryRequirement(renderData);
   validateEnglishMinorTrusteeRequirement(renderData);
 

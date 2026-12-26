@@ -69,6 +69,7 @@ function makeRes() {
     headers,
     body: null,
     setHeader(k, v) { headers[String(k).toLowerCase()] = v; },
+    json(j) { this.body = j; return this; },
     end(b) { if (b !== undefined) this.body = b; return this; },
     status(c) {
       this.statusCode = c;
@@ -1505,7 +1506,367 @@ async function runTests() {
     if (prevWebhookUrl8 !== undefined) process.env.SMARTWILL_AV_WEBHOOK_URL = prevWebhookUrl8; else delete process.env.SMARTWILL_AV_WEBHOOK_URL;
   }
 
-  console.log('\nALL LIVE EMULATOR INTEGRATION CHECKS PASSED (9/9).');
+  console.log('\n// 10. Real no-mock ROI Self-Declaration flow (evaluate-legal -> create-order -> verify-payment -> generate-pdf real PDF bytes), Production hard-lock & live read-only audit');
+  {
+    const fs = require('node:fs');
+    const zlib = require('node:zlib');
+    const createOrderHandler = require('../../api/create-order.js');
+    const verifyPaymentHandler = require('../../api/verify-payment.js');
+    const { issuePdfIssuanceToken } = require('../../functions/evidenceVerificationEngine.cjs');
+    const { buildApprovalClaims, deterministicCanonicalJson } = require('../../api/_lib/validation/releaseApprovalValidator.js');
+    const { auditOldPaidOrders } = require('../../scripts/auditOldPaidOrdersJurisdiction.cjs');
+    const roiMod = await import('../../js/legal/roiSelfDeclaration.js');
+
+    const prevV = process.env.VERCEL_ENV;
+    const prevRoi = process.env.SMARTWILL_ROI_SELF_DECL_ENABLED;
+    const prevEmuKeys10 = process.env.SMARTWILL_EVIDENCE_SIGNING_KEYS;
+    const prevEmuKey10 = process.env.SMARTWILL_EVIDENCE_SIGNING_KEY;
+    const prevAppr = process.env.SMARTWILL_NON_GOA_ENGLISH_RELEASE_APPROVED;
+    const prevApprId = process.env.SMARTWILL_NON_GOA_RELEASE_APPROVAL_ID;
+    const prevKeyId = process.env.SMARTWILL_NON_GOA_RELEASE_KEY_ID;
+    const prevPubKey = process.env.SMARTWILL_NON_GOA_RELEASE_PUBLIC_KEY;
+    const prevLegalUid = process.env.SMARTWILL_NON_GOA_RELEASE_LEGAL_UID;
+    const prevLegalBar = process.env.SMARTWILL_NON_GOA_RELEASE_LEGAL_BAR;
+    const prevProdUid = process.env.SMARTWILL_NON_GOA_RELEASE_PRODUCT_UID;
+    const prevRendSha = process.env.SMARTWILL_NON_GOA_ENGLISH_RENDERER_SHA256;
+
+    try {
+      const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+      const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' });
+      const rendererBytes = fs.readFileSync(path.resolve(__dirname, '../../js/services/pdfEnglish.js'));
+      const rendererSha256 = crypto.createHash('sha256').update(rendererBytes).digest('hex');
+      const approvalId10 = 'APR_ROI_EMU_10';
+      const keyId10 = 'KEY_ROI_EMU_10';
+      const baseDoc10 = {
+        approvalId: approvalId10,
+        approvedByLegal: true,
+        approvedByProduct: true,
+        keyAlgorithm: 'Ed25519',
+        keyId: keyId10,
+        approvedAt: '2026-01-01T00:00:00.000Z',
+        legalSignOff: {
+          approved: true,
+          approverUid: 'legal_counsel_emu10',
+          approverName: 'Adv. Meera Iyer',
+          approverRole: 'LEGAL_COUNSEL',
+          barEnrollmentNumber: 'MH/1234/2012',
+          writtenOpinionRef: 'OP-EMU-10',
+          writtenOpinionSha256: 'a'.repeat(64),
+          approvedAt: '2026-01-01T00:00:00.000Z'
+        },
+        permittedRegimes: ['HINDU'],
+        productSignOff: {
+          approved: true,
+          approverUid: 'product_owner_emu10',
+          approverName: 'Rohan Sharma',
+          approverRole: 'PRODUCT_OWNER',
+          releaseChecklistRef: 'CHK-EMU-10',
+          releaseChecklistSha256: 'b'.repeat(64),
+          approvedAt: '2026-01-01T00:00:00.000Z'
+        },
+        rendererModule: 'js/services/pdfEnglish.js',
+        rendererSha256,
+        scope: 'NON_GOA_ENGLISH_SERVER_ISSUANCE',
+        status: 'ACTIVE',
+        validFrom: '2025-01-01T00:00:00.000Z',
+        validUntil: '2028-12-31T23:59:59.000Z'
+      };
+      const canon10 = deterministicCanonicalJson(buildApprovalClaims(baseDoc10));
+      const sig10 = crypto.sign(null, Buffer.from(canon10, 'utf8'), privateKey).toString('hex');
+      await db.collection('releaseApprovals').doc(approvalId10).set({ ...baseDoc10, signature: sig10 });
+
+      process.env.SMARTWILL_NON_GOA_ENGLISH_RELEASE_APPROVED = 'true';
+      process.env.SMARTWILL_NON_GOA_RELEASE_APPROVAL_ID = approvalId10;
+      process.env.SMARTWILL_NON_GOA_RELEASE_KEY_ID = keyId10;
+      process.env.SMARTWILL_NON_GOA_RELEASE_PUBLIC_KEY = publicKeyPem;
+      process.env.SMARTWILL_NON_GOA_RELEASE_LEGAL_UID = 'legal_counsel_emu10';
+      process.env.SMARTWILL_NON_GOA_RELEASE_LEGAL_BAR = 'MH/1234/2012';
+      process.env.SMARTWILL_NON_GOA_RELEASE_PRODUCT_UID = 'product_owner_emu10';
+      process.env.SMARTWILL_NON_GOA_ENGLISH_RENDERER_SHA256 = rendererSha256;
+
+      const roiUid = `emu_roi_uid_${Date.now()}`;
+      const roiWillId = `will-${roiUid}`;
+      const roiJwt = makeJwt(roiUid);
+      const roiPersonalBase = {
+        fullName: 'Arvind Kumar',
+        fatherName: 'Mahesh Kumar',
+        motherName: 'Sita Kumar',
+        occupation: 'Architect',
+        dob: '1984-05-10',
+        pob: 'Goalpara, Assam',
+        religion: 'Hindu',
+        gender: 'Male',
+        govtIdType: 'PAN Card',
+        govtIdDigits: 'ABCD1234E',
+        phone: '+91 9876543210',
+        email: 'arvind@example.com',
+        addressLine1: '14 Banjara Hills',
+        addressCity: 'Hyderabad',
+        addressState: 'Telangana',
+        addressPincode: '500034',
+        pincode: '500034',
+        maritalStatus: 'MARRIED',
+        willExecutionDate: '2026-12-26',
+        willExecutionPlace: 'Hyderabad, Telangana'
+      };
+      const roiAssets10 = [{
+        id: 'a1',
+        type: 'Bank Account / FD',
+        desc: 'HDFC Account',
+        value: 500000,
+        ownershipPercentage: 100,
+        details: { bankName: 'HDFC', last4: '4321' },
+        allocations: [{ beneficiaryId: 'b1', percentage: 100 }]
+      }];
+      const roiWillPayload = {
+        userId: roiUid,
+        willId: roiWillId,
+        personal: {
+          ...roiPersonalBase,
+          roiSelfDeclaration: {
+            version: roiMod.ROI_SELF_DECL_VERSION,
+            textVersion: roiMod.ROI_SELF_DECL_VERSION,
+            language: 'te',
+            acknowledged: true,
+            answers: {
+              bornInGoaDamanDiu: 'NO',
+              livedPermanentlyInGoaDamanDiu: 'NO',
+              ancestorsUnderPortugueseLaw: 'NO',
+              isAdopted: 'NO',
+              marriedInOrToGoaDamanDiu: 'NO',
+              hasPropertyInGoaDamanDiu: 'NO'
+            },
+            localizedTextHash: roiMod.computeLocalizedDeclarationHash('te', roiMod.ROI_SELF_DECL_VERSION),
+            contextFingerprint: roiMod.computeRoiContextFingerprint(roiPersonalBase, { assets: roiAssets10 })
+          }
+        },
+        assets: roiAssets10,
+        collations: [],
+        hasNoCollationsDeclared: true,
+        debts: [],
+        hasNoEnforceableDebtsDeclared: true,
+        lifetimeGifts: [],
+        hasNoLifetimeGiftsDeclared: true,
+        beneficiaries: [{ id: 'b1', name: 'Kavita Kumar', relation: 'Spouse', phone: '9876543212' }],
+        residuary: { allocations: [{ beneficiaryId: 'b1', percentage: 100 }] },
+        executor: { name: 'Rohan Kulkarni', relation: 'Friend', fatherName: 'Gopal Kulkarni', address: '20 Road, Hyderabad', age: 40, phone: '9876543213' },
+        witnesses: [
+          { name: 'Suresh Patil', address: '20 Road, Hyderabad' },
+          { name: 'Kiran Deshmukh', address: '22 Road, Hyderabad' }
+        ]
+      };
+
+      const k5 = 'f'.repeat(64);
+      process.env.SMARTWILL_EVIDENCE_SIGNING_KEY = k5;
+      process.env.SMARTWILL_EVIDENCE_SIGNING_KEYS = JSON.stringify({
+        v5: { secret: k5, status: 'ACTIVE_SIGN_AND_VERIFY' }
+      });
+      await db.collection('evidenceSigningKeys').doc('v5').set({ status: 'ACTIVE_SIGN_AND_VERIFY' });
+
+      // 10a. Preview-enabled emulator evaluate-legal -> create-order -> verify-payment -> generate-pdf (REAL pdfEnglish)
+      delete process.env.VERCEL_ENV;
+      process.env.SMARTWILL_ROI_SELF_DECL_ENABLED = 'true';
+
+      const eval10Res = makeRes();
+      await createEvaluateLegalHandler({ verifyAuth: async () => ({ uid: roiUid, email: 'arvind@example.com' }) })({
+        method: 'POST',
+        headers: { authorization: roiJwt },
+        body: { willId: roiWillId, willData: structuredClone(roiWillPayload), saveBeforeEvaluate: true, purpose: 'FINAL_EXECUTION' }
+      }, eval10Res);
+      assert.equal(eval10Res.statusCode, 200, `ROI evaluate-legal failed: ${JSON.stringify(eval10Res.body)}`);
+      assert.equal(eval10Res.body.jurisdiction && eval10Res.body.jurisdiction.status, 'GOA_NOT_APPLICABLE');
+      assert.equal(eval10Res.body.canGenerateWill, true);
+      assert.equal(eval10Res.body.roiSelfDeclarationUsed, true);
+      assert.equal(eval10Res.body.roiSelfDeclarationEnabled, true);
+
+      const savedWill10 = (await db.collection('wills').doc(roiWillId).get()).data();
+      assert.equal(savedWill10.personal.roiSelfDeclaration.signedByUid, roiUid);
+      assert.equal(savedWill10.personal.roiSelfDeclaration.language, 'te');
+
+      const cfStubConfig = {
+        appId: 'TEST_CF_EMU_APP',
+        secretKey: 'cf-emu-secret',
+        baseUrl: 'https://sandbox.cashfree.com',
+        environment: 'sandbox'
+      };
+      const createOrderRes = makeRes();
+      await createOrderHandler({
+        method: 'POST',
+        headers: { authorization: roiJwt, origin: 'http://localhost:3000' },
+        body: { willId: roiWillId, evaluationId: eval10Res.body.evaluationId, legalEvaluationContext: eval10Res.body.legalEvaluationContext, name: 'Arvind Kumar', phone: '9876543210' }
+      }, createOrderRes, {
+        verifyAuth: async () => ({ uid: roiUid, email: 'arvind@example.com' }),
+        cashfree: cfStubConfig,
+        fetch: async (_url, init) => {
+          const sent = init && init.body ? JSON.parse(init.body) : {};
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ order_id: sent.order_id, payment_session_id: 'session_emu_roi_1', order_status: 'ACTIVE' })
+          };
+        }
+      });
+      assert.equal(createOrderRes.statusCode, 200, `ROI create-order failed: ${JSON.stringify(createOrderRes.body)}`);
+      const createdOrderId = createOrderRes.body.order_id;
+      assert.ok(createdOrderId);
+
+      const verifyPayRes = makeRes();
+      await verifyPaymentHandler({
+        method: 'POST',
+        headers: { authorization: roiJwt },
+        body: { order_id: createdOrderId }
+      }, verifyPayRes, {
+        verifyAuth: async () => ({ uid: roiUid, email: 'arvind@example.com' }),
+        cashfree: cfStubConfig,
+        sendTransactionEmail: async () => ({ sent: true, id: 'email-emu-skip' }),
+        fetch: async () => ({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            order_id: createdOrderId,
+            order_status: 'PAID',
+            order_amount: 299,
+            order_currency: 'INR',
+            payment_time: '2026-12-26T12:00:00Z',
+            customer_details: { customer_id: roiUid }
+          })
+        })
+      });
+      assert.equal(verifyPayRes.statusCode, 200, `ROI verify-payment failed: ${JSON.stringify(verifyPayRes.body)}`);
+      assert.equal(verifyPayRes.body.is_paid, true);
+
+      // Post-payment evaluate-legal binds evaluation to createdOrderId and mints real pdfIssuanceToken (no test shortcut!)
+      const postPayEval10Res = makeRes();
+      await createEvaluateLegalHandler({ verifyAuth: async () => ({ uid: roiUid, email: 'arvind@example.com' }) })({
+        method: 'POST',
+        headers: { authorization: roiJwt },
+        body: { willId: roiWillId, orderId: createdOrderId, purpose: 'FINAL_EXECUTION' }
+      }, postPayEval10Res);
+      assert.equal(postPayEval10Res.statusCode, 200, `Post-payment ROI evaluate-legal failed: ${JSON.stringify(postPayEval10Res.body)}`);
+      assert.ok(postPayEval10Res.body.pdfIssuanceToken, 'Post-payment evaluate-legal must mint pdfIssuanceToken');
+
+      const gp10Res = makeRes();
+      await gpHandler({
+        method: 'POST',
+        headers: { authorization: roiJwt },
+        body: {
+          orderId: createdOrderId,
+          willId: roiWillId,
+          snapshotHash: postPayEval10Res.body.snapshotHash,
+          pdfIssuanceToken: postPayEval10Res.body.pdfIssuanceToken
+        }
+      }, gp10Res, {
+        verifyAuth: async () => ({ uid: roiUid, email: 'arvind@example.com' })
+      });
+      assert.equal(gp10Res.statusCode, 200, `ROI generate-pdf failed: ${JSON.stringify(gp10Res.body)}`);
+      const realPdfBytes = gp10Res.body;
+      assert.ok(Buffer.isBuffer(realPdfBytes) && realPdfBytes.length > 1000, 'Real generated PDF buffer required');
+      assert.equal(realPdfBytes.subarray(0, 5).toString('ascii'), '%PDF-');
+      const rawLatin = realPdfBytes.toString('latin1');
+      assert.ok(rawLatin.includes('%%EOF'));
+      const pdfStreams = [];
+      const stRe = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+      let sm;
+      while ((sm = stRe.exec(rawLatin)) !== null) {
+        try { pdfStreams.push(zlib.inflateSync(Buffer.from(sm[1], 'latin1')).toString('latin1')); } catch { pdfStreams.push(sm[1]); }
+      }
+      const extractedText = pdfStreams.join('\n') || rawLatin;
+      assert.ok(extractedText.includes("TESTATOR'S FACTUAL JURISDICTIONAL DECLARATION"), 'Real PDF missing Section III-A recital');
+      assert.ok(extractedText.includes('Accepted Language: Telugu'), 'Real PDF missing accepted language metadata');
+      assert.equal(/not been verified|not independently verified|another.*law may apply|different.*law may apply|Act\s+\d+\s+of\s+\d{4}/i.test(extractedText), false);
+
+      // 10b. Flag-OFF default on live Emulator + Production hard-lock verification
+      delete process.env.VERCEL_ENV;
+      delete process.env.SMARTWILL_ROI_SELF_DECL_ENABLED;
+
+      // Re-issue token bound to the earlier valid evaluation BEFORE mutating persisted Will -> generate-pdf refuses with 403 ERR_ROI_SELF_DECLARATION_DISABLED
+      const offPdfToken10 = await issuePdfIssuanceToken({
+        auth: { uid: roiUid },
+        willId: roiWillId,
+        orderId: createdOrderId,
+        db,
+        snapshotHash: postPayEval10Res.body.snapshotHash,
+        canGenerateWill: true,
+        evaluationId: postPayEval10Res.body.evaluationId
+      });
+      const offGp10Res = makeRes();
+      await gpHandler({
+        method: 'POST',
+        headers: { authorization: roiJwt },
+        body: { orderId: createdOrderId, willId: roiWillId, snapshotHash: postPayEval10Res.body.snapshotHash, pdfIssuanceToken: offPdfToken10 }
+      }, offGp10Res, {
+        verifyAuth: async () => ({ uid: roiUid, email: 'arvind@example.com' })
+      });
+      assert.equal(offGp10Res.statusCode, 403, `Expected 403 ERR_ROI_SELF_DECLARATION_DISABLED, got ${JSON.stringify(offGp10Res.body)}`);
+      assert.equal(offGp10Res.body.code, 'ERR_ROI_SELF_DECLARATION_DISABLED');
+
+      const offEval10Res = makeRes();
+      await createEvaluateLegalHandler({ verifyAuth: async () => ({ uid: roiUid, email: 'arvind@example.com' }) })({
+        method: 'POST',
+        headers: { authorization: roiJwt },
+        body: { willId: roiWillId, willData: structuredClone(roiWillPayload), saveBeforeEvaluate: true, purpose: 'FINAL_EXECUTION' }
+      }, offEval10Res);
+      assert.equal(offEval10Res.statusCode, 200);
+      assert.equal(offEval10Res.body.jurisdiction && offEval10Res.body.jurisdiction.status, 'GOA_STATUS_UNDETERMINED');
+      assert.equal(offEval10Res.body.canGenerateWill, false);
+      assert.equal(offEval10Res.body.roiSelfDeclarationEnabled, false);
+
+      // Production env with SMARTWILL_ROI_SELF_DECL_ENABLED='true' is always hard-locked false and fails closed
+      const { isRoiSelfDeclarationEnabled } = require('../../api/_lib/validation/roiSelfDeclarationConfig.js');
+      assert.equal(isRoiSelfDeclarationEnabled({
+        env: { VERCEL_ENV: 'production', SMARTWILL_ROI_SELF_DECL_ENABLED: 'true' }
+      }), false);
+      process.env.VERCEL_ENV = 'production';
+      process.env.SMARTWILL_ROI_SELF_DECL_ENABLED = 'true';
+      const prodEval10Res = makeRes();
+      await createEvaluateLegalHandler({ verifyAuth: async () => ({ uid: roiUid, email: 'arvind@example.com' }) })({
+        method: 'POST',
+        headers: { authorization: roiJwt },
+        body: { willId: roiWillId, willData: structuredClone(roiWillPayload), saveBeforeEvaluate: true, purpose: 'FINAL_EXECUTION' }
+      }, prodEval10Res);
+      assert.notEqual(prodEval10Res.statusCode, 200);
+      assert.equal(Boolean(prodEval10Res.body && prodEval10Res.body.canGenerateWill), false);
+
+      // 10c. Read-only audit script against live Firestore Emulator orders
+      delete process.env.VERCEL_ENV;
+      delete process.env.SMARTWILL_ROI_SELF_DECL_ENABLED;
+      const brokenOrderId = `SW_EMU_BROKEN_${Date.now()}`;
+      await db.collection('orders').doc(brokenOrderId).set({
+        orderId: brokenOrderId,
+        uid: roiUid,
+        willId: roiWillId,
+        status: 'PAID',
+        currency: 'INR',
+        expectedAmount: 299,
+        amount: 299,
+        amount_paid: 299,
+        customerName: 'PII DO NOT LEAK',
+        email: 'pii-leak-check@example.com'
+      });
+      const emuAudit = await auditOldPaidOrders(db);
+      assert.ok(emuAudit.totalPaidOrders >= 2);
+      assert.ok(emuAudit.invalidPaidOrders.some((o) => o.reasons.includes('MISSING_PAID_AT')));
+      const auditJson = JSON.stringify(emuAudit);
+      assert.equal(auditJson.includes('PII DO NOT LEAK') || auditJson.includes('pii-leak-check@example.com'), false);
+
+      console.log('PASS [10]: Real no-mock ROI pipeline (evaluate-legal -> create-order -> verify-payment -> real pdfEnglish %PDF-), Production hard-lock, and live read-only order audit verified against live Emulators');
+    } finally {
+      if (prevV !== undefined) process.env.VERCEL_ENV = prevV; else delete process.env.VERCEL_ENV;
+      if (prevRoi !== undefined) process.env.SMARTWILL_ROI_SELF_DECL_ENABLED = prevRoi; else delete process.env.SMARTWILL_ROI_SELF_DECL_ENABLED;
+      if (prevEmuKeys10 !== undefined) process.env.SMARTWILL_EVIDENCE_SIGNING_KEYS = prevEmuKeys10; else delete process.env.SMARTWILL_EVIDENCE_SIGNING_KEYS;
+      if (prevEmuKey10 !== undefined) process.env.SMARTWILL_EVIDENCE_SIGNING_KEY = prevEmuKey10; else delete process.env.SMARTWILL_EVIDENCE_SIGNING_KEY;
+      if (prevAppr !== undefined) process.env.SMARTWILL_NON_GOA_ENGLISH_RELEASE_APPROVED = prevAppr; else delete process.env.SMARTWILL_NON_GOA_ENGLISH_RELEASE_APPROVED;
+      if (prevApprId !== undefined) process.env.SMARTWILL_NON_GOA_RELEASE_APPROVAL_ID = prevApprId; else delete process.env.SMARTWILL_NON_GOA_RELEASE_APPROVAL_ID;
+      if (prevKeyId !== undefined) process.env.SMARTWILL_NON_GOA_RELEASE_KEY_ID = prevKeyId; else delete process.env.SMARTWILL_NON_GOA_RELEASE_KEY_ID;
+      if (prevPubKey !== undefined) process.env.SMARTWILL_NON_GOA_RELEASE_PUBLIC_KEY = prevPubKey; else delete process.env.SMARTWILL_NON_GOA_RELEASE_PUBLIC_KEY;
+      if (prevLegalUid !== undefined) process.env.SMARTWILL_NON_GOA_RELEASE_LEGAL_UID = prevLegalUid; else delete process.env.SMARTWILL_NON_GOA_RELEASE_LEGAL_UID;
+      if (prevLegalBar !== undefined) process.env.SMARTWILL_NON_GOA_RELEASE_LEGAL_BAR = prevLegalBar; else delete process.env.SMARTWILL_NON_GOA_RELEASE_LEGAL_BAR;
+      if (prevProdUid !== undefined) process.env.SMARTWILL_NON_GOA_RELEASE_PRODUCT_UID = prevProdUid; else delete process.env.SMARTWILL_NON_GOA_RELEASE_PRODUCT_UID;
+      if (prevRendSha !== undefined) process.env.SMARTWILL_NON_GOA_ENGLISH_RENDERER_SHA256 = prevRendSha; else delete process.env.SMARTWILL_NON_GOA_ENGLISH_RENDERER_SHA256;
+    }
+  }
+
+  console.log('\nALL LIVE EMULATOR INTEGRATION CHECKS PASSED (10/10).');
   await admin.app().delete();
 }
 

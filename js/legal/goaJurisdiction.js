@@ -18,6 +18,12 @@
  */
 
 import { validateEvidenceRecordAgainstServer, verifyServerContextToken } from './evidenceValidator.js';
+import {
+  GOA_WORD_REGEX,
+  DAMAN_DIU_WORD_REGEX,
+  isGoaDamanDiuPin,
+  validateRoiSelfDeclaration
+} from './roiSelfDeclaration.js';
 
 export const JURISDICTION_STATUS = {
   GOA_APPLICABLE: "GOA_APPLICABLE",
@@ -441,8 +447,9 @@ export function classifyGoaJurisdiction(p = {}, authenticatedServerContext = nul
   const reasons = [];
   const blockers = [];
 
-  const rawAddr = `${p.addressLine1 || ''} ${p.addressLine2 || ''} ${p.addressCity || ''} ${p.addressState || ''}`.toLowerCase();
-  const isGoaResident = rawAddr.includes('goa') || rawAddr.includes('margao') || rawAddr.includes('panaji') || rawAddr.includes('vasco') || rawAddr.includes('mapusa');
+  const rawAddr = `${p.addressLine1 || ''} ${p.addressLine2 || ''} ${p.addressCity || ''} ${p.addressState || ''} ${p.addressPincode || ''} ${p.pincode || ''}`;
+  const addrPinHit = isGoaDamanDiuPin(rawAddr);
+  const isGoaResident = GOA_WORD_REGEX.test(rawAddr) || (addrPinHit !== null && addrPinHit.region === 'GOA');
   const hasGoaAncestralConnection = Boolean(p.hasGoaAncestryClaim || p.hasGoaProperty);
   const hasGoaNexus = isGoaResident ||
     hasGoaAncestralConnection ||
@@ -470,11 +477,16 @@ export function classifyGoaJurisdiction(p = {}, authenticatedServerContext = nul
       canGenerateWill: false
     };
   }
-  const isTestatorBornGoa = testatorPob ? (testatorPob.includes('goa') || testatorPob.includes('margao') || testatorPob.includes('panaji') || testatorPob.includes('vasco') || testatorPob.includes('mapusa')) : false;
+  const pobPinHit = isGoaDamanDiuPin(rawPob);
+  const isTestatorBornGoa = GOA_WORD_REGEX.test(rawPob) || (pobPinHit !== null && pobPinHit.region === 'GOA');
 
   // Daman and Diu Check: Daman & Diu succession matters are governed by their own local succession regime
-  // and are NOT automatically governed by Goa Act 23 of 2016.
-  const isDamanOrDiu = rawAddr.includes('daman') || rawAddr.includes('diu') || testatorPob.includes('daman') || testatorPob.includes('diu') || Boolean(p.isDamanOrDiuConnection);
+  // and are NOT automatically governed by Goa Act 23 of 2016. Uses whole-word & India Post PIN checks.
+  const isDamanOrDiu = DAMAN_DIU_WORD_REGEX.test(rawAddr) ||
+    DAMAN_DIU_WORD_REGEX.test(rawPob) ||
+    (addrPinHit !== null && (addrPinHit.region === 'DAMAN' || addrPinHit.region === 'DIU')) ||
+    (pobPinHit !== null && (pobPinHit.region === 'DAMAN' || pobPinHit.region === 'DIU')) ||
+    Boolean(p.isDamanOrDiuConnection);
   if (isDamanOrDiu) {
     blockers.push("ERR_GOA_JURISDICTION_UNCONFIRMED: Daman and Diu succession matters are governed by their own local/inherited succession regime and are not automatically governed by Goa Act 23 of 2016. Specialist advocate review is required.");
     return {
@@ -1095,6 +1107,55 @@ export function classifyGoaJurisdiction(p = {}, authenticatedServerContext = nul
   if (isTestatorBornOutsideGoa || hasGoaAncestralConnection || isGoaResident) {
     const parentsRoiRecord = p.parentsRestOfIndiaEvidence || jurEv.parentsRestOfIndia;
     if (!parentsRoiRecord) {
+      // Preview-only controlled pathway: allow signed factual self-declaration ONLY when
+      // caller explicitly supplies trusted server/preview flag `allowRoiSelfDeclaration: true`
+      // (NEVER accepted from untrusted personal fields). Existing callers without this flag
+      // retain the strict ERR_GOA_JURISDICTION_UNCONFIRMED block.
+      const allowRoiDecl = Boolean(
+        authenticatedServerContext &&
+        typeof authenticatedServerContext === 'object' &&
+        authenticatedServerContext.allowRoiSelfDeclaration === true
+      );
+      if (allowRoiDecl) {
+        const roiResult = validateRoiSelfDeclaration(p, {
+          fullWill: authenticatedServerContext.fullWillData || null,
+          requireServerStamp: Boolean(authenticatedServerContext.requireServerStamp)
+        });
+        if (roiResult.valid) {
+          if (!p.religion && !p.personalLaw && !p.applicablePersonalLaw) {
+            blockers.push("ERR_PERSONAL_LAW_UNRECORDED: Succession regime cannot be inferred without declaring personal law or ancestral civil code subjection.");
+            return {
+              status: JURISDICTION_STATUS.GOA_STATUS_UNDETERMINED,
+              statutoryClause: "Personal Law Unconfirmed",
+              applicableAct: "Unconfirmed",
+              reasons: ["Personal law and ancestral succession origin must be declared."],
+              blockers,
+              canGenerateWill: false
+            };
+          }
+          reasons.push("Rest-of-India jurisdiction established via signed factual self-declaration confirming absence of Goa, Daman, or Diu nexus.");
+          return {
+            status: JURISDICTION_STATUS.GOA_NOT_APPLICABLE,
+            statutoryClause: "Rest-of-India Factual Self-Declaration (Preview Only)",
+            applicableAct: "Indian Succession Act, 1925",
+            classificationMethod: "ROI_SELF_DECLARATION",
+            roiSelfDeclarationUsed: true,
+            reasons,
+            blockers: [],
+            canGenerateWill: true
+          };
+        }
+        blockers.push(`ERR_GOA_JURISDICTION_UNCONFIRMED: ${roiResult.reason}`);
+        return {
+          status: JURISDICTION_STATUS.GOA_STATUS_UNDETERMINED,
+          statutoryClause: "Rest-of-India Self-Declaration Incomplete or Blocked",
+          applicableAct: "Unconfirmed",
+          reasons: [roiResult.reason],
+          blockers,
+          canGenerateWill: false
+        };
+      }
+
       const blockerMsg = isGoaResident
         ? "ERR_GOA_JURISDICTION_UNCONFIRMED: Residence or domicile in Goa alone does not establish legal regime under Section 1(4). Affirmative documentary proof of parents' legal status or statutory declaration is mandatory."
         : "ERR_GOA_JURISDICTION_UNCONFIRMED: For a testator born outside Goa (or declaring Goa ancestral nexus), parental succession status cannot be established by self-entered Booleans (parentsPortugueseRegime: false / parentsCivilCode1867: false / parentsRestOfIndiaGoverned: true). Documentary evidence establishing parents' rest-of-India civil origin or domicile is mandatory under Section 1(4)(c).";

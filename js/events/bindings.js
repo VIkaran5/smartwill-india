@@ -18,7 +18,7 @@ import { showToast } from '../ui/toast.js';
 import { initDraftPreview, updateDraftContainer } from '../render/draftPreview.js';
 import { initCountryPicker, setSelectedCountry, getSelectedCountry } from '../ui/countryPicker.js';
 import { cleanLocalPhone, validatePhone } from '../utils/countries.js';
-import { validateGoaPersonalMetadata, initGoaPersonalMetadata } from '../stage4/goaPersonalMetadata.js';
+import { validateGoaPersonalMetadata, initGoaPersonalMetadata, syncRoiSelfDeclarationUiFromState } from '../stage4/goaPersonalMetadata.js';
 import { validateInheritanceDeclarations } from '../stage4/goaInheritanceDeclarations.js';
 import { evaluateWillLegalCompliance, markEvaluationStale } from '../services/legalCompliance.js';
 
@@ -27,6 +27,13 @@ export function bindEvents() {
   renderLanguageSelector();
 
   window.addEventListener('smartwill_step_rendered', (e) => {
+    if (e?.detail?.step === 4) {
+      const allocContainer = document.getElementById('allocationContainer');
+      const resCard = document.getElementById('residuaryAllocationCard');
+      if (allocContainer && !allocContainer.hasChildNodes() && (!resCard || !resCard.hasChildNodes())) {
+        renderAllocations();
+      }
+    }
     if (e?.detail?.step === 5) {
       updateTestamentaryTrusteeSection(getState());
     }
@@ -623,6 +630,8 @@ export function populatePersonalFields(state) {
       }
     }
   }
+
+  syncRoiSelfDeclarationUiFromState(state);
 
   const e = state.executor || {};
   const executorFields = {

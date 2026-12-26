@@ -8,6 +8,7 @@ import {
   formatUnsupportedCharacterMessage,
   sanitizeUnsupportedCharacterIssues
 } from '../wizard/preflightValidator.js';
+import { ROI_SELF_DECL_UI_TEXT } from '../legal/roiSelfDeclaration.js';
 
 export const SUPPORT_EMAIL = 'support@smartwillindia.in';
 
@@ -319,11 +320,19 @@ export function assessCheckoutEligibility(legalEvaluation, context = {}) {
     };
   }
 
+  const normalizedLang = (context && (context.lang === 'te' || context.lang === 'hi')) ? context.lang : 'en';
+  const roiUsed = Boolean(legalEvaluation?.roiSelfDeclarationUsed);
+  const roiWarningText = roiUsed
+    ? (ROI_SELF_DECL_UI_TEXT[normalizedLang]?.prePaymentWarning || ROI_SELF_DECL_UI_TEXT.en.prePaymentWarning)
+    : null;
+
   return {
     evaluated: true,
     eligibleForCheckout: true,
     canGenerateWill: true,
     nonGoaReleaseApproved: releaseApproved,
+    roiSelfDeclarationUsed: roiUsed,
+    prePaymentDeclarationNotice: roiWarningText,
     category: 'ELIGIBLE',
     blockerCode: null,
     evaluationId,

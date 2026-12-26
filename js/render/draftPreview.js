@@ -23,6 +23,7 @@ import { showToast } from '../ui/toast.js';
 import { WizardController } from '../wizard/controller.js';
 import { trackDraftPreviewOpened } from '../services/analytics.js';
 import { classifyGoaJurisdiction, JURISDICTION_STATUS } from '../legal/goaJurisdiction.js';
+import { detectGoaDamanDiuSignals, isProductionRoiHost } from '../legal/roiSelfDeclaration.js';
 
 export let activeDraftLang = 'en';
 
@@ -119,30 +120,11 @@ function resolveSecuritiesDistributionRatio(assets, beneficiaries) {
   };
 }
 
-function hasGoaOrDamanIndicators(p = {}) {
-  const rawAddr = `${p.addressLine1 || ''} ${p.addressLine2 || ''} ${p.addressCity || ''} ${p.addressState || ''}`.toLowerCase();
-  const rawPob = `${p.pob || ''} ${p.placeOfBirth || ''}`.toLowerCase();
-  const geoKeywords = ['goa', 'margao', 'panaji', 'vasco', 'mapusa', 'daman', 'diu'];
-  const hasGeoMention = geoKeywords.some(k => rawAddr.includes(k) || rawPob.includes(k));
-  return hasGeoMention || Boolean(
-    p.hasGoaAncestryClaim ||
-    p.hasGoaProperty ||
-    p.isDamanOrDiuConnection ||
-    p.pre1961PortugueseRegime === true ||
+function hasGoaOrDamanIndicators(p = {}, fullWill = null) {
+  return detectGoaDamanDiuSignals(p, fullWill).detected || Boolean(
     p.parentsPortugueseRegime !== undefined ||
     p.parentsCivilCode1867 !== undefined ||
-    p.parentsRestOfIndiaGoverned !== undefined ||
-    p.statutoryElectionClauseD ||
-    p.statutoryElectionGoa ||
-    p.tenYearResidencyClaim ||
-    p.marriageToGoanClaim ||
-    p.isAdopted ||
-    p.clauseAEvidence || p.clauseBEvidence || p.clauseCEvidence ||
-    p.clauseDEvidence || p.clauseEEvidence || p.clauseFEvidence || p.clauseGEvidence ||
-    p.pre1961Evidence || p.parentsCivilCodeEvidence || p.parentsRestOfIndiaEvidence ||
-    p.adoptionEvidence || p.foundlingEvidence || p.citizenshipEvidence ||
-    p.postingEvidence || p.electionEvidence || p.permanentResidenceEvidence ||
-    (p.jurisdictionEvidence && Object.keys(p.jurisdictionEvidence).length > 0)
+    p.parentsRestOfIndiaGoverned !== undefined
   );
 }
 
@@ -271,12 +253,26 @@ export function renderDraftContent(willData, lang = 'en') {
   const currentDate = now.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' });
 
   // Statutory Jurisdiction Awareness (Jose Paulo Coutinho v. Maria Luiza Valentina Pereira, 2019 20 SCC 85)
-  const jur = classifyGoaJurisdiction(p, p.authenticatedServerContext || safeWillData.authenticatedServerContext);
-  const goaIndicated = hasGoaOrDamanIndicators(p);
+  const serverEval = safeWillData?.legalEvaluation;
+  const allowRoiDeclPreview = serverEval && typeof serverEval.roiSelfDeclarationEnabled === 'boolean'
+    ? serverEval.roiSelfDeclarationEnabled
+    : !isProductionRoiHost();
+  const serverCtx = p.authenticatedServerContext || safeWillData.authenticatedServerContext || null;
+  const jur = classifyGoaJurisdiction(p, allowRoiDeclPreview
+    ? { ...(serverCtx || {}), allowRoiSelfDeclaration: true, fullWillData: safeWillData, requireServerStamp: false }
+    : serverCtx);
+  const goaIndicated = hasGoaOrDamanIndicators(p, safeWillData);
+  const legalEvalStatus = serverEval?.jurisdiction?.status || null;
   if (
     jur.status === JURISDICTION_STATUS.GOA_APPLICABLE ||
     jur.status === JURISDICTION_STATUS.GOA_ACT_APPLICABLE ||
-    (jur.status === JURISDICTION_STATUS.GOA_STATUS_UNDETERMINED && goaIndicated)
+    legalEvalStatus === JURISDICTION_STATUS.GOA_APPLICABLE ||
+    legalEvalStatus === JURISDICTION_STATUS.GOA_ACT_APPLICABLE ||
+    (jur.status === JURISDICTION_STATUS.GOA_STATUS_UNDETERMINED && (
+      goaIndicated ||
+      legalEvalStatus === JURISDICTION_STATUS.GOA_STATUS_UNDETERMINED ||
+      Boolean(p.roiSelfDeclaration)
+    ))
   ) {
     return renderGoaDisabledPreviewNotice(jur, lang, safeFullName);
   }

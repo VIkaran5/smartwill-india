@@ -129,6 +129,19 @@ const trusteesSchema = z.object({
   alternateName: optionalCleanText(200)
 }).strict();
 
+const roiAnswerEnum = z.enum(['NO', 'YES', 'UNSURE']);
+
+const roiSelfDeclarationSchema = z.object({
+  version: optionalCleanText(64),
+  textVersion: optionalCleanText(64),
+  language: z.enum(['en', 'te', 'hi']).optional(),
+  localizedTextHash: optionalCleanText(128),
+  acknowledged: z.boolean().optional(),
+  contextFingerprint: optionalCleanText(128),
+  declarationText: optionalCleanText(2000),
+  answers: z.record(z.string().max(64), roiAnswerEnum).optional()
+}).passthrough();
+
 const willDataPayloadSchema = z.object({
   personal: recordSchema.optional(),
   familyStructure: z.object({
@@ -327,6 +340,22 @@ const willDataPayloadSchema = z.object({
           ? ['assets', index, 'details', 'registrationDate']
           : ['assets', index, 'registrationDate'];
         ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'registrationDate must be a real YYYY-MM-DD date.', path });
+      }
+    }
+  }
+
+  if (data.personal && Object.prototype.hasOwnProperty.call(data.personal, 'roiSelfDeclaration')) {
+    const rawRoiDecl = data.personal.roiSelfDeclaration;
+    if (rawRoiDecl !== null && rawRoiDecl !== undefined) {
+      const roiParsed = roiSelfDeclarationSchema.safeParse(rawRoiDecl);
+      if (!roiParsed.success) {
+        for (const issue of roiParsed.error.issues) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: issue.message,
+            path: ['personal', 'roiSelfDeclaration', ...(issue.path || [])]
+          });
+        }
       }
     }
   }
