@@ -2278,6 +2278,150 @@ async function commitKeyGovernanceRevocation(input) {
   }, _isolatedEnv);
 }
 
+async function commitAdminRequeueExhaustedScan(input) {
+  validatePublicDomainInput(input);
+  const {
+    actorUid,
+    actorEmail = null,
+    willId,
+    evidenceId,
+    reason,
+    _isolatedEnv = null
+  } = input;
+
+  const cleanActorUid = typeof actorUid === 'string' ? actorUid.trim() : '';
+  const cleanActorEmail = typeof actorEmail === 'string' && actorEmail.trim() ? actorEmail.trim() : null;
+  const cleanWillId = typeof willId === 'string' ? willId.trim() : '';
+  const cleanEvidenceId = typeof evidenceId === 'string' ? evidenceId.trim() : '';
+  const cleanReason = typeof reason === 'string' ? reason.trim() : '';
+  const safeIdRe = /^[A-Za-z0-9_.-]+$/;
+  const validPathRe = /^users\/([A-Za-z0-9_.:-]+)\/wills\/([A-Za-z0-9_.-]+)\/evidence\/([^/\\]+)$/;
+
+  if (!cleanActorUid || !cleanWillId || !cleanEvidenceId || !safeIdRe.test(cleanWillId) || !safeIdRe.test(cleanEvidenceId)) {
+    throw createErr('ERR_INVALID_REQUEUE_REQUEST', 'actorUid, valid willId, and valid evidenceId are required.', 400);
+  }
+  if (cleanReason.length < 10 || cleanReason.length > 500) {
+    throw createErr('ERR_INVALID_REQUEUE_REASON', 'A clear administrative reason (10 to 500 characters) is required.', 400);
+  }
+
+  return runTrustedFirestoreTransaction(async (txCap, attemptNowMs) => {
+    // Same transactional governance authorization pattern as commitKeyGovernanceRevocation,
+    // requiring explicit REQUEUE_EXHAUSTED_SCAN permission on authorizedGovernanceAdmins.
+    const govSnap = await trustedTxGet(txCap, { collection: 'authorizedGovernanceAdmins', docId: cleanActorUid });
+    const govData = govSnap && govSnap.exists ? govSnap.data() : null;
+    if (!govData || govData.status !== 'ACTIVE' || govData.revokedAt) {
+      throw createErr('ERR_GOVERNANCE_NOT_AUTHORIZED', 'Caller is not an active authorized governance administrator.', 403);
+    }
+    if (govData.validFrom && attemptNowMs < parseStrictUtcIsoMs(govData.validFrom)) {
+      throw createErr('ERR_GOVERNANCE_NOT_AUTHORIZED', 'Governance administrator credential is not yet active.', 403);
+    }
+    if (govData.validUntil && attemptNowMs >= parseStrictUtcIsoMs(govData.validUntil)) {
+      throw createErr('ERR_GOVERNANCE_NOT_AUTHORIZED', 'Governance administrator credential has expired.', 403);
+    }
+    if (!Array.isArray(govData.permissions) || !govData.permissions.includes('REQUEUE_EXHAUSTED_SCAN')) {
+      throw createErr('ERR_GOVERNANCE_PERMISSION_DENIED', "Governance administrator lacks 'REQUEUE_EXHAUSTED_SCAN' permission.", 403);
+    }
+
+    const evLocator = { collection: 'wills', docId: cleanWillId, subcollection: 'evidence', subDocId: cleanEvidenceId };
+    const evSnap = await trustedTxGet(txCap, evLocator);
+    if (!evSnap || !evSnap.exists) {
+      throw createErr('ERR_EVIDENCE_NOT_FOUND', `Evidence '${cleanEvidenceId}' does not exist.`, 404);
+    }
+    const evData = evSnap.data() || {};
+
+    if (evData.malwareScanStatus === 'INFECTED') {
+      throw createErr('ERR_INFECTED_VERDICT_IMMUTABLE', 'An INFECTED malware scan verdict is final and cannot be re-queued.', 409);
+    }
+    if (evData.malwareScanStatus !== 'SCAN_FAILED' || evData.status !== 'BLOCKED_MALWARE_SCAN') {
+      throw createErr('ERR_REQUEUE_NOT_ELIGIBLE', 'Only SCAN_FAILED (BLOCKED_MALWARE_SCAN) records with MAX_SCAN_RETRIES_EXCEEDED may be re-queued.', 409);
+    }
+    if (evData.scanReason !== 'MAX_SCAN_RETRIES_EXCEEDED') {
+      throw createErr('ERR_REQUEUE_NOT_ELIGIBLE', 'Only records exhausted with MAX_SCAN_RETRIES_EXCEEDED may be re-queued.', 409);
+    }
+
+    const blockedEngines = new Set(['SIZE_GUARD', 'FORMAT_AND_HEURISTIC_PRE_SCREEN']);
+    const previousScanRecord = evData.scanRecord !== undefined && evData.scanRecord !== null
+      ? structuredClone(evData.scanRecord)
+      : null;
+    if (evData.scanEngine && blockedEngines.has(String(evData.scanEngine).trim())) {
+      throw createErr('ERR_REQUEUE_NOT_ELIGIBLE', 'Size-guard or heuristic-rejected records cannot be re-queued.', 409);
+    }
+    if (previousScanRecord && typeof previousScanRecord === 'object') {
+      if (previousScanRecord.reason && String(previousScanRecord.reason).trim() !== 'MAX_SCAN_RETRIES_EXCEEDED') {
+        throw createErr('ERR_REQUEUE_NOT_ELIGIBLE', 'Records with a non-retry-exhaustion failure reason cannot be re-queued.', 409);
+      }
+      if (previousScanRecord.scanEngine && blockedEngines.has(String(previousScanRecord.scanEngine).trim())) {
+        throw createErr('ERR_REQUEUE_NOT_ELIGIBLE', 'Size-guard or heuristic-rejected records cannot be re-queued.', 409);
+      }
+      if (previousScanRecord.preScreenStatus === 'FORMAT_AND_HEURISTIC_REJECTED') {
+        throw createErr('ERR_REQUEUE_NOT_ELIGIBLE', 'Heuristic-rejected records cannot be re-queued.', 409);
+      }
+    }
+
+    const storageBucket = typeof evData.storageBucket === 'string' ? evData.storageBucket.trim() : '';
+    const storagePath = typeof evData.storagePath === 'string' ? evData.storagePath.trim() : '';
+    const storageGeneration = String(evData.storageGeneration || evData.generation || '').trim();
+    const verifiedHash = String(evData.serverComputedHash || '').trim().toLowerCase();
+    const pathMatch = validPathRe.exec(storagePath);
+    if (
+      !storageBucket || !storagePath || storagePath.includes('\0') || !pathMatch ||
+      storagePath.split('/').some((seg) => seg === '.' || seg === '..' || seg === '') ||
+      pathMatch[2] !== cleanWillId || !storageGeneration || !verifiedHash
+    ) {
+      throw createErr('ERR_STORED_EVIDENCE_MISMATCH', 'Stored evidence identity is incomplete or inconsistent.', 409);
+    }
+
+    const iso = new Date(attemptNowMs).toISOString();
+    const nextRequeueCount = (Number.isFinite(Number(evData.requeueCount)) ? Number(evData.requeueCount) : 0) + 1;
+    const previousScanAttempts = Number.isFinite(Number(evData.scanAttempts)) ? Number(evData.scanAttempts) : 0;
+
+    // Copy previous scanRecord into the immutable audit log BEFORE clearing it on the evidence doc.
+    trustedTxCreate(txCap, { collection: 'evidenceAuditLogs', docId: `aud_requeue_${crypto.randomUUID()}` }, {
+      action: 'ADMIN_EXHAUSTED_SCAN_REQUEUED',
+      permission: 'REQUEUE_EXHAUSTED_SCAN',
+      actorUid: cleanActorUid,
+      actorEmail: cleanActorEmail,
+      willId: cleanWillId,
+      evidenceId: cleanEvidenceId,
+      reason: cleanReason,
+      previousMalwareScanStatus: evData.malwareScanStatus,
+      previousStatus: evData.status,
+      previousScanReason: evData.scanReason || null,
+      previousScanAttempts,
+      previousScanRecord,
+      requeueCount: nextRequeueCount,
+      storageBucket,
+      storagePath,
+      storageGeneration,
+      verifiedHash,
+      requeuedAt: iso
+    });
+
+    trustedTxUpdate(txCap, evLocator, {
+      malwareScanStatus: 'PENDING_SCAN',
+      status: 'PENDING_MALWARE_SCAN',
+      scanAttempts: 0,
+      scanRetryable: true,
+      nextScanRetryAt: iso,
+      scanLeaseUntil: null,
+      scanReason: null,
+      scanRecord: null,
+      requeueCount: nextRequeueCount,
+      lastRequeuedAt: iso,
+      lastRequeuedBy: cleanActorUid,
+      lastRequeueReason: cleanReason
+    });
+
+    return {
+      status: 'PENDING_SCAN',
+      willId: cleanWillId,
+      evidenceId: cleanEvidenceId,
+      requeueCount: nextRequeueCount,
+      requeuedAt: iso
+    };
+  }, _isolatedEnv);
+}
+
 module.exports = Object.freeze({
   commitInitWillShell,
   commitRegisterUpload,
@@ -2290,6 +2434,7 @@ module.exports = Object.freeze({
   readEvaluateLegalPhaseASource,
   commitEvaluateLegalPhaseB,
   commitKeyGovernanceRevocation,
+  commitAdminRequeueExhaustedScan,
   // Explicitly guarded test harness & policy exports (NO runner/txCap/display-verifier/FlowA active exports!)
   registerIsolatedTestEnv,
   resolveRuntimeDeploymentPolicy,

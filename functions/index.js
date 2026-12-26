@@ -5,6 +5,7 @@ const { verifyEvidence } = require('./verifyEvidence');
 const {
   scanUploadedEvidence,
   scanRegisteredEvidenceWorker,
+  adminRequeueExhaustedEvidenceScan,
   retryPendingEvidenceScans
 } = require('./scanUploadedEvidence');
 
@@ -13,5 +14,6 @@ module.exports = {
   verifyEvidence,
   scanUploadedEvidence,
   scanRegisteredEvidenceWorker,
+  adminRequeueExhaustedEvidenceScan,
   retryPendingEvidenceScans
 };

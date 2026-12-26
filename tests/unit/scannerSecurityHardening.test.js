@@ -741,4 +741,298 @@ describe('Scanner security hardening (scanUploadedEvidence + track1Persistence)'
     expect(scannedPaths.filter((p) => p === pathLeased).length).toBe(1);
     expect(scannedPaths.filter((p) => p === pathFlaky).length).toBe(5);
   });
+
+  it('11. Admin requeue requires active authorizedGovernanceAdmins WITH REQUEUE_EXHAUSTED_SCAN permission', async () => {
+    expect(typeof persistence.commitAdminRequeueExhaustedScan).toBe('function');
+    expect(typeof fnIdx.adminRequeueExhaustedEvidenceScan).toBe('function');
+
+    const willId = 'will-rq-auth';
+    const evId = 'ev-rq-auth';
+    const sp = `users/u1/wills/${willId}/evidence/deed.pdf`;
+    const nowIso = new Date().toISOString();
+    const pastIso = '2020-01-01T00:00:00.000Z';
+    const futureIso = '2099-01-01T00:00:00.000Z';
+
+    const db = makeInMemoryFirestore({
+      authorizedGovernanceAdmins: {
+        'gov-no-perm': { status: 'ACTIVE', permissions: ['REVOKE_SIGNING_KEY', 'REVOKE_REVIEWER'] },
+        'gov-revoked': { status: 'REVOKED', revokedAt: nowIso, permissions: ['REQUEUE_EXHAUSTED_SCAN'] },
+        'gov-future': { status: 'ACTIVE', validFrom: futureIso, permissions: ['REQUEUE_EXHAUSTED_SCAN'] },
+        'gov-expired': { status: 'ACTIVE', validUntil: pastIso, permissions: ['REQUEUE_EXHAUSTED_SCAN'] },
+        'gov-ok': { status: 'ACTIVE', permissions: ['REQUEUE_EXHAUSTED_SCAN'] }
+      },
+      [`wills/${willId}/evidence`]: {
+        [evId]: {
+          evidenceId: evId, userId: 'u1', willId,
+          storageBucket: 'smartwill-india-dev.appspot.com', storagePath: sp,
+          storageGeneration: '77', serverComputedHash: 'a'.repeat(64),
+          status: 'BLOCKED_MALWARE_SCAN', malwareScanStatus: 'SCAN_FAILED',
+          scanReason: 'MAX_SCAN_RETRIES_EXCEEDED', scanAttempts: 5,
+          scanRetryable: false, nextScanRetryAt: null, scanLeaseUntil: null,
+          scanRecord: { scanResult: 'SCAN_FAILED', scanEngine: 'CLAMAV_INSTREAM', reason: 'MAX_SCAN_RETRIES_EXCEEDED', note: 'keep-in-audit' }
+        }
+      }
+    });
+    const env = persistence.registerIsolatedTestEnv({ db });
+
+    // Active admin WITHOUT REQUEUE_EXHAUSTED_SCAN permission must be denied
+    await expect(persistence.commitAdminRequeueExhaustedScan({
+      actorUid: 'gov-no-perm', willId, evidenceId: evId,
+      reason: 'AV outage resolved and verified healthy', _isolatedEnv: env
+    })).rejects.toThrow(/ERR_GOVERNANCE_PERMISSION_DENIED/);
+
+    // Non-existent, revoked, not-yet-active, and expired admins must all be denied
+    for (const badUid of ['regular-user', 'gov-revoked', 'gov-future', 'gov-expired']) {
+      await expect(persistence.commitAdminRequeueExhaustedScan({
+        actorUid: badUid, willId, evidenceId: evId,
+        reason: 'AV outage resolved and verified healthy', _isolatedEnv: env
+      })).rejects.toThrow(/ERR_GOVERNANCE_NOT_AUTHORIZED/);
+    }
+
+    // Verify doc unchanged and zero audit logs created
+    const unchanged = (await db.collection('wills').doc(willId).collection('evidence').doc(evId).get()).data();
+    expect(unchanged.malwareScanStatus).toBe('SCAN_FAILED');
+    expect((await db.collection('evidenceAuditLogs').get()).size).toBe(0);
+
+    // Invalid short reason rejected
+    await expect(persistence.commitAdminRequeueExhaustedScan({
+      actorUid: 'gov-ok', willId, evidenceId: evId,
+      reason: 'too short', _isolatedEnv: env
+    })).rejects.toThrow(/ERR_INVALID_REQUEUE_REASON/);
+
+    // Unauthenticated callable returns generic error
+    await expect(
+      fnIdx.adminRequeueExhaustedEvidenceScan.run({ willId, evidenceId: evId, reason: 'AV outage resolved cleanly' }, {})
+    ).rejects.toMatchObject({
+      code: 'unauthenticated',
+      message: expect.not.stringMatching(/authorizedGovernanceAdmins|will-rq-auth|ev-rq-auth/)
+    });
+  });
+
+  it('12. Admin requeue resets MAX_SCAN_RETRIES_EXCEEDED, copies scanRecord to audit log before clearing, and blocks double-requeue', async () => {
+    const willId = 'will-rq-ok';
+    const evId = 'ev-rq-ok';
+    const sp = `users/u1/wills/${willId}/evidence/deed.pdf`;
+    const priorScanRecord = {
+      scannerUid: 'svc-1',
+      scanResult: 'SCAN_FAILED',
+      scanEngine: 'CLAMAV_INSTREAM',
+      reason: 'MAX_SCAN_RETRIES_EXCEEDED',
+      engineDetail: 'transient outage snapshot'
+    };
+
+    const db = makeInMemoryFirestore({
+      authorizedGovernanceAdmins: {
+        'gov-ok': { status: 'ACTIVE', permissions: ['REQUEUE_EXHAUSTED_SCAN'] }
+      },
+      [`wills/${willId}/evidence`]: {
+        [evId]: {
+          evidenceId: evId, userId: 'u1', willId,
+          storageBucket: 'smartwill-india-dev.appspot.com', storagePath: sp,
+          storageGeneration: '88', serverComputedHash: 'b'.repeat(64),
+          status: 'BLOCKED_MALWARE_SCAN', malwareScanStatus: 'SCAN_FAILED',
+          scanReason: 'MAX_SCAN_RETRIES_EXCEEDED', scanAttempts: 5,
+          scanRetryable: false, nextScanRetryAt: null, scanLeaseUntil: null,
+          scanRecord: priorScanRecord
+        }
+      }
+    });
+    const env = persistence.registerIsolatedTestEnv({ db });
+
+    const out = await persistence.commitAdminRequeueExhaustedScan({
+      actorUid: 'gov-ok', actorEmail: 'ops@smartwill.test',
+      willId, evidenceId: evId,
+      reason: 'ClamAV proxy outage resolved after 5h incident',
+      _isolatedEnv: env
+    });
+    expect(out.status).toBe('PENDING_SCAN');
+    expect(out.requeueCount).toBe(1);
+
+    const updated = (await db.collection('wills').doc(willId).collection('evidence').doc(evId).get()).data();
+    expect(updated.malwareScanStatus).toBe('PENDING_SCAN');
+    expect(updated.status).toBe('PENDING_MALWARE_SCAN');
+    expect(updated.scanAttempts).toBe(0);
+    expect(updated.scanRetryable).toBe(true);
+    expect(updated.scanLeaseUntil).toBeNull();
+    expect(updated.scanReason).toBeNull();
+    expect(updated.scanRecord).toBeNull();
+    expect(typeof updated.nextScanRetryAt).toBe('string');
+    expect(updated.requeueCount).toBe(1);
+    expect(updated.lastRequeuedBy).toBe('gov-ok');
+
+    const logs = (await db.collection('evidenceAuditLogs').get()).docs.map((d) => d.data());
+    expect(logs.length).toBe(1);
+    expect(logs[0].action).toBe('ADMIN_EXHAUSTED_SCAN_REQUEUED');
+    expect(logs[0].permission).toBe('REQUEUE_EXHAUSTED_SCAN');
+    expect(logs[0].actorUid).toBe('gov-ok');
+    expect(logs[0].actorEmail).toBe('ops@smartwill.test');
+    expect(logs[0].previousScanAttempts).toBe(5);
+    expect(logs[0].previousScanReason).toBe('MAX_SCAN_RETRIES_EXCEEDED');
+    expect(logs[0].previousScanRecord).toEqual(priorScanRecord);
+
+    // Second requeue fails because status is now PENDING_SCAN
+    await expect(persistence.commitAdminRequeueExhaustedScan({
+      actorUid: 'gov-ok', willId, evidenceId: evId,
+      reason: 'Duplicate click should fail closed', _isolatedEnv: env
+    })).rejects.toThrow(/ERR_REQUEUE_NOT_ELIGIBLE/);
+    expect((await db.collection('evidenceAuditLogs').get()).size).toBe(1);
+  });
+
+  it('13. Admin requeue refuses INFECTED, CLEAN, PENDING_SCAN, oversized, empty, heuristic-rejected, and spoofed reason records', async () => {
+    const willId = 'will-rq-deny';
+    const base = (id, overrides) => ({
+      evidenceId: id, userId: 'u1', willId,
+      storageBucket: 'smartwill-india-dev.appspot.com',
+      storagePath: `users/u1/wills/${willId}/evidence/${id}.pdf`,
+      storageGeneration: '90', serverComputedHash: 'c'.repeat(64),
+      status: 'BLOCKED_MALWARE_SCAN', malwareScanStatus: 'SCAN_FAILED',
+      scanReason: 'MAX_SCAN_RETRIES_EXCEEDED', scanAttempts: 5,
+      scanRetryable: false, nextScanRetryAt: null, scanLeaseUntil: null,
+      scanRecord: null,
+      ...overrides
+    });
+
+    const db = makeInMemoryFirestore({
+      authorizedGovernanceAdmins: {
+        'gov-ok': { status: 'ACTIVE', permissions: ['REQUEUE_EXHAUSTED_SCAN'] }
+      },
+      [`wills/${willId}/evidence`]: {
+        'ev-inf': base('ev-inf', { malwareScanStatus: 'INFECTED', scanReason: 'EICAR_SIGNATURE_DETECTED' }),
+        'ev-clean': base('ev-clean', { malwareScanStatus: 'CLEAN', status: 'CLEARED_PENDING_REVIEW', scanReason: null }),
+        'ev-pending': base('ev-pending', { malwareScanStatus: 'PENDING_SCAN', status: 'PENDING_MALWARE_SCAN', scanReason: null }),
+        'ev-over': base('ev-over', { scanReason: 'OVERSIZED_PAYLOAD', scanRecord: { scanEngine: 'SIZE_GUARD', reason: 'OVERSIZED_PAYLOAD' } }),
+        'ev-empty': base('ev-empty', { scanReason: 'EMPTY_PAYLOAD', scanRecord: { scanEngine: 'SIZE_GUARD', reason: 'EMPTY_PAYLOAD' } }),
+        'ev-spoof-over': base('ev-spoof-over', { scanReason: 'MAX_SCAN_RETRIES_EXCEEDED', scanRecord: { scanEngine: 'SIZE_GUARD', reason: 'OVERSIZED_PAYLOAD' } }),
+        'ev-spoof-heur': base('ev-spoof-heur', { scanReason: 'MAX_SCAN_RETRIES_EXCEEDED', scanRecord: { scanEngine: 'FORMAT_AND_HEURISTIC_PRE_SCREEN', preScreenStatus: 'FORMAT_AND_HEURISTIC_REJECTED', reason: 'EICAR_SIGNATURE_DETECTED' } }),
+        'ev-no-reason': base('ev-no-reason', { scanReason: null })
+      }
+    });
+    const env = persistence.registerIsolatedTestEnv({ db });
+
+    await expect(persistence.commitAdminRequeueExhaustedScan({
+      actorUid: 'gov-ok', willId, evidenceId: 'ev-inf',
+      reason: 'Attempting to requeue infected file must fail', _isolatedEnv: env
+    })).rejects.toThrow(/ERR_INFECTED_VERDICT_IMMUTABLE/);
+
+    for (const id of ['ev-clean', 'ev-pending', 'ev-over', 'ev-empty', 'ev-spoof-over', 'ev-spoof-heur', 'ev-no-reason']) {
+      await expect(persistence.commitAdminRequeueExhaustedScan({
+        actorUid: 'gov-ok', willId, evidenceId: id,
+        reason: 'Ineligible record must be refused by server', _isolatedEnv: env
+      }), `id=${id}`).rejects.toThrow(/ERR_REQUEUE_NOT_ELIGIBLE/);
+    }
+    expect((await db.collection('evidenceAuditLogs').get()).size).toBe(0);
+  });
+
+  it('14. Config errors preserve ERR_AV_ENGINE_UNAVAILABLE with isConfigError + reasonCode and never consume retry attempts (6 runs)', async () => {
+    const baseMs = Date.parse('2026-12-26T04:00:00.000Z');
+    const pastIso = '2026-12-26T01:00:00.000Z';
+    const bucketName = 'smartwill-india-dev.appspot.com';
+    const pdfBytes = Buffer.from('%PDF-1.4\nConfig Guard\n%%EOF');
+    const pdfHash = crypto.createHash('sha256').update(pdfBytes).digest('hex');
+    const sp = 'users/u1/wills/w-cfg/evidence/cfg.pdf';
+
+    // Direct error-shape assertions: keep ERR_AV_ENGINE_UNAVAILABLE, add isConfigError + reasonCode
+    await expect(scannerMod.runAuthoritativeAntivirusScan(pdfBytes, {}, { env: {}, policy: {} }))
+      .rejects.toMatchObject({ code: 'ERR_AV_ENGINE_UNAVAILABLE', isConfigError: true, reasonCode: 'ERR_AV_NOT_CONFIGURED' });
+
+    await expect(scannerMod.scanWithManagedAvWebhook(pdfBytes, {
+      webhookUrl: 'https://av.example.com/scan', secret: '', storagePath: sp, storageBucket: bucketName, storageGeneration: '1', expectedHash: pdfHash
+    })).rejects.toMatchObject({ code: 'ERR_AV_ENGINE_UNAVAILABLE', isConfigError: true, reasonCode: 'ERR_AV_WEBHOOK_SECRET_MISSING' });
+
+    await expect(scannerMod.scanWithClamAvInstream(pdfBytes, {
+      host: '10.0.0.9', port: 3310, env: { CLAMAV_TLS: 'false' }
+    })).rejects.toMatchObject({ code: 'ERR_AV_ENGINE_UNAVAILABLE', isConfigError: true, reasonCode: 'ERR_AV_TLS_REQUIRED' });
+
+    const db = makeInMemoryFirestore({
+      trustedScanners: { 'svc-cfg': { status: 'ACTIVE' } },
+      'wills/w-cfg/evidence': {
+        'ev-cfg': {
+          evidenceId: 'ev-cfg', userId: 'u1', willId: 'w-cfg',
+          storageBucket: bucketName, storagePath: sp, storageGeneration: '1',
+          serverComputedHash: pdfHash, malwareScanStatus: 'PENDING_SCAN',
+          scanAttempts: 0, scanRetryable: true, nextScanRetryAt: pastIso, scanLeaseUntil: null
+        }
+      }
+    });
+    const mockBucket = {
+      name: bucketName,
+      file: () => ({
+        getMetadata: async () => [{ size: String(pdfBytes.length), generation: '1', contentType: 'application/pdf' }],
+        createReadStream: () => Readable.from([pdfBytes])
+      })
+    };
+
+    const scenarios = [
+      { label: 'missing scanner UID', setup: () => { delete process.env.SMARTWILL_TRUSTED_SCANNER_UID; } },
+      { label: 'missing AV backend', setup: () => { process.env.SMARTWILL_TRUSTED_SCANNER_UID = 'svc-cfg'; } },
+      { label: 'missing webhook secret', setup: () => { process.env.SMARTWILL_TRUSTED_SCANNER_UID = 'svc-cfg'; process.env.SMARTWILL_AV_WEBHOOK_URL = 'https://av.example.com/scan'; delete process.env.SMARTWILL_AV_WEBHOOK_SECRET; } },
+      { label: 'non-HTTPS off-loopback webhook', setup: () => { process.env.SMARTWILL_TRUSTED_SCANNER_UID = 'svc-cfg'; process.env.SMARTWILL_AV_WEBHOOK_URL = 'http://av.example.com/scan'; process.env.SMARTWILL_AV_WEBHOOK_SECRET = 'sec-123'; } },
+      { label: 'CLAMAV_TLS=false off-loopback', setup: () => { process.env.SMARTWILL_TRUSTED_SCANNER_UID = 'svc-cfg'; delete process.env.SMARTWILL_AV_WEBHOOK_URL; process.env.CLAMAV_HOST = '10.0.0.9'; process.env.CLAMAV_TLS = 'false'; } },
+      { label: 'unauthorized scanner doc', setup: () => { process.env.SMARTWILL_TRUSTED_SCANNER_UID = 'svc-missing'; delete process.env.CLAMAV_HOST; delete process.env.CLAMAV_TLS; process.env.SMARTWILL_AV_WEBHOOK_URL = 'https://av.example.com/scan'; process.env.SMARTWILL_AV_WEBHOOK_SECRET = 'sec-123'; } }
+    ];
+
+    for (let i = 0; i < scenarios.length; i++) {
+      delete process.env.SMARTWILL_TRUSTED_SCANNER_UID;
+      delete process.env.CLAMAV_HOST;
+      delete process.env.CLAMAV_TLS;
+      delete process.env.SMARTWILL_AV_WEBHOOK_URL;
+      delete process.env.SMARTWILL_AV_WEBHOOK_SECRET;
+      scenarios[i].setup();
+
+      const s = await scannerMod.runRetryPendingEvidenceScans({ db, bucket: mockBucket, nowMs: baseMs + i * 15 * 60 * 1000 });
+      expect(s.abortedReason, scenarios[i].label).toBe('CONFIG_ERROR');
+      expect(s.retried, scenarios[i].label).toBe(0);
+    }
+
+    const doc = (await db.collection('wills').doc('w-cfg').collection('evidence').doc('ev-cfg').get()).data();
+    expect(doc.malwareScanStatus).toBe('PENDING_SCAN');
+    expect(doc.scanAttempts).toBe(0);
+  });
+
+  it('15. Mid-batch config error (revoked after preflight) rolls back scanAttempts without hitting SCAN_FAILED on attempt 4', async () => {
+    const baseMs = Date.parse('2026-12-26T05:00:00.000Z');
+    const pastIso = '2026-12-26T01:00:00.000Z';
+    const bucketName = 'smartwill-india-dev.appspot.com';
+    const pdfBytes = Buffer.from('%PDF-1.4\nMid Batch Config\n%%EOF');
+    const pdfHash = crypto.createHash('sha256').update(pdfBytes).digest('hex');
+    const sp = 'users/u1/wills/w-mid/evidence/mid.pdf';
+
+    const db = makeInMemoryFirestore({
+      trustedScanners: { 'svc-mid': { status: 'ACTIVE' } },
+      'wills/w-mid/evidence': {
+        'ev-mid': {
+          evidenceId: 'ev-mid', userId: 'u1', willId: 'w-mid',
+          storageBucket: bucketName, storagePath: sp, storageGeneration: '1',
+          serverComputedHash: pdfHash, malwareScanStatus: 'PENDING_SCAN',
+          scanAttempts: 4, scanRetryable: true, nextScanRetryAt: pastIso, scanLeaseUntil: null
+        }
+      }
+    });
+    const mockBucket = {
+      name: bucketName,
+      file: () => ({
+        getMetadata: async () => {
+          // Simulate trustedScanners revocation AFTER preflight passed, BEFORE processUploadedEvidenceObject finishes
+          await db.collection('trustedScanners').doc('svc-mid').update({ status: 'REVOKED', revokedAt: new Date(baseMs).toISOString() });
+          return [{ size: String(pdfBytes.length), generation: '1', contentType: 'application/pdf' }];
+        },
+        createReadStream: () => Readable.from([pdfBytes])
+      })
+    };
+
+    process.env.SMARTWILL_TRUSTED_SCANNER_UID = 'svc-mid';
+    const s = await scannerMod.runRetryPendingEvidenceScans({
+      db, bucket: mockBucket, nowMs: baseMs,
+      avScanner: async () => ({ scanResult: 'CLEAN', scanEngine: 'CLAMAV_INSTREAM' })
+    });
+    expect(s.configDeferred).toBe(1);
+    expect(s.failedTerminal).toBe(0);
+
+    const doc = (await db.collection('wills').doc('w-mid').collection('evidence').doc('ev-mid').get()).data();
+    expect(doc.malwareScanStatus).toBe('PENDING_SCAN');
+    expect(doc.scanAttempts).toBe(4);
+    expect(doc.scanLeaseUntil).toBeNull();
+    expect(Date.parse(doc.nextScanRetryAt)).toBe(baseMs + 15 * 60 * 1000);
+    expect(doc.lastScanConfigErrorCode).toBe('ERR_SCANNER_NOT_AUTHORIZED');
+  });
 });

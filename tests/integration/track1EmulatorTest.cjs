@@ -1402,6 +1402,101 @@ async function runTests() {
     assert.equal((await db.collection('wills').doc(flowWillId).collection('evidence').doc(bigEvId).get()).data().malwareScanStatus, 'SCAN_FAILED');
     assert.equal(clamConnCount8, connsBeforeRetry + 1, 'Retry sweeper must only scan the single due PENDING_SCAN doc');
     console.log('PASS [8]: Scanner hardening (auth/ignore/oversize/INFECTED-immutable/live collectionGroup retry) verified against live Emulators');
+
+    // 9. Live Emulator Admin Re-Queue (specific permission, audit snapshot before clear, ineligible refusal, config-error budget guard)
+    const rqAdminNoPerm = `gov-noperm-${Date.now()}`;
+    const rqAdminOk = `gov-requeue-${Date.now()}`;
+    await db.collection('authorizedGovernanceAdmins').doc(rqAdminNoPerm).set({
+      status: 'ACTIVE',
+      permissions: ['REVOKE_SIGNING_KEY', 'REVOKE_REVIEWER']
+    });
+    await db.collection('authorizedGovernanceAdmins').doc(rqAdminOk).set({
+      status: 'ACTIVE',
+      permissions: ['REQUEUE_EXHAUSTED_SCAN']
+    });
+
+    const rqPath = `users/${flowUid}/wills/${flowWillId}/evidence/requeue_live_${Date.now()}.pdf`;
+    const rqBytes = Buffer.from('%PDF-1.4\nRequeue Live Emulator Deed\n%%EOF');
+    const rqFile = bucket.file(rqPath);
+    await rqFile.save(rqBytes, { contentType: 'application/pdf', metadata: { metadata: { userId: flowUid, willId: flowWillId } } });
+    const [rqMeta] = await rqFile.getMetadata();
+    const rqEvId = crypto.createHash('sha256').update(rqPath).digest('hex');
+    const rqHash = crypto.createHash('sha256').update(rqBytes).digest('hex');
+    const rqPrevRecord = {
+      scannerUid: emuScannerUid,
+      scanResult: 'SCAN_FAILED',
+      scanEngine: 'CLAMAV_INSTREAM',
+      reason: 'MAX_SCAN_RETRIES_EXCEEDED',
+      engineDetail: 'simulated 4h outage'
+    };
+    await db.collection('wills').doc(flowWillId).collection('evidence').doc(rqEvId).set({
+      evidenceId: rqEvId, userId: flowUid, willId: flowWillId,
+      storageBucket: bucketName, storagePath: rqPath,
+      storageGeneration: String(rqMeta.generation), serverComputedHash: rqHash,
+      status: 'BLOCKED_MALWARE_SCAN', malwareScanStatus: 'SCAN_FAILED',
+      scanReason: 'MAX_SCAN_RETRIES_EXCEEDED', scanAttempts: 5,
+      scanRetryable: false, nextScanRetryAt: null, scanLeaseUntil: null,
+      scanRecord: rqPrevRecord
+    });
+
+    // 9a. Active governance admin WITHOUT REQUEUE_EXHAUSTED_SCAN is denied with generic error
+    let noPermErr = null;
+    try {
+      await scannerTrigger.adminRequeueExhaustedEvidenceScan.run(
+        { willId: flowWillId, evidenceId: rqEvId, reason: 'Outage ended and AV healthy' },
+        { auth: { uid: rqAdminNoPerm, token: { email: 'noperm@example.com' } } }
+      );
+    } catch (e) {
+      noPermErr = e;
+    }
+    assert.ok(noPermErr, 'Active admin without REQUEUE_EXHAUSTED_SCAN must be rejected');
+    assert.equal(noPermErr.code, 'permission-denied');
+    assert.doesNotMatch(String(noPermErr.message), /REQUEUE_EXHAUSTED_SCAN|authorizedGovernanceAdmins/);
+
+    // 9b. Oversized and INFECTED docs are refused
+    for (const badId of [bigEvId, infEvId]) {
+      let badRqErr = null;
+      try {
+        await scannerTrigger.adminRequeueExhaustedEvidenceScan.run(
+          { willId: flowWillId, evidenceId: badId, reason: 'Must refuse non-exhausted docs' },
+          { auth: { uid: rqAdminOk, token: { email: 'ops@example.com' } } }
+        );
+      } catch (e) {
+        badRqErr = e;
+      }
+      assert.ok(badRqErr, `Expected requeue refusal for ${badId}`);
+      assert.equal(badRqErr.code, 'failed-precondition');
+    }
+
+    // 9c. Authorized admin requeues -> audit log preserves scanRecord BEFORE clearing -> config error burns 0 attempts -> healthy retry clears to CLEAN
+    const rqRes = await scannerTrigger.adminRequeueExhaustedEvidenceScan.run(
+      { willId: flowWillId, evidenceId: rqEvId, reason: 'ClamAV outage resolved and verified healthy' },
+      { auth: { uid: rqAdminOk, token: { email: 'ops@example.com' } } }
+    );
+    assert.equal(rqRes.status, 'PENDING_SCAN');
+    assert.equal(rqRes.requeueCount, 1);
+
+    const rqAuditSnap = await db.collection('evidenceAuditLogs')
+      .where('action', '==', 'ADMIN_EXHAUSTED_SCAN_REQUEUED')
+      .where('evidenceId', '==', rqEvId)
+      .get();
+    assert.equal(rqAuditSnap.size, 1);
+    assert.deepEqual(rqAuditSnap.docs[0].data().previousScanRecord, rqPrevRecord);
+    assert.equal(rqAuditSnap.docs[0].data().permission, 'REQUEUE_EXHAUSTED_SCAN');
+    assert.equal((await db.collection('wills').doc(flowWillId).collection('evidence').doc(rqEvId).get()).data().scanRecord, null);
+
+    // Config error (missing scanner UID) must abort cleanly and keep scanAttempts === 0
+    delete process.env.SMARTWILL_TRUSTED_SCANNER_UID;
+    const cfgAbort = await scannerTrigger.runRetryPendingEvidenceScans({ nowMs: Date.now() + 60_000 });
+    assert.equal(cfgAbort.abortedReason, 'CONFIG_ERROR');
+    assert.equal((await db.collection('wills').doc(flowWillId).collection('evidence').doc(rqEvId).get()).data().scanAttempts, 0);
+
+    // Restore valid config -> retry sweeper clears the requeued doc to CLEAN
+    process.env.SMARTWILL_TRUSTED_SCANNER_UID = emuScannerUid;
+    const rqRetrySummary = await scannerTrigger.runRetryPendingEvidenceScans({ nowMs: Date.now() + 60_000 });
+    assert.ok(rqRetrySummary.cleared >= 1);
+    assert.equal((await db.collection('wills').doc(flowWillId).collection('evidence').doc(rqEvId).get()).data().malwareScanStatus, 'CLEAN');
+    console.log('PASS [9]: Admin requeue (permission gate, audit snapshot, ineligible refusal, config-error budget guard, live retry to CLEAN) verified against live Emulators');
   } finally {
     clamServer8.close();
     if (prevClamHost8 !== undefined) process.env.CLAMAV_HOST = prevClamHost8; else delete process.env.CLAMAV_HOST;
@@ -1410,7 +1505,7 @@ async function runTests() {
     if (prevWebhookUrl8 !== undefined) process.env.SMARTWILL_AV_WEBHOOK_URL = prevWebhookUrl8; else delete process.env.SMARTWILL_AV_WEBHOOK_URL;
   }
 
-  console.log('\nALL LIVE EMULATOR INTEGRATION CHECKS PASSED (8/8).');
+  console.log('\nALL LIVE EMULATOR INTEGRATION CHECKS PASSED (9/9).');
   await admin.app().delete();
 }
 

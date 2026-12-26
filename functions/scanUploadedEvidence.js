@@ -40,6 +40,7 @@ const {
 const { computeSha256 } = require('./evidenceVerificationEngine.cjs');
 const {
   commitServerMalwareScanResult,
+  commitAdminRequeueExhaustedScan,
   registerIsolatedTestEnv
 } = require('./track1Persistence.internal.cjs');
 
@@ -61,6 +62,21 @@ const NON_RETRYABLE_REASONS = new Set([
   'MAX_SCAN_RETRIES_EXCEEDED'
 ]);
 const EICAR_SIGNATURE = 'X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*';
+
+const SCANNER_CONFIG_ERROR_CODES = new Set([
+  'ERR_UNAUTHENTICATED_SCANNER',
+  'ERR_SCANNER_NOT_AUTHORIZED',
+  'ERR_SCANNER_IDENTITY_MISMATCH',
+  'ERR_STORAGE_BUCKET_REQUIRED',
+  'ERR_STORAGE_BUCKET_MISMATCH',
+  'ERR_TEST_DOUBLE_FORBIDDEN'
+]);
+
+function isScannerConfigError(err) {
+  if (!err || typeof err !== 'object') return false;
+  if (err.isConfigError === true) return true;
+  return SCANNER_CONFIG_ERROR_CODES.has(String(err.code || ''));
+}
 
 function createScannerErr(code, message, statusCode = 403, extra = {}) {
   const err = new Error(`${code}: ${message}`);
@@ -188,7 +204,10 @@ function scanWithClamAvInstream(bytes, {
   const rawHost = cleanHost.replace(/^\[|\]$/g, '');
   const numPort = Number(port);
   if (!rawHost || !Number.isSafeInteger(numPort) || numPort <= 0 || numPort > 65535) {
-    return Promise.reject(createScannerErr('ERR_AV_ENGINE_UNAVAILABLE', 'Invalid ClamAV daemon host or port.', 503));
+    return Promise.reject(createScannerErr('ERR_AV_ENGINE_UNAVAILABLE', 'Invalid ClamAV daemon host or port.', 503, {
+      isConfigError: true,
+      reasonCode: 'ERR_AV_CLAMAV_CONFIG_INVALID'
+    }));
   }
 
   const loopback = isLoopbackHost(rawHost);
@@ -198,7 +217,7 @@ function scanWithClamAvInstream(bytes, {
       'ERR_AV_ENGINE_UNAVAILABLE',
       'Encrypted TLS connection is required for non-loopback ClamAV hosts.',
       503,
-      { reasonCode: 'ERR_AV_TLS_REQUIRED' }
+      { isConfigError: true, reasonCode: 'ERR_AV_TLS_REQUIRED' }
     ));
   }
   const useTls = !loopback || forceTls === true || envTls === 'true';
@@ -305,7 +324,10 @@ function scanWithManagedAvWebhook(bytes, {
   try {
     parsedUrl = new URL(String(webhookUrl || '').trim());
   } catch {
-    return Promise.reject(createScannerErr('ERR_AV_ENGINE_UNAVAILABLE', 'Invalid SMARTWILL_AV_WEBHOOK_URL.', 503));
+    return Promise.reject(createScannerErr('ERR_AV_ENGINE_UNAVAILABLE', 'Invalid SMARTWILL_AV_WEBHOOK_URL.', 503, {
+      isConfigError: true,
+      reasonCode: 'ERR_AV_WEBHOOK_URL_INVALID'
+    }));
   }
   const cleanSecret = typeof secret === 'string' ? secret.trim() : '';
   const cleanBearer = typeof bearerToken === 'string' ? bearerToken.trim() : '';
@@ -313,12 +335,16 @@ function scanWithManagedAvWebhook(bytes, {
     return Promise.reject(createScannerErr(
       'ERR_AV_ENGINE_UNAVAILABLE',
       'Managed AV webhook requires SMARTWILL_AV_WEBHOOK_SECRET for bidirectional HMAC authentication.',
-      503
+      503,
+      { isConfigError: true, reasonCode: 'ERR_AV_WEBHOOK_SECRET_MISSING' }
     ));
   }
   const isLoopback = isLoopbackHost(parsedUrl.hostname);
   if (parsedUrl.protocol !== 'https:' && !(parsedUrl.protocol === 'http:' && isLoopback && (policy.allowTestDouble || policy.tier === 'LOCAL_EMULATOR'))) {
-    return Promise.reject(createScannerErr('ERR_AV_ENGINE_UNAVAILABLE', 'Managed AV webhook URL must use HTTPS.', 503));
+    return Promise.reject(createScannerErr('ERR_AV_ENGINE_UNAVAILABLE', 'Managed AV webhook URL must use HTTPS.', 503, {
+      isConfigError: true,
+      reasonCode: 'ERR_AV_HTTPS_REQUIRED'
+    }));
   }
 
   const nonce = crypto.randomBytes(16).toString('hex');
@@ -474,7 +500,8 @@ async function runAuthoritativeAntivirusScan(bytes, metadata, { context = {}, en
   throw createScannerErr(
     'ERR_AV_ENGINE_UNAVAILABLE',
     'No authoritative AV engine (CLAMAV_HOST or SMARTWILL_AV_WEBHOOK_URL) is configured; heuristic pre-screen cannot grant CLEAN.',
-    503
+    503,
+    { isConfigError: true, reasonCode: 'ERR_AV_NOT_CONFIGURED' }
   );
 }
 
@@ -822,9 +849,87 @@ async function processUploadedEvidenceObject(object, context = {}) {
 }
 
 /**
+ * Validates scanner runtime identity, trustedScanners registry status, authoritative bucket,
+ * and AV backend configuration ONCE before retryPendingEvidenceScans claims any document.
+ */
+async function preflightScannerConfiguration({ db, initRes, context = {}, env = process.env, policy = {} } = {}) {
+  const { scannerUid, scannerAuth } = resolveAuthenticatedScannerIdentity({ context, env });
+  await verifyAuthorizedScanner(db, scannerUid, scannerAuth);
+
+  const bucket = (policy.allowTestDouble && context.bucket)
+    ? context.bucket
+    : resolveBucketFromInit(initRes);
+  const actualBucketName = String((bucket && bucket.name) || '').trim();
+  if (!bucket || typeof bucket.file !== 'function' || !actualBucketName) {
+    throw createScannerErr('ERR_STORAGE_BUCKET_REQUIRED', 'Authoritative storageBucket is mandatory for malware scanning.', 500);
+  }
+
+  const clamHost = String(env.CLAMAV_HOST || '').trim();
+  if (clamHost) {
+    const rawHost = clamHost.replace(/^\[|\]$/g, '');
+    const numPort = env.CLAMAV_PORT ? Number(env.CLAMAV_PORT) : DEFAULT_CLAMAV_PORT;
+    if (!rawHost || !Number.isSafeInteger(numPort) || numPort <= 0 || numPort > 65535) {
+      throw createScannerErr('ERR_AV_ENGINE_UNAVAILABLE', 'Invalid ClamAV daemon host or port.', 503, {
+        isConfigError: true,
+        reasonCode: 'ERR_AV_CLAMAV_CONFIG_INVALID'
+      });
+    }
+    const envTls = String(env.CLAMAV_TLS !== undefined ? env.CLAMAV_TLS : '').trim().toLowerCase();
+    if (!isLoopbackHost(rawHost) && envTls === 'false') {
+      throw createScannerErr('ERR_AV_ENGINE_UNAVAILABLE', 'Encrypted TLS connection is required for non-loopback ClamAV hosts.', 503, {
+        isConfigError: true,
+        reasonCode: 'ERR_AV_TLS_REQUIRED'
+      });
+    }
+    return { scannerUid, bucketName: actualBucketName, backend: 'CLAMAV_INSTREAM' };
+  }
+
+  const webhookUrl = String(env.SMARTWILL_AV_WEBHOOK_URL || '').trim();
+  if (webhookUrl) {
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(webhookUrl);
+    } catch {
+      throw createScannerErr('ERR_AV_ENGINE_UNAVAILABLE', 'Invalid SMARTWILL_AV_WEBHOOK_URL.', 503, {
+        isConfigError: true,
+        reasonCode: 'ERR_AV_WEBHOOK_URL_INVALID'
+      });
+    }
+    const cleanSecret = String(env.SMARTWILL_AV_WEBHOOK_SECRET || '').trim();
+    if (!cleanSecret) {
+      throw createScannerErr('ERR_AV_ENGINE_UNAVAILABLE', 'Managed AV webhook requires SMARTWILL_AV_WEBHOOK_SECRET for bidirectional HMAC authentication.', 503, {
+        isConfigError: true,
+        reasonCode: 'ERR_AV_WEBHOOK_SECRET_MISSING'
+      });
+    }
+    const isLoopback = isLoopbackHost(parsedUrl.hostname);
+    if (parsedUrl.protocol !== 'https:' && !(parsedUrl.protocol === 'http:' && isLoopback && (policy.allowTestDouble || policy.tier === 'LOCAL_EMULATOR'))) {
+      throw createScannerErr('ERR_AV_ENGINE_UNAVAILABLE', 'Managed AV webhook URL must use HTTPS.', 503, {
+        isConfigError: true,
+        reasonCode: 'ERR_AV_HTTPS_REQUIRED'
+      });
+    }
+    return { scannerUid, bucketName: actualBucketName, backend: 'MANAGED_AV_WEBHOOK' };
+  }
+
+  if (policy.allowTestDouble && typeof context.avScanner === 'function') {
+    return { scannerUid, bucketName: actualBucketName, backend: 'TEST_DOUBLE' };
+  }
+
+  throw createScannerErr(
+    'ERR_AV_ENGINE_UNAVAILABLE',
+    'No authoritative AV engine (CLAMAV_HOST or SMARTWILL_AV_WEBHOOK_URL) is configured; heuristic pre-screen cannot grant CLEAN.',
+    503,
+    { isConfigError: true, reasonCode: 'ERR_AV_NOT_CONFIGURED' }
+  );
+}
+
+/**
  * Bounded retry sweeper for evidence stuck in `PENDING_SCAN`.
  * Strictly NEVER retries CLEAN, INFECTED, SCAN_FAILED, non-retryable/oversized records,
  * records with an active lease, or records whose backoff has not elapsed.
+ * Config errors abort before claiming documents (or roll back attempts if hit mid-batch)
+ * so misconfiguration never exhausts a document's retry budget.
  */
 async function runRetryPendingEvidenceScans(overrides = {}) {
   const policy = resolveRuntimeDeploymentPolicy();
@@ -838,6 +943,33 @@ async function runRetryPendingEvidenceScans(overrides = {}) {
   const db = initRes.db;
   if (!db || typeof db.collectionGroup !== 'function') {
     throw createScannerErr('ERR_DB_UNAVAILABLE', 'Firestore database unavailable for retry sweeper.', 500);
+  }
+
+  const summary = {
+    checked: 0,
+    retried: 0,
+    cleared: 0,
+    failedTerminal: 0,
+    skipped: 0,
+    rescheduled: 0,
+    configDeferred: 0
+  };
+
+  try {
+    await preflightScannerConfiguration({
+      db,
+      initRes,
+      context: policy.allowTestDouble ? { bucket: overrides.bucket, avScanner: overrides.avScanner } : {},
+      env: process.env,
+      policy
+    });
+  } catch (cfgErr) {
+    if (isScannerConfigError(cfgErr)) {
+      const configErrorCode = String(cfgErr.reasonCode || cfgErr.code || 'CONFIG_ERROR');
+      console.error(`[Scanner Retry Config Error] code=${cfgErr.code || 'UNKNOWN'}, reasonCode=${configErrorCode}, msg=${cfgErr.message || cfgErr}`);
+      return { ...summary, abortedReason: 'CONFIG_ERROR', configErrorCode };
+    }
+    throw cfgErr;
   }
 
   const nowMs = Number.isFinite(Number(overrides.nowMs)) ? Number(overrides.nowMs) : Date.now();
@@ -854,7 +986,6 @@ async function runRetryPendingEvidenceScans(overrides = {}) {
     .limit(limit)
     .get();
 
-  const summary = { checked: 0, retried: 0, cleared: 0, failedTerminal: 0, skipped: 0, rescheduled: 0 };
   if (!snap || snap.empty || !Array.isArray(snap.docs)) {
     return summary;
   }
@@ -931,6 +1062,30 @@ async function runRetryPendingEvidenceScans(overrides = {}) {
         summary.skipped += 1;
         continue;
       }
+      if (isScannerConfigError(scanErr)) {
+        const configErrorCode = String(scanErr.reasonCode || scanErr.code || 'CONFIG_ERROR');
+        console.error(`[Scanner Retry Config Error] attempts=${claim.attempts}, code=${scanErr.code || 'UNKNOWN'}, reasonCode=${configErrorCode}, msg=${scanErr.message || scanErr}`);
+        const rolledBack = await db.runTransaction(async (tx) => {
+          const fresh = await tx.get(docRef);
+          if (!fresh || !fresh.exists) return false;
+          const d = fresh.data() || {};
+          if (d.malwareScanStatus !== 'PENDING_SCAN' || Number(d.scanAttempts || 0) !== claim.attempts) {
+            return false;
+          }
+          tx.update(docRef, {
+            scanAttempts: Math.max(0, claim.attempts - 1),
+            scanLeaseUntil: null,
+            nextScanRetryAt: new Date(nowMs + RETRY_BASE_BACKOFF_MS).toISOString(),
+            lastScanConfigErrorCode: configErrorCode,
+            lastScanConfigErrorAt: nowIso
+          });
+          return true;
+        });
+        if (rolledBack) summary.configDeferred += 1;
+        summary.abortedReason = 'CONFIG_ERROR';
+        summary.configErrorCode = configErrorCode;
+        break;
+      }
       console.error(`[Scanner Retry Error] attempts=${claim.attempts}, code=${(scanErr && scanErr.code) || 'UNKNOWN'}, msg=${(scanErr && scanErr.message) || scanErr}`);
       const retryOutcome = await db.runTransaction(async (tx) => {
         const fresh = await tx.get(docRef);
@@ -994,6 +1149,35 @@ const scanRegisteredEvidenceWorker = functions.https.onCall(async (data, context
   }
 });
 
+const adminRequeueExhaustedEvidenceScan = functions.https.onCall(async (data, context) => {
+  if (!context || !context.auth || typeof context.auth.uid !== 'string' || !context.auth.uid.trim()) {
+    throw new functions.https.HttpsError('unauthenticated', 'Authentication required.');
+  }
+  const willId = String((data && data.willId) || '').trim();
+  const evidenceId = String((data && data.evidenceId) || '').trim();
+  const reason = String((data && data.reason) || '').trim();
+  const actorEmail = (context.auth.token && typeof context.auth.token.email === 'string')
+    ? context.auth.token.email.trim()
+    : null;
+  try {
+    return await commitAdminRequeueExhaustedScan({
+      actorUid: context.auth.uid.trim(),
+      actorEmail,
+      willId,
+      evidenceId,
+      reason
+    });
+  } catch (err) {
+    console.error(`[adminRequeueExhaustedEvidenceScan Error] uid=${context.auth.uid}, code=${(err && err.code) || 'INTERNAL'}, msg=${(err && err.message) || err}`);
+    if (err && err.statusCode === 401) throw new functions.https.HttpsError('unauthenticated', 'Authentication required.');
+    if (err && err.statusCode === 403) throw new functions.https.HttpsError('permission-denied', 'Not authorized to re-queue evidence scans.');
+    if (err && err.statusCode === 404) throw new functions.https.HttpsError('not-found', 'Evidence record not found.');
+    if (err && err.statusCode === 400) throw new functions.https.HttpsError('invalid-argument', 'Invalid re-queue request.');
+    if (err && err.statusCode === 409) throw new functions.https.HttpsError('failed-precondition', 'Evidence record is not eligible for re-queue.');
+    throw new functions.https.HttpsError('internal', 'Evidence re-queue could not be completed.');
+  }
+});
+
 const retryPendingEvidenceScans = functions.pubsub
   .schedule('every 15 minutes')
   .onRun(async () => {
@@ -1003,8 +1187,11 @@ const retryPendingEvidenceScans = functions.pubsub
 module.exports = {
   scanUploadedEvidence,
   scanRegisteredEvidenceWorker,
+  adminRequeueExhaustedEvidenceScan,
   retryPendingEvidenceScans,
   runRetryPendingEvidenceScans,
+  preflightScannerConfiguration,
+  isScannerConfigError,
   scanFormatAndHeuristicPreScreen,
   scanWithClamAvInstream,
   scanWithManagedAvWebhook,
