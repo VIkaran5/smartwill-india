@@ -922,8 +922,21 @@ async function runTests() {
         res.end(JSON.stringify({ error: 'INVALID_AV_CREDENTIAL' }));
         return;
       }
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ verdict: 'CLEAN', engineVersion: 'EmuManagedAV-1.0' }));
+      const parsedReq = JSON.parse(raw);
+      const respStr = JSON.stringify({
+        verdict: 'CLEAN',
+        engineVersion: 'EmuManagedAV-1.0',
+        expectedHash: parsedReq.expectedHash,
+        storagePath: parsedReq.storagePath,
+        storageGeneration: parsedReq.storageGeneration,
+        nonce: parsedReq.nonce
+      });
+      const respSig = crypto.createHmac('sha256', avSecret).update(respStr).digest('hex');
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'X-SmartWill-AV-Response-Signature': respSig
+      });
+      res.end(respStr);
     });
   });
   await new Promise((r) => avWebhook.listen(0, '127.0.0.1', r));
@@ -1234,7 +1247,170 @@ async function runTests() {
 
   // Keep reference to verifyEvHandler used above cleanly verified
   assert.equal(typeof verifyEvHandler, 'function');
-  console.log('\nALL LIVE EMULATOR INTEGRATION CHECKS PASSED (7/7).');
+
+  // 8. Live Emulator Scanner Security Hardening (worker auth, bucket/id/contentType ignore, oversized SCAN_FAILED, INFECTED immutability, retryPendingEvidenceScans)
+  const netMod8 = require('node:net');
+  let clamConnCount8 = 0;
+  const clamServer8 = netMod8.createServer((socket) => {
+    clamConnCount8 += 1;
+    let buf = Buffer.alloc(0);
+    let parsedHeader = false;
+    socket.on('data', (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      if (!parsedHeader) {
+        const nul = buf.indexOf(0);
+        if (nul < 0) return;
+        parsedHeader = true;
+        buf = buf.subarray(nul + 1);
+      }
+      while (buf.length >= 4) {
+        const len = buf.readUInt32BE(0);
+        if (len === 0) {
+          socket.end('stream: OK\0');
+          return;
+        }
+        if (buf.length < 4 + len) break;
+        buf = buf.subarray(4 + len);
+      }
+    });
+  });
+  await new Promise((resolve) => clamServer8.listen(0, '127.0.0.1', resolve));
+  const prevClamHost8 = process.env.CLAMAV_HOST;
+  const prevClamPort8 = process.env.CLAMAV_PORT;
+  const prevScannerUid8 = process.env.SMARTWILL_TRUSTED_SCANNER_UID;
+  const prevWebhookUrl8 = process.env.SMARTWILL_AV_WEBHOOK_URL;
+
+  try {
+    process.env.CLAMAV_HOST = '127.0.0.1';
+    process.env.CLAMAV_PORT = String(clamServer8.address().port);
+    process.env.SMARTWILL_TRUSTED_SCANNER_UID = emuScannerUid;
+    delete process.env.SMARTWILL_AV_WEBHOOK_URL;
+
+    // 8a. Regular user calling scanRegisteredEvidenceWorker is denied with generic message before any GCS/AV I/O
+    const wkPath = `users/${flowUid}/wills/${flowWillId}/evidence/worker_auth_${Date.now()}.pdf`;
+    const wkBytes = Buffer.from('%PDF-1.4\nWorker Security Check\n%%EOF');
+    const wkFile = bucket.file(wkPath);
+    await wkFile.save(wkBytes, { contentType: 'application/pdf', metadata: { metadata: { userId: flowUid, willId: flowWillId } } });
+    const [wkMeta] = await wkFile.getMetadata();
+    const wkRegRes = makeRes();
+    await regHandler({ method: 'POST', headers: {}, body: { willId: flowWillId, storagePath: wkPath } }, wkRegRes);
+    assert.equal(wkRegRes.statusCode, 200);
+    const wkRealEvId = wkRegRes.body.evidenceId;
+
+    const connsBeforeUnauth = clamConnCount8;
+    let unauthWorkerErr = null;
+    try {
+      await scannerTrigger.scanRegisteredEvidenceWorker.run(
+        { storagePath: wkPath, storageGeneration: String(wkMeta.generation), storageBucket: 'evil-bucket', evidenceId: 'fake-id', contentType: 'image/png' },
+        { auth: { uid: flowUid, token: { email: 'regular@example.com' } } }
+      );
+    } catch (e) {
+      unauthWorkerErr = e;
+    }
+    assert.ok(unauthWorkerErr, 'Unauthorized user must be rejected by scanRegisteredEvidenceWorker');
+    assert.equal(unauthWorkerErr.code, 'permission-denied');
+    assert.doesNotMatch(String(unauthWorkerErr.message), /evil-bucket|fake-id|SMARTWILL_TRUSTED|users\//);
+    assert.equal(clamConnCount8, connsBeforeUnauth, 'Unauthorized caller must trigger zero AV calls');
+
+    // 8b. Authorized scanner ignores client storageBucket/evidenceId/contentType and updates real evidence doc
+    const wkRes = await scannerTrigger.scanRegisteredEvidenceWorker.run(
+      { storagePath: wkPath, storageGeneration: String(wkMeta.generation), storageBucket: 'evil-bucket', evidenceId: 'fake-id', contentType: 'image/png' },
+      { auth: { uid: emuScannerUid, token: {} } }
+    );
+    assert.equal(wkRes.status, 'CLEAN');
+    const wkRealSnap = await db.collection('wills').doc(flowWillId).collection('evidence').doc(wkRealEvId).get();
+    const wkFakeSnap = await db.collection('wills').doc(flowWillId).collection('evidence').doc('fake-id').get();
+    assert.equal(wkRealSnap.data().malwareScanStatus, 'CLEAN');
+    assert.equal(wkFakeSnap.exists, false);
+
+    // 8c. Oversized (>10 MB) object in Storage Emulator records non-retryable SCAN_FAILED (NOT INFECTED) with 0 AV calls
+    const bigPath = `users/${flowUid}/wills/${flowWillId}/evidence/oversize_${Date.now()}.pdf`;
+    const bigBuf = Buffer.alloc(10 * 1024 * 1024 + 1, 0x41);
+    Buffer.from('%PDF-1.4\n').copy(bigBuf, 0);
+    const bigFile = bucket.file(bigPath);
+    await bigFile.save(bigBuf, { contentType: 'application/pdf', metadata: { metadata: { userId: flowUid, willId: flowWillId } } });
+    const [bigMeta] = await bigFile.getMetadata();
+    const bigEvId = crypto.createHash('sha256').update(bigPath).digest('hex');
+    const bigHash = crypto.createHash('sha256').update(bigBuf).digest('hex');
+    await db.collection('wills').doc(flowWillId).collection('evidence').doc(bigEvId).set({
+      evidenceId: bigEvId, userId: flowUid, willId: flowWillId,
+      storageBucket: bucketName, storagePath: bigPath,
+      storageGeneration: String(bigMeta.generation), serverComputedHash: bigHash,
+      status: 'PENDING_MALWARE_SCAN', malwareScanStatus: 'PENDING_SCAN',
+      scanRecord: null, scanAttempts: 0, scanRetryable: true,
+      nextScanRetryAt: '2020-01-01T00:00:00.000Z', scanLeaseUntil: null
+    });
+    const connsBeforeBig = clamConnCount8;
+    const bigRes = await scannerTrigger.processUploadedEvidenceObject({
+      name: bigPath, bucket: bucketName, generation: String(bigMeta.generation), contentType: 'application/pdf'
+    });
+    assert.equal(bigRes.status, 'SCAN_FAILED');
+    assert.equal(clamConnCount8, connsBeforeBig, 'Oversized file must never reach AV engine');
+    const bigSaved = (await db.collection('wills').doc(flowWillId).collection('evidence').doc(bigEvId).get()).data();
+    assert.equal(bigSaved.malwareScanStatus, 'SCAN_FAILED');
+    assert.equal(bigSaved.scanRetryable, false);
+    assert.equal(bigSaved.nextScanRetryAt, null);
+    assert.equal(bigSaved.scanRecord.reason, 'OVERSIZED_PAYLOAD');
+
+    // 8d. INFECTED verdict is immutable in live Firestore Emulator
+    const infPath = `users/${flowUid}/wills/${flowWillId}/evidence/imm_${Date.now()}.pdf`;
+    const infBytes = Buffer.from('%PDF-1.4\nImmutable Virus Check\n%%EOF');
+    const infFile = bucket.file(infPath);
+    await infFile.save(infBytes, { contentType: 'application/pdf', metadata: { metadata: { userId: flowUid, willId: flowWillId } } });
+    const [infMeta] = await infFile.getMetadata();
+    const infEvId = crypto.createHash('sha256').update(infPath).digest('hex');
+    const infHash = crypto.createHash('sha256').update(infBytes).digest('hex');
+    await db.collection('wills').doc(flowWillId).collection('evidence').doc(infEvId).set({
+      evidenceId: infEvId, userId: flowUid, willId: flowWillId,
+      storageBucket: bucketName, storagePath: infPath,
+      storageGeneration: String(infMeta.generation), serverComputedHash: infHash,
+      status: 'BLOCKED_MALWARE_SCAN', malwareScanStatus: 'INFECTED',
+      scanRecord: { scanResult: 'INFECTED', reason: 'EICAR_SIGNATURE_DETECTED' },
+      scanAttempts: 1, scanRetryable: false, nextScanRetryAt: null, scanLeaseUntil: null
+    });
+    await assert.rejects(
+      persistence.commitServerMalwareScanResult({
+        scannerUid: emuScannerUid,
+        scannerAuth: { uid: emuScannerUid, email: null, authSource: 'CLOUD_STORAGE_TRIGGER_RUNTIME' },
+        willId: flowWillId, evidenceId: infEvId,
+        storageBucket: bucketName, storagePath: infPath, storageGeneration: String(infMeta.generation),
+        expectedHash: infHash, scanResult: 'CLEAN', scanEngine: 'CLAMAV_INSTREAM'
+      }),
+      /ERR_INFECTED_VERDICT_IMMUTABLE/
+    );
+    assert.equal((await db.collection('wills').doc(flowWillId).collection('evidence').doc(infEvId).get()).data().malwareScanStatus, 'INFECTED');
+
+    // 8e. Live collectionGroup retryPendingEvidenceScans retries ONLY due PENDING_SCAN doc
+    const retryPath = `users/${flowUid}/wills/${flowWillId}/evidence/retry_due_${Date.now()}.pdf`;
+    const retryBytes = Buffer.from('%PDF-1.4\nRetry Live Emulator Deed\n%%EOF');
+    const retryFile = bucket.file(retryPath);
+    await retryFile.save(retryBytes, { contentType: 'application/pdf', metadata: { metadata: { userId: flowUid, willId: flowWillId } } });
+    const [retryMeta] = await retryFile.getMetadata();
+    const retryRegRes = makeRes();
+    await regHandler({ method: 'POST', headers: {}, body: { willId: flowWillId, storagePath: retryPath } }, retryRegRes);
+    assert.equal(retryRegRes.statusCode, 200);
+    const retryEvId = retryRegRes.body.evidenceId;
+    await db.collection('wills').doc(flowWillId).collection('evidence').doc(retryEvId).update({
+      nextScanRetryAt: '2020-01-01T00:00:00.000Z'
+    });
+
+    const connsBeforeRetry = clamConnCount8;
+    const retrySummary = await scannerTrigger.runRetryPendingEvidenceScans({ nowMs: Date.now() });
+    assert.ok(retrySummary.cleared >= 1, `Expected due PENDING_SCAN doc to be cleared, got ${JSON.stringify(retrySummary)}`);
+    assert.equal((await db.collection('wills').doc(flowWillId).collection('evidence').doc(retryEvId).get()).data().malwareScanStatus, 'CLEAN');
+    assert.equal((await db.collection('wills').doc(flowWillId).collection('evidence').doc(infEvId).get()).data().malwareScanStatus, 'INFECTED');
+    assert.equal((await db.collection('wills').doc(flowWillId).collection('evidence').doc(bigEvId).get()).data().malwareScanStatus, 'SCAN_FAILED');
+    assert.equal(clamConnCount8, connsBeforeRetry + 1, 'Retry sweeper must only scan the single due PENDING_SCAN doc');
+    console.log('PASS [8]: Scanner hardening (auth/ignore/oversize/INFECTED-immutable/live collectionGroup retry) verified against live Emulators');
+  } finally {
+    clamServer8.close();
+    if (prevClamHost8 !== undefined) process.env.CLAMAV_HOST = prevClamHost8; else delete process.env.CLAMAV_HOST;
+    if (prevClamPort8 !== undefined) process.env.CLAMAV_PORT = prevClamPort8; else delete process.env.CLAMAV_PORT;
+    if (prevScannerUid8 !== undefined) process.env.SMARTWILL_TRUSTED_SCANNER_UID = prevScannerUid8; else delete process.env.SMARTWILL_TRUSTED_SCANNER_UID;
+    if (prevWebhookUrl8 !== undefined) process.env.SMARTWILL_AV_WEBHOOK_URL = prevWebhookUrl8; else delete process.env.SMARTWILL_AV_WEBHOOK_URL;
+  }
+
+  console.log('\nALL LIVE EMULATOR INTEGRATION CHECKS PASSED (8/8).');
   await admin.app().delete();
 }
 

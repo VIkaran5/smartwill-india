@@ -7,23 +7,32 @@
  *     PE header, and active-script pre-screen. NEVER issues authoritative `CLEAN`
  *     clearance on its own.
  *  2. Authoritative External AV Engine (fail-closed):
- *     - ClamAV TCP daemon via native `zINSTREAM\0` wire protocol (`CLAMAV_HOST` / `CLAMAV_PORT`), OR
- *     - Authenticated Managed AV HTTP Webhook (`SMARTWILL_AV_WEBHOOK_URL` + HMAC/Bearer).
+ *     - ClamAV daemon via native `zINSTREAM\0` wire protocol (`CLAMAV_HOST` / `CLAMAV_PORT`),
+ *       MANDATORY TLS (`rejectUnauthorized: true`, optional `CLAMAV_CA_CERT` / mTLS) for
+ *       every non-loopback host (no VPC plain-TCP exception).
+ *     - Bidirectionally HMAC-signed Managed AV HTTPS Webhook (`SMARTWILL_AV_WEBHOOK_URL`
+ *       + `SMARTWILL_AV_WEBHOOK_SECRET`), verifying response HMAC, Content-Type, 64 KB cap,
+ *       nonce, expectedHash, storagePath, and storageGeneration.
  *     If neither external AV engine is configured (or if it errors/times out),
  *     scanning fails closed (`ERR_AV_ENGINE_UNAVAILABLE`) and evidence remains `PENDING_SCAN`.
- *  3. `scanUploadedEvidence` (`storage.object().onFinalize`) &
- *     `scanRegisteredEvidenceWorker` (`https.onCall`).
+ *  3. Triggers & Workers:
+ *     - `scanUploadedEvidence` (`storage.object().onFinalize`)
+ *     - `scanRegisteredEvidenceWorker` (`https.onCall` — `trustedScanners` checked before I/O,
+ *       ignores client bucket/contentType/evidenceId, returns generic error messages only)
+ *     - `retryPendingEvidenceScans` (`pubsub.schedule('every 15 minutes')` — retries only
+ *       eligible `PENDING_SCAN` records with lease + backoff, max 5 attempts; never retries
+ *       `CLEAN`, `INFECTED`, or oversized/non-retryable `SCAN_FAILED` records)
  */
 
 'use strict';
 
 const crypto = require('node:crypto');
 const net = require('node:net');
+const tls = require('node:tls');
 const http = require('node:http');
 const https = require('node:https');
 const functions = require('firebase-functions');
 const {
-  admin,
   initializeFirebaseAdmin,
   resolveRuntimeDeploymentPolicy,
   resolveBucketFromInit
@@ -36,16 +45,60 @@ const {
 
 const EVIDENCE_OBJECT_PATH_REGEX = /^users\/([A-Za-z0-9_.:-]+)\/wills\/([A-Za-z0-9_.-]+)\/evidence\/([^/\\]+)$/;
 const MAX_SCAN_BYTES = 10 * 1024 * 1024;
+const MAX_WEBHOOK_RESPONSE_BYTES = 64 * 1024;
 const DEFAULT_CLAMAV_PORT = 3310;
 const DEFAULT_SCAN_TIMEOUT_MS = 15000;
 const CLAMAV_CHUNK_BYTES = 64 * 1024;
+const MAX_SCAN_ATTEMPTS = 5;
+const RETRY_BASE_BACKOFF_MS = 15 * 60 * 1000;
+const RETRY_LEASE_MS = 5 * 60 * 1000;
+const MAX_RETRY_BATCH = 25;
+const NON_RETRYABLE_REASONS = new Set([
+  'OVERSIZED_PAYLOAD',
+  'EMPTY_OR_OVERSIZED_PAYLOAD',
+  'EMPTY_PAYLOAD',
+  'EMPTY_OR_INVALID_SIZE',
+  'MAX_SCAN_RETRIES_EXCEEDED'
+]);
 const EICAR_SIGNATURE = 'X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*';
 
-function createScannerErr(code, message, statusCode = 403) {
+function createScannerErr(code, message, statusCode = 403, extra = {}) {
   const err = new Error(`${code}: ${message}`);
   err.code = code;
   err.statusCode = statusCode;
+  if (extra && typeof extra === 'object') {
+    Object.assign(err, extra);
+  }
   return err;
+}
+
+function isValidEvidenceStoragePath(storagePath) {
+  if (typeof storagePath !== 'string' || !storagePath || storagePath.includes('\0')) return false;
+  const trimmed = storagePath.trim();
+  if (!EVIDENCE_OBJECT_PATH_REGEX.test(trimmed)) return false;
+  const parts = trimmed.split('/');
+  return !parts.some((seg) => seg === '.' || seg === '..' || seg === '');
+}
+
+function isLoopbackHost(host) {
+  const clean = String(host || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return clean === '127.0.0.1' || clean === 'localhost' || clean === '::1';
+}
+
+function normalizePemEnv(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  return raw.replace(/\\n/g, '\n');
+}
+
+function verifyHexHmacSignature(secret, rawBuf, headerVal) {
+  if (typeof headerVal !== 'string') return false;
+  const provided = headerVal.trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(provided)) return false;
+  const expected = crypto.createHmac('sha256', secret).update(rawBuf).digest('hex');
+  const providedBuf = Buffer.from(provided, 'hex');
+  const expectedBuf = Buffer.from(expected, 'hex');
+  if (providedBuf.length !== expectedBuf.length) return false;
+  return crypto.timingSafeEqual(providedBuf, expectedBuf);
 }
 
 /**
@@ -118,20 +171,64 @@ function scanFormatAndHeuristicPreScreen(bytes, { contentType = '', storagePath 
 }
 
 /**
- * ClamAV clamd TCP `zINSTREAM\0` client (real binary length-prefixed framing).
- * Fails closed (`ERR_AV_ENGINE_UNAVAILABLE`) on network/timeout/malformed responses.
+ * ClamAV clamd `zINSTREAM\0` client (real binary length-prefixed framing).
+ * MANDATORY TLS (`tls.connect`, `rejectUnauthorized: true`) for ALL non-loopback hosts
+ * — no VPC/RFC1918 plain-TCP exception. Plain TCP allowed only on loopback unless
+ * `CLAMAV_TLS=true` is explicitly set.
+ * Fails closed (`ERR_AV_ENGINE_UNAVAILABLE`) on TLS/network/timeout/malformed responses.
  */
-function scanWithClamAvInstream(bytes, { host, port = DEFAULT_CLAMAV_PORT, timeoutMs = DEFAULT_SCAN_TIMEOUT_MS } = {}) {
+function scanWithClamAvInstream(bytes, {
+  host,
+  port = DEFAULT_CLAMAV_PORT,
+  timeoutMs = DEFAULT_SCAN_TIMEOUT_MS,
+  tls: forceTls = undefined,
+  env = process.env
+} = {}) {
   const cleanHost = typeof host === 'string' ? host.trim() : '';
+  const rawHost = cleanHost.replace(/^\[|\]$/g, '');
   const numPort = Number(port);
-  if (!cleanHost || !Number.isSafeInteger(numPort) || numPort <= 0 || numPort > 65535) {
+  if (!rawHost || !Number.isSafeInteger(numPort) || numPort <= 0 || numPort > 65535) {
     return Promise.reject(createScannerErr('ERR_AV_ENGINE_UNAVAILABLE', 'Invalid ClamAV daemon host or port.', 503));
   }
+
+  const loopback = isLoopbackHost(rawHost);
+  const envTls = String(env && env.CLAMAV_TLS !== undefined ? env.CLAMAV_TLS : '').trim().toLowerCase();
+  if (!loopback && envTls === 'false') {
+    return Promise.reject(createScannerErr(
+      'ERR_AV_ENGINE_UNAVAILABLE',
+      'Encrypted TLS connection is required for non-loopback ClamAV hosts.',
+      503,
+      { reasonCode: 'ERR_AV_TLS_REQUIRED' }
+    ));
+  }
+  const useTls = !loopback || forceTls === true || envTls === 'true';
 
   return new Promise((resolve, reject) => {
     let settled = false;
     const chunks = [];
-    const socket = net.createConnection({ host: cleanHost, port: numPort });
+    let socket;
+    if (useTls) {
+      const tlsOpts = {
+        host: rawHost,
+        port: numPort,
+        rejectUnauthorized: true
+      };
+      const servername = String((env && env.CLAMAV_SERVERNAME) || '').trim();
+      if (servername) {
+        tlsOpts.servername = servername;
+      } else if (net.isIP(rawHost) === 0) {
+        tlsOpts.servername = rawHost;
+      }
+      const ca = normalizePemEnv(env && env.CLAMAV_CA_CERT);
+      const cert = normalizePemEnv(env && env.CLAMAV_CLIENT_CERT);
+      const key = normalizePemEnv(env && env.CLAMAV_CLIENT_KEY);
+      if (ca) tlsOpts.ca = ca;
+      if (cert) tlsOpts.cert = cert;
+      if (key) tlsOpts.key = key;
+      socket = tls.connect(tlsOpts);
+    } else {
+      socket = net.createConnection({ host: rawHost, port: numPort });
+    }
     socket.setTimeout(timeoutMs);
 
     const failClosed = (msg) => {
@@ -170,7 +267,9 @@ function scanWithClamAvInstream(bytes, { host, port = DEFAULT_CLAMAV_PORT, timeo
       reject(createScannerErr('ERR_AV_ENGINE_UNAVAILABLE', `Unexpected ClamAV response '${rawReply || 'EMPTY'}'.`, 503));
     });
 
-    socket.on('connect', () => {
+    const connectEvent = useTls ? 'secureConnect' : 'connect';
+    socket.on(connectEvent, () => {
+      if (settled) return;
       socket.write(Buffer.from('zINSTREAM\0', 'ascii'));
       for (let offset = 0; offset < bytes.length; offset += CLAMAV_CHUNK_BYTES) {
         const slice = bytes.subarray(offset, Math.min(offset + CLAMAV_CHUNK_BYTES, bytes.length));
@@ -185,8 +284,11 @@ function scanWithClamAvInstream(bytes, { host, port = DEFAULT_CLAMAV_PORT, timeo
 }
 
 /**
- * Authenticated Managed Antivirus HTTP/HTTPS webhook verifier.
- * Requires HTTPS in non-local/non-test runtimes and validates JSON verdict strictly.
+ * Bidirectionally HMAC-authenticated Managed Antivirus HTTP/HTTPS webhook verifier.
+ * Requires HTTPS outside local loopback and requires SMARTWILL_AV_WEBHOOK_SECRET so
+ * BOTH outbound requests and inbound responses are HMAC-SHA256 authenticated.
+ * Enforces 64 KB response cap, JSON Content-Type, timing-safe HMAC verification,
+ * and exact binding of nonce, expectedHash, storagePath, and storageGeneration.
  */
 function scanWithManagedAvWebhook(bytes, {
   webhookUrl,
@@ -207,32 +309,36 @@ function scanWithManagedAvWebhook(bytes, {
   }
   const cleanSecret = typeof secret === 'string' ? secret.trim() : '';
   const cleanBearer = typeof bearerToken === 'string' ? bearerToken.trim() : '';
-  if (!cleanSecret && !cleanBearer) {
+  if (!cleanSecret) {
     return Promise.reject(createScannerErr(
       'ERR_AV_ENGINE_UNAVAILABLE',
-      'Managed AV webhook requires at least one configured authentication credential (SMARTWILL_AV_WEBHOOK_SECRET or SMARTWILL_AV_BEARER_TOKEN).',
+      'Managed AV webhook requires SMARTWILL_AV_WEBHOOK_SECRET for bidirectional HMAC authentication.',
       503
     ));
   }
-  const isLoopback = parsedUrl.hostname === '127.0.0.1' || parsedUrl.hostname === 'localhost' || parsedUrl.hostname === '::1';
+  const isLoopback = isLoopbackHost(parsedUrl.hostname);
   if (parsedUrl.protocol !== 'https:' && !(parsedUrl.protocol === 'http:' && isLoopback && (policy.allowTestDouble || policy.tier === 'LOCAL_EMULATOR'))) {
     return Promise.reject(createScannerErr('ERR_AV_ENGINE_UNAVAILABLE', 'Managed AV webhook URL must use HTTPS.', 503));
   }
 
+  const nonce = crypto.randomBytes(16).toString('hex');
+  const timestamp = Date.now();
   const payloadStr = JSON.stringify({
     expectedHash,
     storagePath,
     storageBucket,
-    storageGeneration,
+    storageGeneration: String(storageGeneration),
+    nonce,
+    timestamp,
     contentBase64: bytes.toString('base64')
   });
   const headers = {
     'Content-Type': 'application/json',
-    'Content-Length': Buffer.byteLength(payloadStr, 'utf8')
+    'Content-Length': Buffer.byteLength(payloadStr, 'utf8'),
+    'X-SmartWill-AV-Signature': crypto.createHmac('sha256', cleanSecret).update(payloadStr).digest('hex'),
+    'X-SmartWill-AV-Nonce': nonce,
+    'X-SmartWill-AV-Timestamp': String(timestamp)
   };
-  if (cleanSecret) {
-    headers['X-SmartWill-AV-Signature'] = crypto.createHmac('sha256', cleanSecret).update(payloadStr).digest('hex');
-  }
   if (cleanBearer) {
     headers['Authorization'] = `Bearer ${cleanBearer}`;
   }
@@ -240,24 +346,66 @@ function scanWithManagedAvWebhook(bytes, {
   const transport = parsedUrl.protocol === 'https:' ? https : http;
   return new Promise((resolve, reject) => {
     let settled = false;
+    const failClosed = (msg, destroyTarget = null) => {
+      if (settled) return;
+      settled = true;
+      if (destroyTarget && typeof destroyTarget.destroy === 'function') destroyTarget.destroy();
+      reject(createScannerErr('ERR_AV_ENGINE_UNAVAILABLE', msg, 503));
+    };
+
     const req = transport.request(parsedUrl, { method: 'POST', headers, timeout: timeoutMs }, (res) => {
       const respChunks = [];
-      res.on('data', (c) => respChunks.push(c));
+      let respTotal = 0;
+
+      res.on('data', (c) => {
+        if (settled) return;
+        const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
+        respTotal += buf.length;
+        if (respTotal > MAX_WEBHOOK_RESPONSE_BYTES) {
+          failClosed('Managed AV webhook response exceeded 64 KB limit.', req);
+          return;
+        }
+        respChunks.push(buf);
+      });
+
+      res.on('error', (err) => failClosed(`Managed AV webhook response error: ${err && err.message ? err.message : 'unknown'}`));
       res.on('end', () => {
         if (settled) return;
-        settled = true;
         if (res.statusCode < 200 || res.statusCode >= 300) {
-          reject(createScannerErr('ERR_AV_ENGINE_UNAVAILABLE', `Managed AV webhook returned HTTP ${res.statusCode}.`, 503));
+          failClosed(`Managed AV webhook returned HTTP ${res.statusCode}.`);
+          return;
+        }
+        const respCt = String(res.headers['content-type'] || '').toLowerCase();
+        if (!respCt.includes('application/json')) {
+          failClosed('Managed AV webhook response must be application/json.');
+          return;
+        }
+        const rawRespBuf = Buffer.concat(respChunks);
+        const respSig = res.headers['x-smartwill-av-response-signature'];
+        if (!verifyHexHmacSignature(cleanSecret, rawRespBuf, respSig)) {
+          failClosed('Managed AV webhook response failed HMAC signature verification.');
           return;
         }
         let body;
         try {
-          body = JSON.parse(Buffer.concat(respChunks).toString('utf8'));
+          body = JSON.parse(rawRespBuf.toString('utf8'));
         } catch {
-          reject(createScannerErr('ERR_AV_ENGINE_UNAVAILABLE', 'Managed AV webhook returned invalid JSON.', 503));
+          failClosed('Managed AV webhook returned invalid JSON.');
           return;
         }
-        if (body && body.verdict === 'CLEAN') {
+        if (
+          !body || typeof body !== 'object' ||
+          String(body.expectedHash || '').toLowerCase() !== String(expectedHash || '').toLowerCase() ||
+          body.storagePath !== storagePath ||
+          String(body.storageGeneration || '') !== String(storageGeneration || '') ||
+          body.nonce !== nonce ||
+          (body.storageBucket !== undefined && body.storageBucket !== storageBucket)
+        ) {
+          failClosed('Managed AV webhook response binding mismatch (hash, path, generation, bucket, or nonce).');
+          return;
+        }
+        if (body.verdict === 'CLEAN') {
+          settled = true;
           resolve(Object.freeze({
             scanResult: 'CLEAN',
             scanEngine: 'MANAGED_AV_WEBHOOK',
@@ -266,7 +414,8 @@ function scanWithManagedAvWebhook(bytes, {
           }));
           return;
         }
-        if (body && body.verdict === 'INFECTED') {
+        if (body.verdict === 'INFECTED') {
+          settled = true;
           resolve(Object.freeze({
             scanResult: 'INFECTED',
             scanEngine: 'MANAGED_AV_WEBHOOK',
@@ -275,21 +424,12 @@ function scanWithManagedAvWebhook(bytes, {
           }));
           return;
         }
-        reject(createScannerErr('ERR_AV_ENGINE_UNAVAILABLE', 'Managed AV webhook returned ambiguous verdict.', 503));
+        failClosed('Managed AV webhook returned ambiguous verdict.');
       });
     });
 
-    req.on('timeout', () => {
-      if (settled) return;
-      settled = true;
-      req.destroy();
-      reject(createScannerErr('ERR_AV_ENGINE_UNAVAILABLE', `Managed AV webhook timed out after ${timeoutMs}ms.`, 503));
-    });
-    req.on('error', (err) => {
-      if (settled) return;
-      settled = true;
-      reject(createScannerErr('ERR_AV_ENGINE_UNAVAILABLE', `Managed AV webhook error: ${err && err.message ? err.message : 'unknown'}`, 503));
-    });
+    req.on('timeout', () => failClosed(`Managed AV webhook timed out after ${timeoutMs}ms.`, req));
+    req.on('error', (err) => failClosed(`Managed AV webhook error: ${err && err.message ? err.message : 'unknown'}`));
     req.end(payloadStr);
   });
 }
@@ -303,7 +443,7 @@ async function runAuthoritativeAntivirusScan(bytes, metadata, { context = {}, en
   const clamPort = env.CLAMAV_PORT ? Number(env.CLAMAV_PORT) : DEFAULT_CLAMAV_PORT;
   const timeoutMs = env.SMARTWILL_AV_TIMEOUT_MS ? Number(env.SMARTWILL_AV_TIMEOUT_MS) : DEFAULT_SCAN_TIMEOUT_MS;
   if (clamHost) {
-    return scanWithClamAvInstream(bytes, { host: clamHost, port: clamPort, timeoutMs });
+    return scanWithClamAvInstream(bytes, { host: clamHost, port: clamPort, timeoutMs, env });
   }
 
   const webhookUrl = String(env.SMARTWILL_AV_WEBHOOK_URL || '').trim();
@@ -384,6 +524,68 @@ function resolveAuthenticatedScannerIdentity({ context = {}, env = process.env }
   });
 }
 
+/**
+ * Early trustedScanners authorization check executed BEFORE any GCS download or AV call.
+ */
+async function verifyAuthorizedScanner(db, scannerUid, scannerAuth) {
+  const scannerSnap = await db.collection('trustedScanners').doc(scannerUid).get();
+  const scannerData = scannerSnap && scannerSnap.exists ? (scannerSnap.data() || {}) : null;
+  if (!scannerData || scannerData.status !== 'ACTIVE' || scannerData.revokedAt) {
+    throw createScannerErr('ERR_SCANNER_NOT_AUTHORIZED', 'Caller is not an authorized active malware scanner.', 403);
+  }
+  if (scannerData.serviceAccountEmail) {
+    const callerEmail = typeof scannerAuth.email === 'string' ? scannerAuth.email.trim().toLowerCase() : '';
+    const expectedEmail = String(scannerData.serviceAccountEmail).trim().toLowerCase();
+    if (!callerEmail || callerEmail !== expectedEmail) {
+      throw createScannerErr('ERR_SCANNER_IDENTITY_MISMATCH', 'Authenticated scanner service account email does not match trustedScanners registry.', 403);
+    }
+  }
+}
+
+async function readBoundedObjectBytes(pinnedFile, { maxBytes = MAX_SCAN_BYTES, allowDownloadFallback = false } = {}) {
+  if (typeof pinnedFile.createReadStream === 'function') {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const chunks = [];
+      let total = 0;
+      const stream = pinnedFile.createReadStream();
+      const abort = (err) => {
+        if (settled) return;
+        settled = true;
+        if (stream && typeof stream.destroy === 'function') stream.destroy();
+        reject(err);
+      };
+      stream.on('data', (chunk) => {
+        if (settled) return;
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        total += buf.length;
+        if (total > maxBytes) {
+          abort(createScannerErr('ERR_OVERSIZED_PAYLOAD', 'Storage object exceeded maximum allowed scan size.', 413));
+          return;
+        }
+        chunks.push(buf);
+      });
+      stream.on('error', (err) => abort(err));
+      stream.on('end', () => {
+        if (settled) return;
+        settled = true;
+        resolve(Buffer.concat(chunks));
+      });
+    });
+  }
+
+  if (allowDownloadFallback && typeof pinnedFile.download === 'function') {
+    const [downloaded] = await pinnedFile.download();
+    const buf = Buffer.isBuffer(downloaded) ? downloaded : Buffer.from(downloaded || '');
+    if (buf.length > maxBytes) {
+      throw createScannerErr('ERR_OVERSIZED_PAYLOAD', 'Storage object exceeded maximum allowed scan size.', 413);
+    }
+    return buf;
+  }
+
+  throw createScannerErr('ERR_STREAM_READ_UNAVAILABLE', 'Bounded streaming download is required for malware scanning.', 500);
+}
+
 async function findRegisteredEvidenceId(db, willId, storagePath) {
   const deterministicId = crypto.createHash('sha256').update(storagePath).digest('hex');
   const colRef = db.collection('wills').doc(willId).collection('evidence');
@@ -401,19 +603,19 @@ async function findRegisteredEvidenceId(db, willId, storagePath) {
 }
 
 /**
- * Downloads generation-pinned object bytes from Firebase Storage, runs heuristic/format
- * pre-screening, obtains an authoritative verdict from ClamAV / Managed AV, and records
- * the result via `commitServerMalwareScanResult`.
+ * Checks object metadata size BEFORE download, enforces bounded streaming cap, runs
+ * heuristic/format pre-screening, obtains an authoritative verdict from ClamAV / Managed AV,
+ * and records the result via `commitServerMalwareScanResult`.
  */
 async function processUploadedEvidenceObject(object, context = {}) {
   if (!object || typeof object.name !== 'string') {
     return { status: 'IGNORED_INVALID_EVENT' };
   }
   const objectPath = object.name.trim();
-  const match = EVIDENCE_OBJECT_PATH_REGEX.exec(objectPath);
-  if (!match) {
+  if (!isValidEvidenceStoragePath(objectPath)) {
     return { status: 'IGNORED_NON_EVIDENCE_PATH', storagePath: objectPath };
   }
+  const match = EVIDENCE_OBJECT_PATH_REGEX.exec(objectPath);
   const willId = match[2];
 
   const policy = resolveRuntimeDeploymentPolicy();
@@ -435,52 +637,138 @@ async function processUploadedEvidenceObject(object, context = {}) {
 
   const { scannerUid, scannerAuth } = resolveAuthenticatedScannerIdentity({ context });
 
-  const explicitBucket = (object.bucket && String(object.bucket).trim())
-    ? String(object.bucket).trim()
-    : resolveBucketFromInit(admin);
+  // Authorize caller against trustedScanners BEFORE any Storage or AV I/O.
+  await verifyAuthorizedScanner(db, scannerUid, scannerAuth);
+
+  // Authoritative bucket ONLY — fixes resolveBucketFromInit(initRes) bug and rejects mismatches.
   const bucket = (policy.allowTestDouble && context.bucket)
     ? context.bucket
-    : (explicitBucket ? admin.storage().bucket(explicitBucket) : null);
-  const actualBucketName = String((bucket && bucket.name) || explicitBucket || '').trim();
+    : resolveBucketFromInit(initRes);
+  const actualBucketName = String((bucket && bucket.name) || '').trim();
   if (!bucket || typeof bucket.file !== 'function' || !actualBucketName) {
     throw createScannerErr('ERR_STORAGE_BUCKET_REQUIRED', 'Authoritative storageBucket is mandatory for malware scanning.', 500);
   }
+  const eventBucket = (object.bucket && String(object.bucket).trim()) ? String(object.bucket).trim() : '';
+  if (eventBucket && eventBucket !== actualBucketName) {
+    throw createScannerErr('ERR_STORAGE_BUCKET_MISMATCH', 'Object bucket does not match authoritative storage bucket.', 403);
+  }
 
-  const evidenceId = context.evidenceId
+  const evidenceId = (policy.allowTestDouble && context.evidenceId)
     ? String(context.evidenceId).trim()
     : await findRegisteredEvidenceId(db, willId, objectPath);
   if (!evidenceId) {
     return { status: 'SKIPPED_NOT_YET_REGISTERED', willId, storagePath: objectPath };
   }
 
+  const evSnap = await db.collection('wills').doc(willId).collection('evidence').doc(evidenceId).get();
+  const evData = evSnap && evSnap.exists ? (evSnap.data() || {}) : null;
+  if (!evData) {
+    return { status: 'SKIPPED_NOT_YET_REGISTERED', willId, storagePath: objectPath };
+  }
+  // Short-circuit terminal INFECTED verdicts before downloading or calling AV.
+  if (evData.malwareScanStatus === 'INFECTED') {
+    throw createScannerErr('ERR_INFECTED_VERDICT_IMMUTABLE', 'An INFECTED malware scan verdict is final and cannot be overwritten.', 409);
+  }
+
+  // Always inspect metadata FIRST (size + generation + authoritative contentType).
   let generation = object.generation ? String(object.generation).trim() : '';
+  const metaTargetFile = /^[1-9]\d*$/.test(generation)
+    ? bucket.file(objectPath, { generation })
+    : bucket.file(objectPath);
+  const [meta] = await metaTargetFile.getMetadata();
   if (!/^[1-9]\d*$/.test(generation)) {
-    const metaFile = bucket.file(objectPath);
-    const [meta] = await metaFile.getMetadata();
     generation = String((meta && meta.generation) || '').trim();
   }
   if (!/^[1-9]\d*$/.test(generation)) {
     throw createScannerErr('ERR_INVALID_STORAGE_GENERATION', 'Storage object missing valid positive generation.', 400);
   }
 
+  const commitTerminalScanFailure = async (reason) => {
+    const registeredHash = String(evData.serverComputedHash || '').trim().toLowerCase();
+    if (!registeredHash) {
+      throw createScannerErr('ERR_STORED_EVIDENCE_MISMATCH', 'Registered evidence missing serverComputedHash.', 409);
+    }
+    const committed = await commitServerMalwareScanResult({
+      scannerUid,
+      scannerAuth,
+      willId,
+      evidenceId,
+      storageBucket: actualBucketName,
+      storagePath: objectPath,
+      storageGeneration: generation,
+      expectedHash: registeredHash,
+      scanResult: 'SCAN_FAILED',
+      scanEngine: 'SIZE_GUARD',
+      preScreenStatus: 'FORMAT_AND_HEURISTIC_REJECTED',
+      engineDetail: reason,
+      reason,
+      scanRetryable: false,
+      _isolatedEnv: isolatedEnv
+    });
+    return {
+      ...committed,
+      scanEngine: 'SIZE_GUARD',
+      preScreenStatus: 'FORMAT_AND_HEURISTIC_REJECTED',
+      reason,
+      willId,
+      storageBucket: actualBucketName,
+      storagePath: objectPath,
+      storageGeneration: generation
+    };
+  };
+
+  const hasDeclaredSize = Boolean(meta && meta.size !== undefined && meta.size !== null && String(meta.size).trim() !== '');
+  if (hasDeclaredSize) {
+    const declaredSize = Number(meta.size);
+    if (!Number.isFinite(declaredSize) || declaredSize <= 0) {
+      return commitTerminalScanFailure('EMPTY_OR_INVALID_SIZE');
+    }
+    if (declaredSize > MAX_SCAN_BYTES) {
+      return commitTerminalScanFailure('OVERSIZED_PAYLOAD');
+    }
+  } else if (!policy.allowTestDouble) {
+    throw createScannerErr('ERR_INVALID_OBJECT_METADATA', 'Storage object metadata size is required before download.', 400);
+  }
+
   const pinnedFile = bucket.file(objectPath, { generation });
-  const [downloaded] = await pinnedFile.download();
-  const fileBytes = Buffer.isBuffer(downloaded) ? downloaded : Buffer.from(downloaded || '');
+  let fileBytes;
+  try {
+    fileBytes = await readBoundedObjectBytes(pinnedFile, {
+      maxBytes: MAX_SCAN_BYTES,
+      allowDownloadFallback: policy.allowTestDouble
+    });
+  } catch (readErr) {
+    if (readErr && readErr.code === 'ERR_OVERSIZED_PAYLOAD') {
+      return commitTerminalScanFailure('OVERSIZED_PAYLOAD');
+    }
+    throw readErr;
+  }
+
+  if (fileBytes.length === 0) {
+    return commitTerminalScanFailure('EMPTY_PAYLOAD');
+  }
+  if (fileBytes.length > MAX_SCAN_BYTES) {
+    return commitTerminalScanFailure('OVERSIZED_PAYLOAD');
+  }
+
   const expectedHash = computeSha256(fileBytes);
+  const authoritativeContentType = String((meta && meta.contentType) || '').trim() || String(object.contentType || '').trim();
 
   const preScreen = scanFormatAndHeuristicPreScreen(fileBytes, {
-    contentType: object.contentType || '',
+    contentType: authoritativeContentType,
     storagePath: objectPath
   });
 
   let finalVerdict;
   if (preScreen.preScreenStatus !== 'FORMAT_AND_HEURISTIC_PASSED') {
+    const isSizeReason = NON_RETRYABLE_REASONS.has(preScreen.reason);
     finalVerdict = {
-      scanResult: 'INFECTED',
+      scanResult: isSizeReason ? 'SCAN_FAILED' : 'INFECTED',
       scanEngine: 'FORMAT_AND_HEURISTIC_PRE_SCREEN',
       preScreenStatus: preScreen.preScreenStatus,
       engineDetail: preScreen.reason,
-      reason: preScreen.reason
+      reason: preScreen.reason,
+      scanRetryable: false
     };
   } else {
     const avOutcome = await runAuthoritativeAntivirusScan(
@@ -498,7 +786,8 @@ async function processUploadedEvidenceObject(object, context = {}) {
       scanEngine: avOutcome.scanEngine,
       preScreenStatus: preScreen.preScreenStatus,
       engineDetail: avOutcome.engineDetail || null,
-      reason: avOutcome.reason || null
+      reason: avOutcome.reason || null,
+      scanRetryable: false
     };
   }
 
@@ -516,6 +805,7 @@ async function processUploadedEvidenceObject(object, context = {}) {
     preScreenStatus: finalVerdict.preScreenStatus,
     engineDetail: finalVerdict.engineDetail,
     reason: finalVerdict.reason,
+    scanRetryable: finalVerdict.scanRetryable,
     _isolatedEnv: isolatedEnv
   });
 
@@ -531,44 +821,196 @@ async function processUploadedEvidenceObject(object, context = {}) {
   };
 }
 
+/**
+ * Bounded retry sweeper for evidence stuck in `PENDING_SCAN`.
+ * Strictly NEVER retries CLEAN, INFECTED, SCAN_FAILED, non-retryable/oversized records,
+ * records with an active lease, or records whose backoff has not elapsed.
+ */
+async function runRetryPendingEvidenceScans(overrides = {}) {
+  const policy = resolveRuntimeDeploymentPolicy();
+  if ((overrides.db || overrides.bucket || overrides.avScanner) && !policy.allowTestDouble) {
+    throw createScannerErr('ERR_TEST_DOUBLE_FORBIDDEN', 'Injected retry dependencies forbidden outside isolated unit tests.', 403);
+  }
+
+  const initRes = initializeFirebaseAdmin({
+    db: policy.allowTestDouble && overrides.db ? overrides.db : undefined
+  });
+  const db = initRes.db;
+  if (!db || typeof db.collectionGroup !== 'function') {
+    throw createScannerErr('ERR_DB_UNAVAILABLE', 'Firestore database unavailable for retry sweeper.', 500);
+  }
+
+  const nowMs = Number.isFinite(Number(overrides.nowMs)) ? Number(overrides.nowMs) : Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const limit = Number.isSafeInteger(overrides.limit) && overrides.limit > 0
+    ? Math.min(overrides.limit, MAX_RETRY_BATCH)
+    : MAX_RETRY_BATCH;
+
+  const snap = await db
+    .collectionGroup('evidence')
+    .where('malwareScanStatus', '==', 'PENDING_SCAN')
+    .where('nextScanRetryAt', '<=', nowIso)
+    .orderBy('nextScanRetryAt', 'asc')
+    .limit(limit)
+    .get();
+
+  const summary = { checked: 0, retried: 0, cleared: 0, failedTerminal: 0, skipped: 0, rescheduled: 0 };
+  if (!snap || snap.empty || !Array.isArray(snap.docs)) {
+    return summary;
+  }
+
+  for (const docSnap of snap.docs) {
+    summary.checked += 1;
+    const docRef = docSnap.ref;
+    const claim = await db.runTransaction(async (tx) => {
+      const fresh = await tx.get(docRef);
+      if (!fresh || !fresh.exists) return { action: 'SKIP' };
+      const d = fresh.data() || {};
+
+      if (d.malwareScanStatus !== 'PENDING_SCAN') return { action: 'SKIP' };
+      if (d.scanRetryable === false) return { action: 'SKIP' };
+      const reason = String(d.scanReason || (d.scanRecord && d.scanRecord.reason) || '').trim();
+      if (reason && NON_RETRYABLE_REASONS.has(reason)) return { action: 'SKIP' };
+      if (d.nextScanRetryAt && Date.parse(d.nextScanRetryAt) > nowMs) return { action: 'SKIP' };
+      if (d.scanLeaseUntil && Date.parse(d.scanLeaseUntil) > nowMs) return { action: 'SKIP' };
+
+      const attempts = Number(d.scanAttempts || 0);
+      if (attempts >= MAX_SCAN_ATTEMPTS) {
+        tx.update(docRef, {
+          malwareScanStatus: 'SCAN_FAILED',
+          status: 'BLOCKED_MALWARE_SCAN',
+          scanRetryable: false,
+          nextScanRetryAt: null,
+          scanLeaseUntil: null,
+          scanReason: 'MAX_SCAN_RETRIES_EXCEEDED'
+        });
+        return { action: 'MAXED' };
+      }
+
+      const nextAttempts = attempts + 1;
+      tx.update(docRef, {
+        scanAttempts: nextAttempts,
+        lastScanAttemptAt: nowIso,
+        scanLeaseUntil: new Date(nowMs + RETRY_LEASE_MS).toISOString()
+      });
+      return {
+        action: 'SCAN',
+        attempts: nextAttempts,
+        storagePath: d.storagePath,
+        storageBucket: d.storageBucket,
+        storageGeneration: d.storageGeneration || d.generation || ''
+      };
+    });
+
+    if (claim.action === 'SKIP') {
+      summary.skipped += 1;
+      continue;
+    }
+    if (claim.action === 'MAXED') {
+      summary.failedTerminal += 1;
+      continue;
+    }
+
+    summary.retried += 1;
+    try {
+      const scanCtx = policy.allowTestDouble
+        ? { db: overrides.db, bucket: overrides.bucket, avScanner: overrides.avScanner }
+        : {};
+      const out = await processUploadedEvidenceObject(
+        {
+          name: claim.storagePath,
+          bucket: claim.storageBucket,
+          generation: String(claim.storageGeneration || '')
+        },
+        scanCtx
+      );
+      if (out && out.status === 'CLEAN') summary.cleared += 1;
+      else if (out && (out.status === 'INFECTED' || out.status === 'SCAN_FAILED')) summary.failedTerminal += 1;
+    } catch (scanErr) {
+      if (scanErr && scanErr.code === 'ERR_INFECTED_VERDICT_IMMUTABLE') {
+        summary.skipped += 1;
+        continue;
+      }
+      console.error(`[Scanner Retry Error] attempts=${claim.attempts}, code=${(scanErr && scanErr.code) || 'UNKNOWN'}, msg=${(scanErr && scanErr.message) || scanErr}`);
+      const retryOutcome = await db.runTransaction(async (tx) => {
+        const fresh = await tx.get(docRef);
+        if (!fresh || !fresh.exists) return 'NONE';
+        const d = fresh.data() || {};
+        if (d.malwareScanStatus !== 'PENDING_SCAN') return 'NONE';
+        if (claim.attempts >= MAX_SCAN_ATTEMPTS) {
+          tx.update(docRef, {
+            malwareScanStatus: 'SCAN_FAILED',
+            status: 'BLOCKED_MALWARE_SCAN',
+            scanRetryable: false,
+            nextScanRetryAt: null,
+            scanLeaseUntil: null,
+            scanReason: 'MAX_SCAN_RETRIES_EXCEEDED'
+          });
+          return 'MAXED';
+        }
+        const backoffMs = RETRY_BASE_BACKOFF_MS * Math.pow(2, claim.attempts - 1);
+        tx.update(docRef, {
+          nextScanRetryAt: new Date(nowMs + backoffMs).toISOString(),
+          scanLeaseUntil: null
+        });
+        return 'RESCHEDULED';
+      });
+      if (retryOutcome === 'MAXED') summary.failedTerminal += 1;
+      else if (retryOutcome === 'RESCHEDULED') summary.rescheduled += 1;
+    }
+  }
+
+  return summary;
+}
+
 const scanUploadedEvidence = functions.storage.object().onFinalize(async (object, context) => {
   return processUploadedEvidenceObject(object, context || {});
 });
 
 const scanRegisteredEvidenceWorker = functions.https.onCall(async (data, context) => {
-  if (!context || !context.auth || !context.auth.uid) {
-    throw new functions.https.HttpsError('unauthenticated', 'ERR_UNAUTHENTICATED_SCANNER: Authenticated scanner session required.');
+  if (!context || !context.auth || typeof context.auth.uid !== 'string' || !context.auth.uid.trim()) {
+    throw new functions.https.HttpsError('unauthenticated', 'Authentication required.');
   }
   const storagePath = String((data && data.storagePath) || '').trim();
-  const storageBucket = String((data && data.storageBucket) || '').trim();
   const generation = String((data && data.storageGeneration) || '').trim();
-  const contentType = String((data && data.contentType) || '').trim();
-  const evidenceId = data && data.evidenceId ? String(data.evidenceId).trim() : null;
-  if (!storagePath) {
-    throw new functions.https.HttpsError('invalid-argument', 'ERR_INVALID_SCAN_RESULT_PAYLOAD: storagePath is required.');
+  if (!isValidEvidenceStoragePath(storagePath)) {
+    throw new functions.https.HttpsError('invalid-argument', 'Invalid scan request.');
   }
+  // Intentionally ignore client-supplied storageBucket, contentType, and evidenceId.
   try {
     return await processUploadedEvidenceObject(
-      { name: storagePath, bucket: storageBucket, generation, contentType },
-      { ...context, evidenceId }
+      { name: storagePath, generation, contentType: '' },
+      { auth: context.auth }
     );
   } catch (err) {
-    if (err && err.statusCode === 401) throw new functions.https.HttpsError('unauthenticated', err.message);
-    if (err && err.statusCode === 403) throw new functions.https.HttpsError('permission-denied', err.message);
-    if (err && err.statusCode === 404) throw new functions.https.HttpsError('not-found', err.message);
-    if (err && err.statusCode === 400) throw new functions.https.HttpsError('invalid-argument', err.message);
-    if (err && err.statusCode === 503) throw new functions.https.HttpsError('unavailable', err.message);
-    throw new functions.https.HttpsError('internal', err && err.message ? err.message : 'ERR_SCAN_FAILED');
+    console.error(`[scanRegisteredEvidenceWorker Error] uid=${context.auth.uid}, code=${(err && err.code) || 'INTERNAL'}, msg=${(err && err.message) || err}`);
+    if (err && err.statusCode === 401) throw new functions.https.HttpsError('unauthenticated', 'Authentication required.');
+    if (err && err.statusCode === 403) throw new functions.https.HttpsError('permission-denied', 'Not authorized to scan evidence.');
+    if (err && err.statusCode === 404) throw new functions.https.HttpsError('not-found', 'Evidence record not found.');
+    if (err && err.statusCode === 400) throw new functions.https.HttpsError('invalid-argument', 'Invalid scan request.');
+    if (err && err.statusCode === 409) throw new functions.https.HttpsError('failed-precondition', 'Evidence scan state conflict.');
+    if (err && err.statusCode === 503) throw new functions.https.HttpsError('unavailable', 'Evidence scanning service temporarily unavailable.');
+    throw new functions.https.HttpsError('internal', 'Evidence scan could not be completed.');
   }
 });
+
+const retryPendingEvidenceScans = functions.pubsub
+  .schedule('every 15 minutes')
+  .onRun(async () => {
+    return runRetryPendingEvidenceScans();
+  });
 
 module.exports = {
   scanUploadedEvidence,
   scanRegisteredEvidenceWorker,
+  retryPendingEvidenceScans,
+  runRetryPendingEvidenceScans,
   scanFormatAndHeuristicPreScreen,
   scanWithClamAvInstream,
   scanWithManagedAvWebhook,
   runAuthoritativeAntivirusScan,
   processUploadedEvidenceObject,
-  resolveAuthenticatedScannerIdentity
+  resolveAuthenticatedScannerIdentity,
+  verifyAuthorizedScanner,
+  isLoopbackHost
 };

@@ -1993,8 +1993,21 @@ describe('SmartWill India — Track 1 Revision 16 Security & Architecture Verifi
             res.end(JSON.stringify({ error: 'UNAUTHORIZED_AV_CLIENT' }));
             return;
           }
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ verdict: 'CLEAN', engineVersion: 'ManagedAV-2.4' }));
+          const parsedReq = JSON.parse(rawBody);
+          const respStr = JSON.stringify({
+            verdict: 'CLEAN',
+            engineVersion: 'ManagedAV-2.4',
+            expectedHash: parsedReq.expectedHash,
+            storagePath: parsedReq.storagePath,
+            storageGeneration: parsedReq.storageGeneration,
+            nonce: parsedReq.nonce
+          });
+          const respSig = crypto.createHmac('sha256', expectedSecret).update(respStr).digest('hex');
+          res.writeHead(200, {
+            'Content-Type': 'application/json',
+            'X-SmartWill-AV-Response-Signature': respSig
+          });
+          res.end(respStr);
         });
       });
 

@@ -2,6 +2,16 @@
 // Re-exports all functions from their respective modules.
 const { reconcileOrders } = require('./reconcileOrders');
 const { verifyEvidence } = require('./verifyEvidence');
-const { scanUploadedEvidence, scanRegisteredEvidenceWorker } = require('./scanUploadedEvidence');
+const {
+  scanUploadedEvidence,
+  scanRegisteredEvidenceWorker,
+  retryPendingEvidenceScans
+} = require('./scanUploadedEvidence');
 
-module.exports = { reconcileOrders, verifyEvidence, scanUploadedEvidence, scanRegisteredEvidenceWorker };
+module.exports = {
+  reconcileOrders,
+  verifyEvidence,
+  scanUploadedEvidence,
+  scanRegisteredEvidenceWorker,
+  retryPendingEvidenceScans
+};

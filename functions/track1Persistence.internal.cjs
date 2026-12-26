@@ -1119,6 +1119,10 @@ async function commitRegisterUpload(input) {
       status: 'PENDING_MALWARE_SCAN',
       malwareScanStatus: 'PENDING_SCAN',
       scanRecord: null,
+      scanAttempts: 0,
+      scanRetryable: true,
+      nextScanRetryAt: new Date(attemptNowMs).toISOString(),
+      scanLeaseUntil: null,
       registeredAt: new Date(attemptNowMs).toISOString()
     });
     return { status: 'REGISTERED', uploadDocId };
@@ -1141,6 +1145,7 @@ async function commitServerMalwareScanResult(input) {
     preScreenStatus = null,
     engineDetail = null,
     reason = null,
+    scanRetryable = false,
     _isolatedEnv = null
   } = input;
 
@@ -1211,7 +1216,17 @@ async function commitServerMalwareScanResult(input) {
       throw createErr('ERR_STORED_EVIDENCE_MISMATCH', 'Scan result object identity (bucket, path, generation, or hash) does not match registered evidence.', 409);
     }
 
+    // Terminal verdict protection: INFECTED is final and can NEVER be overwritten to CLEAN or SCAN_FAILED.
+    if (evData.malwareScanStatus === 'INFECTED') {
+      throw createErr(
+        'ERR_INFECTED_VERDICT_IMMUTABLE',
+        'An INFECTED malware scan verdict is final and cannot be overwritten.',
+        409
+      );
+    }
+
     const scannedAt = new Date(attemptNowMs).toISOString();
+    const isRetryableFailure = scanResult === 'SCAN_FAILED' && scanRetryable === true;
     const scanRecord = Object.freeze({
       scannerUid: cleanScannerUid,
       scannerEmail: typeof scannerAuth.email === 'string' ? scannerAuth.email.trim() : null,
@@ -1231,7 +1246,11 @@ async function commitServerMalwareScanResult(input) {
     trustedTxUpdate(txCap, evLocator, {
       malwareScanStatus: scanResult,
       status: scanResult === 'CLEAN' ? 'CLEARED_PENDING_REVIEW' : 'BLOCKED_MALWARE_SCAN',
-      scanRecord
+      scanRecord,
+      scanRetryable: isRetryableFailure,
+      nextScanRetryAt: null,
+      scanLeaseUntil: null,
+      scanReason: scanRecord.reason
     });
     trustedTxCreate(txCap, { collection: 'evidenceAuditLogs', docId: `aud_scan_${crypto.randomUUID()}` }, {
       action: 'SERVER_MALWARE_SCAN_RECORDED',
