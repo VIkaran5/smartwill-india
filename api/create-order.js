@@ -8,6 +8,30 @@ const { calculateReferralDiscount } = require('./_lib/referral-helpers');
 const WILL_PRICE_INR = 299;
 const TERMINAL_ORDER_STATUSES = new Set(['PAID', 'FAILED', 'CANCELLED', 'PAYMENT_MISMATCH', 'EXPIRED']);
 const TRUSTED_PREVIEW_HOST_RE = /^smartwill-india-[a-z0-9]+(?:-[a-z0-9]+)*-smartwillindia\.vercel\.app$/i;
+const PLACEHOLDER_EMAIL = 'customer@smartwill.in';
+
+function normalizeVerifiedAuthEmail(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || !trimmed.includes('@')) return null;
+  if (trimmed.toLowerCase() === PLACEHOLDER_EMAIL) return null;
+  return trimmed;
+}
+
+async function resolveOrderEmailFromAuth(auth, authAdminClient = null) {
+  const tokenEmail = normalizeVerifiedAuthEmail(auth && auth.email);
+  if (tokenEmail) return tokenEmail;
+  if (!auth || !auth.uid || !authAdminClient || typeof authAdminClient.getUser !== 'function') {
+    return null;
+  }
+  try {
+    const userRecord = await authAdminClient.getUser(auth.uid);
+    return normalizeVerifiedAuthEmail(userRecord && userRecord.email);
+  } catch (err) {
+    console.warn(`[Order Auth Email Lookup Warning] uid=${auth.uid}, error=${err && err.message ? err.message : 'unknown'}`);
+    return null;
+  }
+}
 
 function isTrustedPreviewHost(candidate) {
   return typeof candidate === 'string' &&
@@ -85,9 +109,9 @@ module.exports = async function handler(req, res, testDeps = {}) {
     return res.status(503).json({ error: 'Order service temporarily unavailable. Please try again.', code: 'ERR_DB_UNAVAILABLE' });
   }
 
-  const { name: customerName, phone: customerPhone, email: bodyEmail, plan, willId, evaluationId } = validation.data;
+  // Never trust req.body.email for order storage, Cashfree customer_email, or receipts.
+  const { name: customerName, phone: customerPhone, plan, willId, evaluationId } = validation.data;
   const targetBasePrice = WILL_PRICE_INR; // Growth-first: flat ₹299 for all users (Domestic & NRI)
-  const finalEmail = auth.email || bodyEmail || 'customer@smartwill.in';
   const requestId = generateRequestId();
   const cleanWillId = willId; // Required and trimmed by createOrderSchema.
 
@@ -245,6 +269,14 @@ module.exports = async function handler(req, res, testDeps = {}) {
     }
 
     const admin = require('firebase-admin');
+    const canQueryAdminAuth = Boolean(effectiveTestDeps.authAdmin) ||
+      (admin.apps.length > 0 && typeof admin.auth === 'function' &&
+        (Boolean(process.env.FIREBASE_AUTH_EMULATOR_HOST) ||
+          runtimeVercelEnv === 'preview' ||
+          runtimeVercelEnv === 'production'));
+    const authAdminClient = effectiveTestDeps.authAdmin || (canQueryAdminAuth ? admin.auth() : null);
+    const finalEmail = await resolveOrderEmailFromAuth(auth, authAdminClient);
+
     const serverTimestamp = (admin.firestore && admin.firestore.FieldValue && admin.firestore.FieldValue.serverTimestamp)
       ? admin.firestore.FieldValue.serverTimestamp()
       : Date.now();
@@ -535,7 +567,7 @@ module.exports = async function handler(req, res, testDeps = {}) {
       customer_details: {
         customer_id: auth.uid,
         customer_name: customerName,
-        customer_email: finalEmail,
+        ...(finalEmail ? { customer_email: finalEmail } : {}),
         customer_phone: customerPhone
       },
       order_meta: {
