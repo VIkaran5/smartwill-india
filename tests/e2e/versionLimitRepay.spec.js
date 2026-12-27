@@ -147,7 +147,8 @@ test.describe('Will version limit — repay ₹299 flow', () => {
           religion: 'Hindu',
           gender: 'Male',
           dob: '1976-08-15',
-          maritalStatus: 'MARRIED'
+          maritalStatus: 'MARRIED',
+          isSpecialMarriageAct: false
         },
         assets: [{
           id: 'a1', type: 'Bank Account / FD', desc: 'SBI FD', value: 100000,

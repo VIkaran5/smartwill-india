@@ -61,6 +61,7 @@ function makeNonGoaWillFixture(overrides = {}) {
       willExecutionDate: '2026-12-20',
       willExecutionPlace: 'Hyderabad, Telangana',
       pob: 'Hyderabad, Telangana',
+      isSpecialMarriageAct: false,
       isAdopted: false,
       hasGoaProperty: false,
       ...(overrides.personal || {})

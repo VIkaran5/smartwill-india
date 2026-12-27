@@ -289,14 +289,23 @@ export async function syncStep6EligibilityUI({ runServerCheck = false, force = f
     const canCallToken = typeof window.currentUser?.getIdToken === 'function';
     if (canCallToken) {
       if (!activeStep6EligibilityCheck || force) {
+        const payBtnDuringCheck = document.getElementById('payNowBtn');
+        if (payBtnDuringCheck) {
+          payBtnDuringCheck.disabled = true;
+          payBtnDuringCheck.dataset.checkingEligibility = 'true';
+          payBtnDuringCheck.innerHTML = `<i data-lucide="loader-2" class="spin"></i> <span>Checking Legal Eligibility...</span>`;
+          if (window.lucide) window.lucide.createIcons();
+        }
         activeStep6EligibilityCheck = (async () => {
           try {
-            return await lc.evaluateWillLegalCompliance({ willData: getState(), force });
+            return await lc.evaluateWillLegalCompliance({ willData: getState(), force, reuseIfUnchanged: true });
           } catch (err) {
             logger.warn('[Step 6 Eligibility Check] Non-blocking pre-check did not complete:', err?.message || err);
             return null;
           } finally {
             activeStep6EligibilityCheck = null;
+            const btn = document.getElementById('payNowBtn');
+            if (btn) delete btn.dataset.checkingEligibility;
           }
         })();
       }
@@ -425,12 +434,17 @@ export function initPaymentService() {
         return;
       }
 
-      const fallbackWillId = state?.willId ||
+      // Re-read store state AFTER bindDraftToAuthenticatedUser(uid) attaches userId,
+      // otherwise requestFingerprint (userId:"") disagrees with getState() (userId:uid)
+      // and fails closed with ERR_EVALUATION_STALE on every checkout click.
+      const boundState = getState();
+
+      const fallbackWillId = boundState?.willId ||
         (typeof localStorage !== 'undefined' ? localStorage.getItem('sw_current_will_id') : null) ||
         (uid ? ('will-' + uid) : null);
       const preBanner = document.getElementById('prePaymentEligibilityBanner');
 
-      const v1Reasons = getV1UnsupportedReasons(state);
+      const v1Reasons = getV1UnsupportedReasons(boundState);
       if (v1Reasons.length > 0) {
         const v1Assessment = buildV1UnsupportedAssessment(v1Reasons, fallbackWillId);
         activeOrderSession = null;
@@ -451,7 +465,7 @@ export function initPaymentService() {
       let evalResult = null;
       try {
         const lc = await getLegalComplianceService();
-        evalResult = await lc.evaluateWillLegalCompliance({ willData: state, force: true });
+        evalResult = await lc.evaluateWillLegalCompliance({ willData: boundState, force: true, reuseIfUnchanged: true });
       } catch (evalErr) {
         logger.error('Pre-payment legal evaluation failed closed:', evalErr);
         activeOrderSession = null;

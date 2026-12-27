@@ -52,6 +52,7 @@ async function advanceToStep5WithMinorBeneficiary(page, {
   await page.selectOption('#gender', 'Male');
   await page.selectOption('#religion', 'Hindu');
   await page.selectOption('#govtIdType', 'PAN Card');
+  await page.selectOption('#isSpecialMarriageAct', 'NO');
   await page.fill('#govtIdDigits', '482F');
   await page.fill('#phone', '9876543210');
   await page.fill('#email', 'trustee.e2e@example.com');

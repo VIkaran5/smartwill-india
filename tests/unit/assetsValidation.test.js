@@ -95,13 +95,20 @@ describe('SmartWill Wizard Step 2 — 59 Mandatory Acceptance Tests (REV5.1)', (
 
   // 8. Property with valid location accepted
   it('8. Property with valid location accepted', () => {
+    const titleFields = {
+      surveyNo: 'Survey No. 12/A',
+      titleDocType: 'REGISTERED_SALE_DEED',
+      registrationNumber: 'DOC-2020-1008',
+      subRegistrarOffice: 'SRO Bengaluru',
+      registrationDate: '2020-05-10'
+    };
     const resLocality = STEP_GUARDS.ASSETS({
-      assets: [{ id: 1, type: 'Property / Land', details: { propType: 'Residential Flat / Apartment', locality: 'Indira Nagar' } }]
+      assets: [{ id: 1, type: 'Property / Land', details: { propType: 'Residential Flat / Apartment', locality: 'Indira Nagar', ...titleFields } }]
     });
     expect(resLocality.ok).toBe(true);
 
     const resCity = STEP_GUARDS.ASSETS({
-      assets: [{ id: 1, type: 'Property / Land', details: { propType: 'Plot / Open Land', city: 'Bengaluru' } }]
+      assets: [{ id: 1, type: 'Property / Land', details: { propType: 'Plot / Open Land', city: 'Bengaluru', ...titleFields } }]
     });
     expect(resCity.ok).toBe(true);
   });
@@ -220,7 +227,21 @@ describe('SmartWill Wizard Step 2 — 59 Mandatory Acceptance Tests (REV5.1)', (
     const result = STEP_GUARDS.ASSETS({
       assets: [
         { id: 1, type: 'Bank Account / FD', details: { bankName: 'HDFC Bank', last4: '1234' }, value: '100000' },
-        { id: 2, type: 'Property / Land', details: { propType: 'Residential Flat / Apartment', locality: 'Whitefield', city: 'Bengaluru' }, value: '7500000' },
+        {
+          id: 2,
+          type: 'Property / Land',
+          details: {
+            propType: 'Residential Flat / Apartment',
+            locality: 'Whitefield',
+            city: 'Bengaluru',
+            surveyNo: 'Survey No. 16/B',
+            titleDocType: 'REGISTERED_SALE_DEED',
+            registrationNumber: 'DOC-2021-1016',
+            subRegistrarOffice: 'SRO Whitefield',
+            registrationDate: '2021-03-12'
+          },
+          value: '7500000'
+        },
         { id: 3, type: 'Mutual Funds / Stocks', details: { platform: 'Zerodha', clientId: '12345678' } },
         { id: 4, type: 'Vehicle', details: { makeModel: 'Honda City', regNo: 'DL 01 AB 1234' } }
       ]
@@ -478,7 +499,16 @@ describe('SmartWill Wizard Step 2 — 59 Mandatory Acceptance Tests (REV5.1)', (
         {
           id: 2,
           type: 'Property / Land',
-          details: { locality: 'Koramangala', city: 'Bengaluru', propType: 'Residential Plot' },
+          details: {
+            locality: 'Koramangala',
+            city: 'Bengaluru',
+            propType: 'Residential Plot',
+            surveyNo: 'Survey No. 31/C',
+            titleDocType: 'REGISTERED_SALE_DEED',
+            registrationNumber: 'DOC-2019-1031',
+            subRegistrarOffice: 'SRO Koramangala',
+            registrationDate: '2019-07-18'
+          },
           desc: 'Koramangala Plot',
           value: '8000000'
         }
@@ -669,7 +699,11 @@ describe('SmartWill Wizard Step 2 — 59 Mandatory Acceptance Tests (REV5.1)', (
           locality: 'Shamshabad',
           city: 'Hyderabad',
           surveyNo: 'Survey 42/B',
-          ownershipShare: '50%'
+          ownershipShare: '50%',
+          titleDocType: 'REGISTERED_SALE_DEED',
+          registrationNumber: 'DOC-2018-1042',
+          subRegistrarOffice: 'SRO Shamshabad',
+          registrationDate: '2018-09-20'
         },
         desc: '',
         value: '5000000'

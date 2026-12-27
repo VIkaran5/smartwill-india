@@ -951,7 +951,7 @@ describe('Work Package A — Pre-Payment Eligibility Gate & Truthful Post-Paymen
     updateState({
       willId: `will-${uid}`,
       currentStep: 6,
-      personal: { fullName: 'Venkatesh Rao', email: 'test@example.com', phone: '9848012345', religion: 'Hindu', pob: 'Pune, Maharashtra' },
+      personal: { fullName: 'Venkatesh Rao', email: 'test@example.com', phone: '9848012345', religion: 'Hindu', pob: 'Pune, Maharashtra', isSpecialMarriageAct: false },
       assets: [{ id: 1, type: 'Bank Account / FD', desc: 'SBI', value: 500000, allocations: [{ beneficiaryId: 1, percentage: 100 }] }],
       beneficiaries: [{ id: 1, name: 'Anita Rao', relation: 'Spouse' }],
       executor: { name: 'Ramesh Rao' }
@@ -1224,7 +1224,7 @@ describe('Work Package A — Pre-Payment Eligibility Gate & Truthful Post-Paymen
     updateState({
       willId: `will-${uid}`,
       currentStep: 6,
-      personal: { fullName: 'António Fernandes', email: 'ok@example.com', phone: '9848012345', religion: 'Christian', pob: 'Panaji, Goa' },
+      personal: { fullName: 'António Fernandes', email: 'ok@example.com', phone: '9848012345', religion: 'Christian', pob: 'Panaji, Goa', isSpecialMarriageAct: false },
       assets: [{ id: 1, type: 'Bank Account / FD', desc: 'SBI', value: 500000, allocations: [{ beneficiaryId: 1, percentage: 100 }] }],
       beneficiaries: [{ id: 1, name: 'Maria Fernandes', relation: 'Sister' }],
       executor: { name: 'Advocate Silva' }

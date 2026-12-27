@@ -345,11 +345,34 @@ async function main() {
   const consoleErrors = [];
   page.on('console', (msg) => {
     if (msg.type() === 'error') consoleErrors.push(msg.text());
+    if (msg.type() === 'warning' && msg.text().includes('Stale in-flight')) {
+      console.log('[Browser WARN]', msg.text());
+    }
+    if (msg.type() === 'log' && msg.text().includes('Applying newer remote draft')) {
+      console.log('[Browser INFO]', msg.text());
+    }
   });
   page.on('pageerror', (err) => consoleErrors.push(err.message));
 
   try {
-    // Only external postal lookup stubbed in network routing
+    // Only external postal lookup & external Cashfree browser SDK script stubbed in network routing
+    await page.route('https://sdk.cashfree.com/**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/javascript; charset=utf-8',
+        body: `window.Cashfree = function CashfreeStub(cfg) {
+          if (!cfg || cfg.mode !== 'sandbox') throw new Error('Expected sandbox mode, received: ' + (cfg && cfg.mode));
+          return {
+            checkout: async ({ paymentSessionId }) => {
+              const m = /^session_emu_(.+)$/.exec(String(paymentSessionId || ''));
+              if (!m) return { error: { message: 'Invalid stub session id' } };
+              window.location.href = ${JSON.stringify(baseUrl)} + '/app.html?order_id=' + encodeURIComponent(m[1]);
+              return { redirect: true };
+            }
+          };
+        };`
+      });
+    });
     await page.route('https://api.postalpincode.in/pincode/**', async (route) => {
       await route.fulfill({
         status: 200,
@@ -490,12 +513,16 @@ async function main() {
     await page.locator('.ben-rel').first().selectOption('Spouse');
     await page.locator('.ben-phone').first().fill('9876543211');
 
-    // Wait for the background evaluate-legal triggered on Step 1->2 to leave 'pending'
-    await page.waitForFunction(async () => {
-      const store = await import('/js/state/store.js');
-      const lc = store.getState()?.legalEvaluationLifecycle;
-      return !lc || lc.status !== 'pending';
-    }, { timeout: 20000 });
+    // Wait for the background evaluate-legal triggered on Step 1->2 to complete
+    // NOTE: waitForFunction predicate MUST be synchronous (a Promise object is always truthy!).
+    await page.evaluate(async () => {
+      window.__swEmuStore = await import('/js/state/store.js');
+    });
+    await page.waitForFunction(() => {
+      const s = window.__swEmuStore?.getState?.();
+      return s?.legalEvaluation?.roiSelfDeclarationEnabled === true &&
+        s?.legalEvaluationLifecycle?.status !== 'pending';
+    }, undefined, { timeout: 35000 });
     await page.click('#nextBtn');
     await page.waitForSelector('#step4.active', { timeout: 10000 }).catch(async () => {
       const toastText = await page.locator('.toast, .toast-item, .toast-message').allTextContents();
@@ -512,7 +539,7 @@ async function main() {
           goaSignal: roi.detectGoaDamanDiuSignals(s.personal || {}, s)
         };
       }).catch((e) => ({ err: e.message }));
-      throw new Error(`BLOCKER_STEP3: Failed to advance past Step 3 without Goa declarations. details.open=${detailsOpen}; toast=${JSON.stringify(toastText)}; debug=${JSON.stringify(debugState)}; apiLog=${JSON.stringify(apiLog)}`);
+      throw new Error(`BLOCKER_STEP3: Failed to advance past Step 3 without Goa declarations. details.open=${detailsOpen}; toast=${JSON.stringify(toastText)}; debug=${JSON.stringify(debugState)}; apiLog=${JSON.stringify(apiLog)}; consoleErrors=${JSON.stringify(consoleErrors)}`);
     });
     console.log('Step 3 -> Step 4 OK (Goa debts/gifts/collation exempted via real server flag!)');
 
@@ -588,8 +615,9 @@ async function main() {
     // 8. STEP 6: Real evaluate-legal runs; verify eligible + pre-payment ROI warning
     await page.waitForFunction(() => {
       const b = document.getElementById('prePaymentEligibilityBanner');
-      return b && !b.classList.contains('hidden') && b.textContent.trim().length > 0;
-    }, { timeout: 20000 });
+      const btn = document.getElementById('payNowBtn');
+      return b && !b.classList.contains('hidden') && b.textContent.trim().length > 0 && btn && !btn.disabled;
+    }, undefined, { timeout: 30000 });
     const bannerText = await page.locator('#prePaymentEligibilityBanner').textContent();
     if (!bannerText.includes('Legal Eligibility Verified')) {
       throw new Error(`BLOCKER_STEP6_ELIGIBILITY: ${bannerText.trim()} | apiLog=${JSON.stringify(apiLog)}`);
@@ -637,11 +665,12 @@ async function main() {
     assert.equal(orderSnap.exists, true);
     const orderData = orderSnap.data();
     assert.equal(orderData.status, 'PAID');
-    assert.equal(orderData.versionAllowance?.versionsUsed, 1);
+    assert.ok(Array.isArray(orderData.versionAllowance?.issuedSnapshotHashes), 'issuedSnapshotHashes array must exist');
+    assert.equal(orderData.versionAllowance.issuedSnapshotHashes.length, 1);
     console.log('Firestore emulator order verified:', {
       orderId: lastOrderId,
       status: orderData.status,
-      versionsUsed: orderData.versionAllowance?.versionsUsed
+      issuedSnapshotHashesCount: orderData.versionAllowance.issuedSnapshotHashes.length
     });
     console.log('REAL_FLOW_BROWSER_EMULATOR: PASS');
   } finally {

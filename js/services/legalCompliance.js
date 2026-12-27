@@ -64,10 +64,7 @@ export const EVALUATION_LIFECYCLE = {
 };
 
 let currentEvaluationGeneration = 0;
-let activeInFlightPromise = null;
-let activeInFlightWillId = null;
-let activeInFlightFingerprint = null;
-let activeInFlightDigest = null;
+let activeEvaluationTask = null;
 
 /**
  * Computes a deterministic canonical fingerprint of legally relevant inputs.
@@ -358,9 +355,7 @@ export function markEvaluationStale() {
  */
 export function invalidateLegalEvaluation() {
   currentEvaluationGeneration++;
-  activeInFlightPromise = null;
-  activeInFlightWillId = null;
-  activeInFlightFingerprint = null;
+  activeEvaluationTask = null;
   updateState({
     legalEvaluation: null,
     legalEvaluationError: null,
@@ -409,7 +404,7 @@ function resolveActiveWillId(candidateState) {
  * 3. Store lifecycle inputFingerprint matches requestFingerprint.
  * 4. Current computed state fingerprint matches requestFingerprint.
  */
-function isRequestCurrentAndActive({
+function getStaleReason({
   targetWillId,
   requestGeneration,
   requestFingerprint,
@@ -420,51 +415,105 @@ function isRequestCurrentAndActive({
   const latestWillId = resolveActiveWillId(latestState);
   const latestFingerprint = computeEvaluationInputFingerprint(latestState);
 
-  return (
-    latestWillId === targetWillId &&
-    latestLifecycle.willId === targetWillId &&
-    latestLifecycle.generation === requestGeneration &&
-    latestLifecycle.inputFingerprint === requestFingerprint &&
-    latestFingerprint === requestFingerprint
-  );
+  let reason = null;
+  if (latestWillId !== targetWillId) reason = 'willId_mismatch';
+  else if (latestLifecycle.willId !== targetWillId) reason = 'lifecycle_willId_mismatch';
+  else if (latestLifecycle.generation !== requestGeneration) reason = 'generation_mismatch';
+  else if (latestLifecycle.inputFingerprint !== requestFingerprint) reason = 'lifecycle_fingerprint_mismatch';
+  else if (latestFingerprint !== requestFingerprint) reason = 'state_fingerprint_mismatch';
+
+  return {
+    stale: reason !== null,
+    reason,
+    targetWillId,
+    latestWillId,
+    lifecycleWillId: latestLifecycle.willId,
+    requestGeneration,
+    latestGeneration: latestLifecycle.generation,
+    requestFingerprint,
+    lifecycleFingerprint: latestLifecycle.inputFingerprint,
+    latestFingerprint
+  };
+}
+
+function isRequestCurrentAndActive(params) {
+  return !getStaleReason(params).stale;
 }
 
 /**
  * Evaluates statutory legal compliance via backend API (/api/evaluate-legal)
  * and populates the wizard state (state.legalEvaluation) with the authoritative result.
  *
- * Deduplicates concurrent requests, detects in-flight input modifications via generation tracking,
- * handles network/server errors fail-closed, and binds the evaluated Version 3 context token.
- *
- * @param {Object} [options={}]
- * @param {Object} [options.willData=null]
- * @param {string|null} [options.orderId=null]
- * @param {boolean} [options.force=false]
- * @returns {Promise<Object>} Authoritative legalEvaluation response
+ * Strictly single-flight: only ONE /api/evaluate-legal call may be in flight at a time.
+ * Callers arriving while an evaluation is running await it first and reuse its result
+ * only when the draft is unchanged (matching willId, orderId, fingerprint, digest) and
+ * allowed (!force || reuseIfUnchanged); otherwise they evaluate again sequentially.
  */
-export async function evaluateWillLegalCompliance({ willData = null, orderId = null, force = false } = {}) {
+export async function evaluateWillLegalCompliance({
+  willData = null,
+  orderId = null,
+  force = false,
+  reuseIfUnchanged = false
+} = {}) {
+  const normalizedOrderId = orderId || null;
+
+  // Wait sequentially for any running evaluate-legal call; never launch two concurrently.
+  while (activeEvaluationTask) {
+    const running = activeEvaluationTask;
+    let settledOk = false;
+    let settledResult = null;
+    try {
+      settledResult = await running.promise;
+      settledOk = true;
+    } catch (_) {
+      settledOk = false;
+    }
+
+    const postState = willData || getState();
+    const liveState = getState();
+    const postPrepared = prepareWillDataForEvaluation(postState);
+    const livePrepared = prepareWillDataForEvaluation(liveState);
+    const postWillId = resolveActiveWillId(postState);
+    const postFingerprint = computeEvaluationInputFingerprint(postState);
+    const liveFingerprint = computeEvaluationInputFingerprint(liveState);
+    const postDigest = computeEvaluationPayloadDigest(postPrepared, normalizedOrderId);
+    const liveDigest = computeEvaluationPayloadDigest(livePrepared, normalizedOrderId);
+
+    const draftUnchanged =
+      running.willId === postWillId &&
+      running.orderId === normalizedOrderId &&
+      running.fingerprint === postFingerprint &&
+      running.fingerprint === liveFingerprint &&
+      running.digest === postDigest &&
+      running.digest === liveDigest;
+
+    if (
+      settledOk &&
+      draftUnchanged &&
+      (!force || reuseIfUnchanged) &&
+      settledResult &&
+      settledResult.isStale !== true &&
+      settledResult.legalEvaluationContext &&
+      settledResult.legalEvaluationContext.claims &&
+      settledResult.legalEvaluationContext.signature
+    ) {
+      return settledResult;
+    }
+    if (activeEvaluationTask === running) {
+      // Defensive guard against re-entrancy loops if finally hasn't cleared yet
+      break;
+    }
+  }
+
   const state = getState();
   const effectiveWillData = willData || state;
-  const user = (typeof window !== 'undefined' && window.currentUser)
-    || (typeof firebase !== 'undefined' && firebase.auth ? firebase.auth().currentUser : null);
-
   const targetWillId = resolveActiveWillId(effectiveWillData);
   const preparedWillData = prepareWillDataForEvaluation(effectiveWillData);
   const requestFingerprint = computeEvaluationInputFingerprint(effectiveWillData);
-  const requestPayloadDigest = computeEvaluationPayloadDigest(preparedWillData, orderId);
-
-  // Deduplication check: only reuse in-flight promise if willId, personal fingerprint, and full payload/order match
-  if (
-    activeInFlightPromise &&
-    activeInFlightWillId === targetWillId &&
-    activeInFlightFingerprint === requestFingerprint &&
-    activeInFlightDigest === requestPayloadDigest
-  ) {
-    return activeInFlightPromise;
-  }
+  const requestPayloadDigest = computeEvaluationPayloadDigest(preparedWillData, normalizedOrderId);
 
   // Freshness check: when orderId is omitted and neither personal metadata nor complete payload changed, reuse cache
-  if (!force && !orderId && isEvaluationCurrent(state)) {
+  if (!force && !normalizedOrderId && isEvaluationCurrent(state)) {
     const cachedFingerprint = computeEvaluationInputFingerprint(state);
     const cachedDigest = state.legalEvaluation?.payloadDigest;
     if (
@@ -477,9 +526,6 @@ export async function evaluateWillLegalCompliance({ willData = null, orderId = n
   }
 
   const requestGeneration = ++currentEvaluationGeneration;
-  activeInFlightWillId = targetWillId;
-  activeInFlightFingerprint = requestFingerprint;
-  activeInFlightDigest = requestPayloadDigest;
 
   // Set pending lifecycle before backend request begins
   updateState({
@@ -494,8 +540,8 @@ export async function evaluateWillLegalCompliance({ willData = null, orderId = n
     }
   });
 
-  let thisPromise;
-  thisPromise = (async () => {
+  let taskEntry = null;
+  const thisPromise = (async () => {
     let releaseCloudHold = null;
     try {
       let headers = {};
@@ -635,13 +681,14 @@ export async function evaluateWillLegalCompliance({ willData = null, orderId = n
 
       // Check whether state changed or will changed while the request was in flight
       const latestState = getState();
-      if (!isRequestCurrentAndActive({
+      const staleCheck = getStaleReason({
         targetWillId,
         requestGeneration,
         requestFingerprint,
         candidateState: latestState
-      })) {
-        logger.warn('[Legal Compliance] Stale in-flight evaluation response discarded (inputs modified or will changed in flight)');
+      });
+      if (staleCheck.stale) {
+        logger.warn('[Legal Compliance] Stale in-flight evaluation response discarded', staleCheck);
         const latestLifecycle = getEvaluationLifecycle(latestState);
         const latestWillId = resolveActiveWillId(latestState);
         const latestFingerprint = computeEvaluationInputFingerprint(latestState);
@@ -751,15 +798,19 @@ export async function evaluateWillLegalCompliance({ willData = null, orderId = n
         releaseCloudHold();
         releaseCloudHold = null;
       }
-      if (activeInFlightPromise === thisPromise) {
-        activeInFlightPromise = null;
-        activeInFlightWillId = null;
-        activeInFlightFingerprint = null;
-        activeInFlightDigest = null;
+      if (activeEvaluationTask === taskEntry) {
+        activeEvaluationTask = null;
       }
     }
   })();
 
-  activeInFlightPromise = thisPromise;
-  return activeInFlightPromise;
+  taskEntry = {
+    promise: thisPromise,
+    willId: targetWillId,
+    orderId: normalizedOrderId,
+    fingerprint: requestFingerprint,
+    digest: requestPayloadDigest
+  };
+  activeEvaluationTask = taskEntry;
+  return thisPromise;
 }

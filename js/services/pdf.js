@@ -21,6 +21,23 @@ export async function evaluateWillLegalCompliance(willDataOrOptions, orderId = n
 }
 
 export async function generateWillPDF(willData) {
+  const downloadBtnEl = typeof document !== 'undefined' ? document.getElementById('downloadPdfBtn') : null;
+  const prevDownloadDisabled = downloadBtnEl ? downloadBtnEl.disabled : false;
+  if (downloadBtnEl) {
+    downloadBtnEl.disabled = true;
+    downloadBtnEl.dataset.downloadingPdf = 'true';
+  }
+  try {
+    return await generateWillPDFInner(willData);
+  } finally {
+    if (downloadBtnEl) {
+      downloadBtnEl.disabled = prevDownloadDisabled;
+      delete downloadBtnEl.dataset.downloadingPdf;
+    }
+  }
+}
+
+async function generateWillPDFInner(willData) {
   // ── Security Check (VULN-001): Server-Side Payment Verification ──
   const user = window.currentUser || (typeof firebase !== 'undefined' && firebase.auth ? firebase.auth().currentUser : null);
   if (!user) {
@@ -49,7 +66,11 @@ export async function generateWillPDF(willData) {
 
   let legalEvaluation;
   try {
-    legalEvaluation = await evaluateWillLegalCompliance(willData, orderId);
+    legalEvaluation = await evaluateWillLegalCompliance({
+      willData,
+      orderId,
+      reuseIfUnchanged: true
+    });
 
     // Option A: If an explicit local orderId was sent, evaluation passed canGenerateWill,
     // and the server returned no paidOrderId (stale/unpaid/invalid local cache), retry
@@ -67,7 +88,8 @@ export async function generateWillPDF(willData) {
       legalEvaluation = await evaluateWillLegalCompliance({
         willData: retryWillData,
         orderId: null,
-        force: true
+        force: true,
+        reuseIfUnchanged: false
       });
     }
 

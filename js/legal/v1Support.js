@@ -208,6 +208,12 @@ export function getV1UnsupportedReasons(willData = {}) {
       title: 'Special Marriage Act Marriages Not Supported in v1',
       message: 'Marriages registered under the Special Marriage Act, 1954 require documentary verification and are not supported in SmartWill v1 yet.'
     });
+  } else if (p.isSpecialMarriageAct !== false) {
+    reasons.push({
+      code: 'ERR_V1_SMA_ANSWER_REQUIRED',
+      title: 'Special Marriage Act Answer Required',
+      message: 'Please answer the Special Marriage Act, 1954 question in Step 1 (Yes or No) before proceeding to payment.'
+    });
   }
 
   const cityHit = detectPresidencyCitySignal(p.addressCity || '');

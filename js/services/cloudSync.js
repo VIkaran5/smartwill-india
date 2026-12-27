@@ -362,6 +362,15 @@ export function initUserSync(user) {
     );
 
     if (remoteWins && remoteData.contentHash !== lastSyncedHash) {
+      const remoteContentHash = remoteData.contentHash || hashDraft(migratedRemote);
+      const localContentHash = buildSerializedDraftPayload(localState)?.contentHash || '';
+      if (remoteContentHash && localContentHash && remoteContentHash === localContentHash) {
+        // Identical content echo from Firestore (e.g. own save reflected before lastSyncedHash updated).
+        // Never rehydrate or mark the active legal evaluation stale for identical content.
+        lastSyncedHash = remoteContentHash;
+        setSyncStatus('synced');
+        return;
+      }
       logger.info('Applying newer remote draft from cloud...');
       isApplyingRemoteUpdate = true;
       try {
@@ -369,19 +378,33 @@ export function initUserSync(user) {
         const targetStep = hasLocalData
           ? Math.max(Number(localState?.currentStep || 1), Number(migratedRemote.currentStep || 1))
           : Number(migratedRemote.currentStep || 1);
-        updateState(buildRemoteStatePatch(migratedRemote, {
+        const remotePatch = buildRemoteStatePatch(migratedRemote, {
           userId: user.uid,
           targetStep,
           updatedAtClient: remoteTime,
           draftVersion: remoteVersion,
           includeEmptyFamilyDefaults: false
-        }), true);
+        });
+        // Real remote content edit (e.g. from another device) MUST mark any active evaluation stale.
+        if (localState?.legalEvaluation && typeof localState.legalEvaluation === 'object') {
+          remotePatch.legalEvaluation = {
+            ...localState.legalEvaluation,
+            isStale: true
+          };
+        }
+        if (localState?.legalEvaluationLifecycle && typeof localState.legalEvaluationLifecycle === 'object') {
+          remotePatch.legalEvaluationLifecycle = {
+            ...localState.legalEvaluationLifecycle,
+            status: 'stale'
+          };
+        }
+        updateState(remotePatch, true);
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('smartwill_draft_rehydrated', {
             detail: { state: getState() }
           }));
         }
-        lastSyncedHash = migratedRemote.contentHash || hashDraft(migratedRemote);
+        lastSyncedHash = remoteContentHash;
         setSyncStatus('synced');
       } finally {
         isApplyingRemoteUpdate = false;

@@ -1356,7 +1356,15 @@ describe('Stage 3 — Client Preflight UX, Server Blocker Rendering & Automated 
           type: 'Bank Account / FD',
           desc: 'Flat\u00AD402',
           value: 5000000,
-          details: { bankName: 'SBI', last4: '5678', 'PAN-ABCDE1234F': 'अ' },
+          details: {
+            bankName: 'SBI',
+            last4: '5678',
+            'PAN-ABCDE1234F': 'अ',
+            titleDocType: 'REGISTERED_SALE_DEED',
+            registrationNumber: 'DOC-2020-5678',
+            subRegistrarOffice: 'SRO Panaji',
+            registrationDate: '2020-02-02'
+          },
           allocations: [{ beneficiaryId: 'b1', percentage: 100 }]
         }
       ],
