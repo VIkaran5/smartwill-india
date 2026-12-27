@@ -18,7 +18,7 @@ import { showToast } from '../ui/toast.js';
 import { initDraftPreview, updateDraftContainer } from '../render/draftPreview.js';
 import { initCountryPicker, setSelectedCountry, getSelectedCountry } from '../ui/countryPicker.js';
 import { cleanLocalPhone, validatePhone } from '../utils/countries.js';
-import { validateGoaPersonalMetadata, initGoaPersonalMetadata, syncRoiSelfDeclarationUiFromState } from '../stage4/goaPersonalMetadata.js';
+import { validateGoaPersonalMetadata, initGoaPersonalMetadata, syncRoiSelfDeclarationUiFromState, syncRoiStep5AcknowledgementUiFromState } from '../stage4/goaPersonalMetadata.js';
 import { validateInheritanceDeclarations } from '../stage4/goaInheritanceDeclarations.js';
 import { evaluateWillLegalCompliance, markEvaluationStale } from '../services/legalCompliance.js';
 
@@ -36,6 +36,7 @@ export function bindEvents() {
     }
     if (e?.detail?.step === 5) {
       updateTestamentaryTrusteeSection(getState());
+      syncRoiStep5AcknowledgementUiFromState(getState());
     }
   });
 
@@ -171,6 +172,20 @@ export function bindEvents() {
         updateTestamentaryTrusteeSection(getState());
         renderSummary();
       });
+    }
+  });
+
+  ['willExecutionDate', 'willExecutionPlace'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) {
+      const handler = () => {
+        markEvaluationStale();
+        const val = el.value.trim();
+        updateState({ personal: { [id]: val } });
+        renderSummary();
+      };
+      el.addEventListener('input', handler);
+      el.addEventListener('change', handler);
     }
   });
 
@@ -436,8 +451,12 @@ export function bindEvents() {
         const declVal = validateInheritanceDeclarations(getState());
         if (!declVal.isValid) {
           showToast('warning', declVal.errors[0].message);
+          const declSection = document.getElementById('stage4GoaInheritanceDeclarations');
+          const detailsEl = declSection ? declSection.querySelector('details') : null;
+          if (detailsEl) detailsEl.open = true;
           const el = document.getElementById(declVal.errors[0].elementId);
           if (el) {
+            el.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
             el.focus();
             el.classList.add('input-error-highlight');
             setTimeout(() => el.classList.remove('input-error-highlight'), 3000);
@@ -632,6 +651,12 @@ export function populatePersonalFields(state) {
   }
 
   syncRoiSelfDeclarationUiFromState(state);
+  syncRoiStep5AcknowledgementUiFromState(state);
+
+  const willExecDateEl = document.getElementById('willExecutionDate');
+  if (willExecDateEl) willExecDateEl.value = typeof p.willExecutionDate === 'string' ? p.willExecutionDate : '';
+  const willExecPlaceEl = document.getElementById('willExecutionPlace');
+  if (willExecPlaceEl) willExecPlaceEl.value = typeof p.willExecutionPlace === 'string' ? p.willExecutionPlace : '';
 
   const e = state.executor || {};
   const executorFields = {

@@ -1442,13 +1442,17 @@ describe('Wizard Step Validation Guards (Pure Logic)', () => {
     it('should pass when executor name and relationship are both provided', () => {
       const result = STEP_GUARDS.EXECUTOR({
         declarationAccepted: true,
+        personal: { willExecutionDate: '2026-12-20' },
         executor: { name: 'Suresh Sharma', relation: 'Brother' }
       });
       expect(result.ok).toBe(true);
     });
 
     it('should pass when executor is omitted (optional) and declaration is accepted', () => {
-      const result = STEP_GUARDS.EXECUTOR({ declarationAccepted: true });
+      const result = STEP_GUARDS.EXECUTOR({
+        declarationAccepted: true,
+        personal: { willExecutionDate: '2026-12-20' }
+      });
       expect(result.ok).toBe(true);
     });
   });

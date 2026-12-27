@@ -388,7 +388,7 @@ export function buildEnglishWillBlockTree(willData = {}, doc, config) {
   const p = willData.personal || {};
   const safeFullName = (p.fullName || 'TESTATOR').trim();
   const testatorUpper = safeFullName.toUpperCase();
-  const executionPlace = String(p.executionPlace || willData.executionPlace || '').trim();
+  const executionPlace = String(p.willExecutionPlace || p.executionPlace || willData.executionPlace || '').trim();
 
   // Only explicit, supported values select a personal-law drafting branch.
   // Missing/unsupported values receive neutral wording and no personal-law assertion.

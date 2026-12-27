@@ -898,8 +898,8 @@ describe('ROI Self-Declaration (Preview-Only) & Production Hard-Lock', () => {
     expect(pdfText).not.toMatch(/not been verified|not independently verified|another.*law may apply|different.*law may apply|Act\s+\d+\s+of\s+\d{4}/i);
   }, 15000);
 
-  it('9. Step 1 UI renders localized (en/te/hi) with nothing pre-selected, clears cleanly, and invalidates on linked-field or Goa-PIN edits', async () => {
-    const { initGoaPersonalMetadata } = await import('../../js/stage4/goaPersonalMetadata.js');
+  it('9. Step 1 renders 6 localized questions (no checkbox), Step 5 holds confirmation checkbox, clears cleanly, and invalidates on linked-field or Goa-PIN edits', async () => {
+    const { initGoaPersonalMetadata, syncRoiStep5AcknowledgementUiFromState } = await import('../../js/stage4/goaPersonalMetadata.js');
     const { resetState, updateState, getState } = await import('../../js/state/store.js');
     const { setLanguage } = await import('../../js/i18n/index.js');
     const roiMod = await import('../../js/legal/roiSelfDeclaration.js');
@@ -916,6 +916,9 @@ describe('ROI Self-Declaration (Preview-Only) & Production Hard-Lock', () => {
         </div>
         <input id="dob" value="1985-06-15" />
       </div>
+      <div id="step5">
+        <div id="roiStep5AckHost"></div>
+      </div>
     `;
     updateState({
       personal: {
@@ -931,13 +934,15 @@ describe('ROI Self-Declaration (Preview-Only) & Production Hard-Lock', () => {
     }, true);
 
     expect(initGoaPersonalMetadata()).toBe(true);
+    syncRoiStep5AcknowledgementUiFromState(getState());
     const sec = document.getElementById('roiSelfDeclarationSection');
     expect(sec).toBeTruthy();
 
-    // Pre-payment notice on screen, nothing pre-selected, checkbox unchecked
+    // Pre-payment notice on screen, nothing pre-selected, checkbox moved to Step 5 (unchecked)
     expect(document.getElementById('roiPrePaymentWarningNotice')?.textContent).toContain('not been independently verified');
     expect(sec.querySelectorAll('input[type="radio"]:checked').length).toBe(0);
-    expect(document.getElementById('roiSelfDeclConfirmCheckbox')?.checked).toBe(false);
+    expect(sec.querySelector('#roiSelfDeclConfirmCheckbox')).toBeNull();
+    expect(document.getElementById('roiStep5AckSection')?.querySelector('#roiSelfDeclConfirmCheckbox')?.checked).toBe(false);
 
     // Switch UI language -> Telugu renders localized prompts & warning
     await setLanguage('te');

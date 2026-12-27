@@ -3,6 +3,7 @@
 import { isValidEmailFormat, getEmailTypoWarning, isValidIndianPhone, isValidIndianPincode } from '../utils/validators.js';
 import { findCountry, validatePhone, cleanLocalPhone } from '../utils/countries.js';
 import { isGoaDraftExemptFromNonGoaSections } from '../stage4/goaPersonalMetadata.js';
+import { validateWillExecutionDetails } from '../legal/roiSelfDeclaration.js';
 
 export const GUARD_ERROR_CODES = {
   MANDATORY_FIELDS_MISSING: 'MANDATORY_FIELDS_MISSING',
@@ -1069,6 +1070,10 @@ export const STEP_GUARDS = {
     }
     if (altRelation && !altName) {
       return { ok: false, code: GUARD_ERROR_CODES.MANDATORY_FIELDS_MISSING, field: 'alternateExecutorName' };
+    }
+    const execCheck = validateWillExecutionDetails(domainState.personal || domainState.testator || {});
+    if (!execCheck.ok) {
+      return { ok: false, code: execCheck.code, field: execCheck.field, message: execCheck.message };
     }
     return { ok: true };
   },

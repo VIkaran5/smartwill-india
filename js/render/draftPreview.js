@@ -295,7 +295,7 @@ export function renderDraftContent(willData, lang = 'en') {
  * 🇬🇧 English Legal Draft Template (Indian Succession Act, 1925)
  */
 function renderEnglishDraft(p, safeFullName, fullAddress, idStr, execName, execRel, altExecName, altExecRel, assets, beneficiaries, residuary, currentDate, execDetails = {}, trustees = {}) {
-  const executionPlace = escapeHTML((p.addressCity || '').trim()) || '[Place Not Specified]';
+  const executionPlace = escapeHTML((p.willExecutionPlace || p.executionPlace || p.addressCity || '').trim()) || '[Place Not Specified]';
 
   // Dynamic Family & Beneficiary Analysis
   const spouse = beneficiaries.find(b => b && b.relation && b.relation.toLowerCase().includes('spouse'));
@@ -739,7 +739,7 @@ function renderEnglishDraft(p, safeFullName, fullAddress, idStr, execName, execR
 }
 
 function renderTeluguDraft(p, safeFullName, fullAddress, idStr, execName, execRel, altExecName, altExecRel, assets, beneficiaries, residuary, currentDate, execDetails = {}, trustees = {}) {
-  const executionPlace = escapeHTML((p.addressCity || '').trim()) || '[నగరం పేర్కొనబడలేదు]';
+  const executionPlace = escapeHTML((p.willExecutionPlace || p.executionPlace || p.addressCity || '').trim()) || '[నగరం పేర్కొనబడలేదు]';
   const resolvedResiduary = resolveExplicitResiduaryAllocations(residuary, beneficiaries);
   const declaredReligion = (p.religion || '').trim();
   const spouse = beneficiaries.find(b => b && b.relation && b.relation.toLowerCase().includes('spouse'));
@@ -994,7 +994,7 @@ function renderTeluguDraft(p, safeFullName, fullAddress, idStr, execName, execRe
 }
 
 function renderHindiDraft(p, safeFullName, fullAddress, idStr, execName, execRel, altExecName, altExecRel, assets, beneficiaries, residuary, currentDate, execDetails = {}, trustees = {}) {
-  const executionPlace = escapeHTML((p.addressCity || '').trim()) || '[निष्पादन स्थान निर्दिष्ट नहीं]';
+  const executionPlace = escapeHTML((p.willExecutionPlace || p.executionPlace || p.addressCity || '').trim()) || '[निष्पादन स्थान निर्दिष्ट नहीं]';
   const resolvedResiduary = resolveExplicitResiduaryAllocations(residuary, beneficiaries);
   const declaredReligion = (p.religion || '').trim();
   const spouse = beneficiaries.find(b => b && b.relation && b.relation.toLowerCase().includes('spouse'));

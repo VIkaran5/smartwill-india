@@ -266,6 +266,10 @@ test.describe('SmartWill India — Stage 4 WP4.4 Staging Acceptance Suite', () =
       await expect(draftModal).toHaveClass(/hidden/);
     }
 
+    // Fill required Will execution date & place on Step 5
+    await page.fill('#willExecutionDate', '2026-12-20');
+    await page.fill('#willExecutionPlace', 'Mumbai, Maharashtra');
+
     // Check legal confirmation
     await page.check('#confirmCheckbox');
 

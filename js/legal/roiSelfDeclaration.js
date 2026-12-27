@@ -469,3 +469,74 @@ export function buildDraftPdfRoiRecitalParagraph(decl = {}) {
     .replace('{LANGUAGE_LABEL}', langLabel)
     .replace('{TEXT_VERSION}', ver);
 }
+
+/**
+ * Returns true strictly when all 6 factual ROI self-declaration answers are explicitly 'NO'.
+ */
+export function areAllRoiAnswersNo(personal = {}) {
+  const decl = personal && typeof personal === 'object' ? personal.roiSelfDeclaration : null;
+  if (!decl || typeof decl !== 'object' || Array.isArray(decl)) return false;
+  const answers = decl.answers;
+  if (!answers || typeof answers !== 'object' || Array.isArray(answers)) return false;
+  return ROI_SELF_DECL_QUESTIONS.every((q) => answers[q.id] === 'NO');
+}
+
+/**
+ * Pure validation helper for Will execution date & place on Step 5.
+ * Rules:
+ * - No default date: empty string fails.
+ * - Valid strict calendar date YYYY-MM-DD.
+ * - No future date relative to `todayStr` (local YYYY-MM-DD).
+ * - Testator must be at least 18 years old on `willExecutionDate`.
+ */
+export function validateWillExecutionDetails(personal = {}, todayStr = null) {
+  const p = personal && typeof personal === 'object' ? personal : {};
+  const rawDate = String(p.willExecutionDate || '').trim();
+  if (!rawDate) {
+    return { ok: false, code: 'ERR_WILL_EXECUTION_DATE_REQUIRED', field: 'willExecutionDate', message: 'Will execution date is required.' };
+  }
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(rawDate);
+  if (!isoMatch) {
+    return { ok: false, code: 'ERR_WILL_EXECUTION_DATE_INVALID', field: 'willExecutionDate', message: 'Enter a valid Will execution date (YYYY-MM-DD).' };
+  }
+  const ey = Number(isoMatch[1]);
+  const em = Number(isoMatch[2]);
+  const ed = Number(isoMatch[3]);
+  const execDateObj = new Date(Date.UTC(ey, em - 1, ed));
+  if (
+    execDateObj.getUTCFullYear() !== ey ||
+    execDateObj.getUTCMonth() + 1 !== em ||
+    execDateObj.getUTCDate() !== ed
+  ) {
+    return { ok: false, code: 'ERR_WILL_EXECUTION_DATE_INVALID', field: 'willExecutionDate', message: 'Enter a valid calendar date for Will execution.' };
+  }
+
+  let effectiveToday = typeof todayStr === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(todayStr) ? todayStr : null;
+  if (!effectiveToday) {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    effectiveToday = `${y}-${m}-${d}`;
+  }
+  if (rawDate > effectiveToday) {
+    return { ok: false, code: 'ERR_WILL_EXECUTION_DATE_FUTURE', field: 'willExecutionDate', message: 'Will execution date cannot be in the future.' };
+  }
+
+  const rawDob = String(p.dob || '').trim();
+  const dobMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(rawDob);
+  if (dobMatch) {
+    const by = Number(dobMatch[1]);
+    const bm = Number(dobMatch[2]);
+    const bd = Number(dobMatch[3]);
+    let ageOnExecDate = ey - by;
+    if (em < bm || (em === bm && ed < bd)) {
+      ageOnExecDate -= 1;
+    }
+    if (ageOnExecDate < 18) {
+      return { ok: false, code: 'ERR_WILL_EXECUTION_UNDERAGE', field: 'willExecutionDate', message: 'You must be at least 18 years old on the Will execution date.' };
+    }
+  }
+
+  return { ok: true, code: null, field: null, message: null };
+}

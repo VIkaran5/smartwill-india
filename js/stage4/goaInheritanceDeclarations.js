@@ -1,6 +1,7 @@
 import { getState, updateState } from '../state/store.js';
 import { resolveGoaJurisdictionStatus } from './goaPersonalMetadata.js';
 import { JURISDICTION_STATUS } from '../legal/goaJurisdiction.js';
+import { areAllRoiAnswersNo, detectGoaDamanDiuSignals } from '../legal/roiSelfDeclaration.js';
 
 const COLLATION_CATEGORIES = [
   ['HIGHER_STUDIES', 'Higher studies'],
@@ -291,6 +292,21 @@ export function validateInheritanceDeclarations(state = getState()) {
   const effectiveJurStatus = (jurStatus === JURISDICTION_STATUS.GOA_NOT_APPLICABLE && !isCompletedAndCurrent)
     ? JURISDICTION_STATUS.GOA_STATUS_UNDETERMINED
     : jurStatus;
+
+  // Narrow ROI self-declaration exemption for Step 3:
+  // Exempt Goa debt/gift/collation questions ONLY when ALL 3 hold:
+  //  1) server flag legalEvaluation.roiSelfDeclarationEnabled === true (strictly server value)
+  //  2) all 6 factual ROI answers are 'NO'
+  //  3) no Goa/Daman/Diu signal exists in personal/Will data
+  const serverFlagOn = state?.legalEvaluation?.roiSelfDeclarationEnabled === true;
+  const isRoiStep3Exempt = Boolean(
+    serverFlagOn &&
+    areAllRoiAnswersNo(state?.personal || {}) &&
+    !detectGoaDamanDiuSignals(state?.personal || {}, state).detected
+  );
+  if (isRoiStep3Exempt) {
+    return { isValid: true, errors: [], jurisdictionStatus: JURISDICTION_STATUS.GOA_NOT_APPLICABLE };
+  }
 
   const isGoaMandatory = (effectiveJurStatus === JURISDICTION_STATUS.GOA_APPLICABLE || effectiveJurStatus === JURISDICTION_STATUS.GOA_STATUS_UNDETERMINED);
   if (!isGoaMandatory) return { isValid: true, errors: [], jurisdictionStatus: effectiveJurStatus };

@@ -165,6 +165,10 @@ test.describe('SmartWill India — Full End-to-End Smoke Test & PDF Generation',
       await page.click('#closeDraftModalBtn');
       await expect(draftModal).toHaveClass(/hidden/);
 
+    // Fill required Will execution date & place on Step 5
+    await page.fill('#willExecutionDate', '2026-12-20');
+    await page.fill('#willExecutionPlace', 'Mumbai, Maharashtra');
+
     // Check Legal Confirmation Checkbox
     await page.check('#confirmCheckbox');
 

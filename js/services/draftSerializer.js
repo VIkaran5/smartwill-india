@@ -186,7 +186,7 @@ export function serializeDraft(state) {
     maritalStatus: rawPersonal.maritalStatus || state.familyStructure?.maritalStatus || '',
     age: rawPersonal.age !== undefined && rawPersonal.age !== '' ? rawPersonal.age : ''
   };
-  for (const uiStrKey of ['countryCode', 'localPhone', 'pincodeStatus', 'addressLine2']) {
+  for (const uiStrKey of ['countryCode', 'localPhone', 'pincodeStatus', 'addressLine2', 'willExecutionDate', 'willExecutionPlace']) {
     if (typeof rawPersonal[uiStrKey] === 'string') {
       cleanPersonal[uiStrKey] = rawPersonal[uiStrKey];
     }

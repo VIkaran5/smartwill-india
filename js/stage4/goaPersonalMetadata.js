@@ -17,6 +17,8 @@ import {
 
 const FIELD_ID = 'stage4GoaPersonalMetadata';
 const ROI_SECTION_ID = 'roiSelfDeclarationSection';
+const ROI_STEP5_ACK_HOST_ID = 'roiStep5AckHost';
+const ROI_STEP5_ACK_SECTION_ID = 'roiStep5AckSection';
 let roiWindowListenersBound = false;
 
 function calculateAge(dob, now = new Date()) {
@@ -321,6 +323,8 @@ function invalidateStaleRoiDeclarationIfNeeded(nextState) {
         roiSelfDeclaration: {
           ...decl,
           acknowledged: false,
+          invalidatedByChange: true,
+          invalidatedAt: new Date().toISOString(),
           contextFingerprint: currentFp,
           signedByUid: null,
           signedAt: null
@@ -358,15 +362,15 @@ function renderRoiSelfDeclarationMarkup(roiEl, state, force = false) {
     roiEl.dataset.roiRenderKey = renderKey;
   }
 
-  const readyMsg = ui.readyNotice || 'Rest-of-India factual self-declaration complete.';
-  const incompleteMsg = ui.incompleteNotice || 'Complete all 6 questions and tick the confirmation box to proceed without Goa/Daman/Diu documentary evidence.';
+  const readyMsg = ui.readyNotice || 'All 6 questions answered "No". Please confirm the final acknowledgement on Step 5 (Review).';
+  const incompleteMsg = ui.incompleteNotice || 'Complete all 6 questions above. Final confirmation is collected on Step 5 (Review).';
 
   let statusHtml = '';
   if (signals.detected) {
     statusHtml = `<div id="roiSelfDeclStatus" class="mt-2 p-2 text-xs" style="background:rgba(239,68,68,0.1);border:1px solid rgba(239,68,68,0.35);border-radius:6px;color:#b91c1c;">${escapeAttribute(ui.blockedNotice)}</div>`;
-  } else if (check.valid) {
+  } else if (check.valid || check.code === 'ERR_ROI_DECLARATION_NOT_ACKNOWLEDGED') {
     statusHtml = `<div id="roiSelfDeclStatus" class="mt-2 p-2 text-xs" style="background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.35);border-radius:6px;color:#065f46;">&#10003; ${escapeAttribute(readyMsg)}</div>`;
-  } else if (Object.keys(answers).length > 0 || decl.acknowledged === true) {
+  } else if (Object.keys(answers).length > 0) {
     const isAffOrUnsure = check.code === 'ERR_ROI_DECLARATION_AFFIRMATIVE_OR_UNSURE';
     const msg = isAffOrUnsure ? ui.blockedNotice : (check.reason || incompleteMsg);
     const toneBg = isAffOrUnsure ? 'rgba(239,68,68,0.1)' : 'rgba(245,158,11,0.1)';
@@ -402,9 +406,6 @@ function renderRoiSelfDeclarationMarkup(roiEl, state, force = false) {
       </fieldset>`;
   }).join('');
 
-  const confirmChecked = !signals.detected && decl.acknowledged === true ? 'checked' : '';
-  const confirmDisabled = signals.detected ? 'disabled' : '';
-
   roiEl.innerHTML = `
     <h3 id="roiSelfDeclHeading">${escapeAttribute(ui.title)}</h3>
     <p class="form-help-text">${escapeAttribute(ui.subtitle)}</p>
@@ -412,12 +413,6 @@ function renderRoiSelfDeclarationMarkup(roiEl, state, force = false) {
       ${escapeAttribute(ui.prePaymentWarning)}
     </div>
     ${questionsHtml}
-    <div class="mt-3">
-      <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;">
-        <input type="checkbox" id="roiSelfDeclConfirmCheckbox" ${confirmChecked} ${confirmDisabled}>
-        <span class="text-sm">${escapeAttribute(ui.acknowledgment)}</span>
-      </label>
-    </div>
     ${statusHtml}
     <div class="mt-2">
       <button type="button" id="roiSelfDeclClearBtn" class="btn btn-outline btn-sm">${escapeAttribute(ui.clearBtn)}</button>
@@ -426,6 +421,9 @@ function renderRoiSelfDeclarationMarkup(roiEl, state, force = false) {
 
   const persistSelectionFromDom = () => {
     const current = getState();
+    const prevDecl = (current?.personal?.roiSelfDeclaration && typeof current.personal.roiSelfDeclaration === 'object')
+      ? current.personal.roiSelfDeclaration
+      : {};
     const curLang = getEffectiveRoiLang();
     const nextAnswers = {};
     for (const q of ROI_SELF_DECL_QUESTIONS) {
@@ -434,24 +432,24 @@ function renderRoiSelfDeclarationMarkup(roiEl, state, force = false) {
         nextAnswers[q.id] = checkedRadio.value;
       }
     }
-    const checkbox = roiEl.querySelector('#roiSelfDeclConfirmCheckbox');
-    const acknowledged = Boolean(checkbox && checkbox.checked);
     const nextDecl = {
       version: ROI_SELF_DECL_VERSION,
       textVersion: ROI_SELF_DECL_VERSION,
       language: curLang,
       localizedTextHash: computeLocalizedDeclarationHash(curLang, ROI_SELF_DECL_VERSION),
       answers: nextAnswers,
-      acknowledged,
+      acknowledged: false,
+      invalidatedByChange: prevDecl.acknowledged === true ? true : Boolean(prevDecl.invalidatedByChange),
       contextFingerprint: computeRoiContextFingerprint(current.personal || {}, current),
       declarationText: CANONICAL_ROI_SELF_DECL_TEXT
     };
     markEvaluationStale();
     updateState({ personal: { roiSelfDeclaration: nextDecl } });
     renderRoiSelfDeclarationMarkup(roiEl, getState());
+    syncRoiStep5AcknowledgementUiFromState(getState());
   };
 
-  roiEl.querySelectorAll('input[type="radio"], #roiSelfDeclConfirmCheckbox').forEach((inputEl) => {
+  roiEl.querySelectorAll('input[type="radio"]').forEach((inputEl) => {
     inputEl.addEventListener('change', persistSelectionFromDom);
   });
 
@@ -459,7 +457,102 @@ function renderRoiSelfDeclarationMarkup(roiEl, state, force = false) {
     markEvaluationStale();
     updateState({ personal: { roiSelfDeclaration: null } });
     renderRoiSelfDeclarationMarkup(roiEl, getState());
+    syncRoiStep5AcknowledgementUiFromState(getState());
   });
+}
+
+export function syncRoiStep5AcknowledgementUiFromState(state = getState()) {
+  const host = document.getElementById(ROI_STEP5_ACK_HOST_ID);
+  if (!host) return false;
+  let ackEl = document.getElementById(ROI_STEP5_ACK_SECTION_ID);
+  if (!isRoiSelfDeclarationUiAvailable(state)) {
+    if (ackEl) ackEl.remove();
+    return false;
+  }
+  if (!ackEl) {
+    ackEl = document.createElement('section');
+    ackEl.id = ROI_STEP5_ACK_SECTION_ID;
+    ackEl.className = 'glass-card p-3 mt-4 mb-3';
+    ackEl.setAttribute('aria-labelledby', 'roiStep5AckHeading');
+    host.appendChild(ackEl);
+  }
+  const lang = getEffectiveRoiLang();
+  const ui = ROI_SELF_DECL_UI_TEXT[lang] || ROI_SELF_DECL_UI_TEXT.en;
+  const personal = state?.personal || {};
+  const decl = (personal.roiSelfDeclaration && typeof personal.roiSelfDeclaration === 'object' && !Array.isArray(personal.roiSelfDeclaration))
+    ? personal.roiSelfDeclaration
+    : {};
+  const signals = detectGoaDamanDiuSignals(personal, state);
+  const currentFp = computeRoiContextFingerprint(personal, state);
+  const staleByFp = Boolean(decl.contextFingerprint && decl.contextFingerprint !== currentFp);
+  const isInvalidated = Boolean(decl.invalidatedByChange || (decl.acknowledged === true && staleByFp));
+  const check = validateRoiSelfDeclaration(personal, { fullWill: state, requireServerStamp: false });
+  const confirmChecked = !signals.detected && !staleByFp && decl.acknowledged === true ? 'checked' : '';
+  const confirmDisabled = signals.detected ? 'disabled' : '';
+
+  const invalidatedHtml = isInvalidated
+    ? `<div id="roiInvalidatedNotice" role="alert" class="p-2 mt-2 mb-2 text-xs" style="background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.45);border-radius:6px;color:#92400e;">
+        Your personal, address, or asset details changed after your previous confirmation, so the acknowledgement was unticked. Please verify your details and tick the box below to re-confirm.
+        <a href="#roiSelfDeclarationSection" id="roiReviewStep1Link" style="text-decoration:underline;font-weight:600;margin-left:6px;color:#92400e;">Review answers on Step 1</a>
+      </div>`
+    : '';
+
+  const statusHtml = signals.detected
+    ? `<div class="mt-2 p-2 text-xs" style="background:rgba(239,68,68,0.1);border:1px solid rgba(239,68,68,0.35);border-radius:6px;color:#b91c1c;">${escapeAttribute(ui.blockedNotice)} <a href="#roiSelfDeclarationSection" id="roiReviewStep1BlockedLink" style="text-decoration:underline;font-weight:600;color:#b91c1c;">Review Step 1</a></div>`
+    : (check.valid
+      ? `<div class="mt-2 p-2 text-xs" style="background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.35);border-radius:6px;color:#065f46;">&#10003; Self-declaration confirmed for current Will details.</div>`
+      : '');
+
+  ackEl.innerHTML = `
+    <h3 id="roiStep5AckHeading">${escapeAttribute(ui.title)} — Final Confirmation</h3>
+    <div class="p-2 mt-2 text-xs" style="background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.35);border-radius:6px;color:#92400e;">
+      ${escapeAttribute(ui.prePaymentWarning)}
+    </div>
+    ${invalidatedHtml}
+    <div class="mt-3">
+      <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;">
+        <input type="checkbox" id="roiSelfDeclConfirmCheckbox" ${confirmChecked} ${confirmDisabled}>
+        <span class="text-sm">${escapeAttribute(ui.acknowledgment)}</span>
+      </label>
+    </div>
+    ${statusHtml}
+  `;
+
+  ackEl.querySelector('#roiSelfDeclConfirmCheckbox')?.addEventListener('change', (ev) => {
+    const current = getState();
+    const curDecl = (current?.personal?.roiSelfDeclaration && typeof current.personal.roiSelfDeclaration === 'object')
+      ? current.personal.roiSelfDeclaration
+      : {};
+    const curLang = getEffectiveRoiLang();
+    const checked = Boolean(ev.currentTarget && ev.currentTarget.checked);
+    const nextDecl = {
+      ...curDecl,
+      version: ROI_SELF_DECL_VERSION,
+      textVersion: ROI_SELF_DECL_VERSION,
+      language: curLang,
+      localizedTextHash: computeLocalizedDeclarationHash(curLang, ROI_SELF_DECL_VERSION),
+      answers: curDecl.answers && typeof curDecl.answers === 'object' ? { ...curDecl.answers } : {},
+      acknowledged: checked,
+      invalidatedByChange: false,
+      contextFingerprint: computeRoiContextFingerprint(current.personal || {}, current),
+      declarationText: CANONICAL_ROI_SELF_DECL_TEXT
+    };
+    markEvaluationStale();
+    updateState({ personal: { roiSelfDeclaration: nextDecl } });
+    syncRoiStep5AcknowledgementUiFromState(getState());
+  });
+
+  ackEl.querySelectorAll('#roiReviewStep1Link, #roiReviewStep1BlockedLink').forEach((link) => {
+    link.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      if (typeof window !== 'undefined' && typeof window.goToStep === 'function') {
+        window.goToStep(1);
+      }
+      document.getElementById(ROI_SECTION_ID)?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    });
+  });
+
+  return true;
 }
 
 function initRoiSelfDeclarationSection() {
@@ -487,24 +580,31 @@ function initRoiSelfDeclarationSection() {
         }
       }
       syncRoiSelfDeclarationUiFromState(getState());
+      syncRoiStep5AcknowledgementUiFromState(getState());
     });
 
     window.addEventListener('smartwill_draft_rehydrated', (e) => {
       syncRoiSelfDeclarationUiFromState(e?.detail?.state || getState());
+      syncRoiStep5AcknowledgementUiFromState(e?.detail?.state || getState());
     });
 
     window.addEventListener('smartwill_state_change', (e) => {
       if (e?.detail?.isRemoteUpdate) {
         syncRoiSelfDeclarationUiFromState(e?.detail?.state || getState());
+        syncRoiStep5AcknowledgementUiFromState(e?.detail?.state || getState());
         return;
       }
       const nextState = e?.detail?.state || getState();
       if (invalidateStaleRoiDeclarationIfNeeded(nextState)) {
         syncRoiSelfDeclarationUiFromState(getState());
+        syncRoiStep5AcknowledgementUiFromState(getState());
       } else {
         const roiEl = document.getElementById(ROI_SECTION_ID);
         if (roiEl) {
           renderRoiSelfDeclarationMarkup(roiEl, nextState);
+        }
+        if (document.getElementById(ROI_STEP5_ACK_HOST_ID)) {
+          syncRoiStep5AcknowledgementUiFromState(nextState);
         }
       }
     });

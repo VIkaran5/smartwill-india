@@ -147,7 +147,7 @@ function scanWinAnsiDynamicText(willData = {}, options = {}) {
     'gender', 'dob', 'pob', 'fatherPob', 'motherPob',
     'addressLine1', 'addressCity', 'addressState', 'pincode', 'addressPincode', 'matrimonialRegime', 'antenuptialDeedRef',
     'govtIdType', 'govtIdDigits',
-    ...(includeNonGoaOnlyFields ? ['addressLine2', 'executionPlace'] : [])
+    ...(includeNonGoaOnlyFields ? ['addressLine2', 'executionPlace', 'willExecutionPlace', 'willExecutionDate'] : [])
   ]);
   checkFields(willData.executor, 'executor', [
     'name', 'relation', 'address', 'phone', 'fatherName',

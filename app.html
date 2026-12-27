@@ -727,6 +727,25 @@
             </div>
           </div>
 
+          <!-- Will Execution Date & Place Box (Step 5) -->
+          <div class="glass-card mb-4 p-3" id="willExecutionDetailsBox">
+            <h3 class="mb-2" data-i18n="form.executionDetailsTitle">Will Execution Date & Place</h3>
+            <p class="text-muted text-sm mb-3" data-i18n="form.executionDetailsHelp">Enter the exact date and place where this Will will be executed. No date is assumed automatically; future dates are not allowed and you must be at least 18 years old on that date.</p>
+            <div class="grid grid-2">
+              <div class="form-group">
+                <label class="form-label" for="willExecutionDate" data-i18n="form.willExecutionDate">Will Execution Date *</label>
+                <input type="date" id="willExecutionDate" class="form-control" autocomplete="off">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="willExecutionPlace" data-i18n="form.willExecutionPlace">Will Execution Place</label>
+                <input type="text" id="willExecutionPlace" class="form-control" maxlength="200" placeholder="e.g. Hyderabad, Telangana" data-i18n-placeholder="form.willExecutionPlacePlaceholder" autocomplete="off">
+              </div>
+            </div>
+            <p id="willExecutionValidationMsg" class="hidden text-xs mt-2" role="alert" style="color:#e11d48;"></p>
+          </div>
+
+          <div id="roiStep5AckHost"></div>
+
           <div class="confirm-checkbox mt-4">
             <label class="checkbox-label">
               <input type="checkbox" id="confirmCheckbox">

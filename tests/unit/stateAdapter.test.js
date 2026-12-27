@@ -121,7 +121,7 @@ describe('State Adapter Layer (js/wizard/stateAdapter.js)', () => {
       personal: {
         fullName: 'Kiran Patel', dob: '1990-01-01', addressLine1: 'Station Road',
         addressCity: 'Ahmedabad', addressState: 'Gujarat', addressPincode: '380001',
-        phone: '9876543210', email: 'kiran@gmail.com'
+        phone: '9876543210', email: 'kiran@gmail.com', willExecutionDate: '2026-12-20'
       },
       beneficiaries: [{ id: 1, name: 'Anil Patel' }],
       assets: [{ id: 1, type: 'Bank', allocations: [{ beneficiaryId: 1, percentage: 100 }] }],
@@ -153,7 +153,7 @@ describe('State Adapter Layer (js/wizard/stateAdapter.js)', () => {
       personal: {
         fullName: 'Kiran Patel', dob: '1990-01-01', addressLine1: 'Station Road',
         addressCity: 'Ahmedabad', addressState: 'Gujarat', addressPincode: '380001',
-        phone: '9876543210', email: 'kiran@gmail.com', govtIdType: 'PAN Card',
+        phone: '9876543210', email: 'kiran@gmail.com', willExecutionDate: '2026-12-20', govtIdType: 'PAN Card',
         govtIdDigits: '719M'
       },
       beneficiaries: [{ id: 1, name: 'Anil' }],

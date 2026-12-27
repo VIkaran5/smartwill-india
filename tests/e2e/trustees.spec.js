@@ -183,6 +183,8 @@ test.describe('SmartWill India — Testamentary Trustee UI (Non-Goa vs Goa)', ()
       });
     });
 
+    await page.fill('#willExecutionDate', '2026-12-20');
+    await page.fill('#willExecutionPlace', 'Hyderabad, Telangana');
     await page.check('#confirmCheckbox');
     await page.click('#nextBtn');
     await expect(page.locator('#step6')).toHaveClass(/active/);
