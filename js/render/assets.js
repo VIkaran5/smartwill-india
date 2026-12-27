@@ -59,15 +59,15 @@ export const ASSET_I18N = {
       localityPh: 'e.g. Green View Apts, Gachibowli',
       city: 'City / District',
       cityPh: 'e.g. Hyderabad',
-      surveyNo: 'Survey / Khasra / CTS / Khata No.',
+      surveyNo: 'Survey / Khasra / CTS / Khata No. *',
       surveyNoPh: 'e.g. Survey No. 42/A, Khata 108',
       ownershipPercentage: 'Legal Ownership Percentage (%)',
       ownershipShare: 'Legacy ownership note (not used for calculation)',
       ownershipSharePh: 'e.g. 100% or 50% co-owned',
-      titleDocType: 'Primary Title Document Type',
-      registrationNumber: 'Registration / Document Number',
-      subRegistrarOffice: 'Sub-Registrar Office',
-      registrationDate: 'Registration Date'
+      titleDocType: 'Primary Title Document Type *',
+      registrationNumber: 'Registration / Document Number *',
+      subRegistrarOffice: 'Sub-Registrar Office *',
+      registrationDate: 'Registration Date *'
     },
     mutualFunds: {
       platform: 'Broker / Platform Name',
@@ -160,15 +160,15 @@ export const ASSET_I18N = {
       localityPh: 'ఉదా: గ్రీన్ వ్యూ అపార్ట్‌మెంట్స్',
       city: 'నగరం / జిల్లా',
       cityPh: 'ఉదా: హైదరాబాద్',
-      surveyNo: 'సర్వే / ఖస్రా / ఖాతా నం.',
+      surveyNo: 'సర్వే / ఖస్రా / ఖాతా నం. *',
       surveyNoPh: 'ఉదా: సర్వే నం. 42/A',
       ownershipPercentage: 'చట్టపరమైన యాజమాన్య శాతం (%)',
       ownershipShare: 'పాత యాజమాన్య గమనిక (లెక్కింపుకు ఉపయోగించరు)',
       ownershipSharePh: 'ఉదా: 100% లేదా 50%',
-      titleDocType: 'ప్రధాన యాజమాన్య పత్రం రకం',
-      registrationNumber: 'రిజిస్ట్రేషన్ / డాక్యుమెంట్ నంబర్',
-      subRegistrarOffice: 'సబ్-రిజిస్ట్రార్ కార్యాలయం',
-      registrationDate: 'రిజిస్ట్రేషన్ తేదీ'
+      titleDocType: 'ప్రధాన యాజమాన్య పత్రం రకం *',
+      registrationNumber: 'రిజిస్ట్రేషన్ / డాక్యుమెంట్ నంబర్ *',
+      subRegistrarOffice: 'సబ్-రిజిస్ట్రార్ కార్యాలయం *',
+      registrationDate: 'రిజిస్ట్రేషన్ తేదీ *'
     },
     mutualFunds: {
       platform: 'బ్రోకర్ / ప్లాట్‌ఫామ్ పేరు',
@@ -261,15 +261,15 @@ export const ASSET_I18N = {
       localityPh: 'उदा: ग्रीन व्यू अपार्टमेंट्स',
       city: 'शहर / जिला',
       cityPh: 'उदा: हैदराबाद',
-      surveyNo: 'सर्वे / खसरा / खाता संख्या',
+      surveyNo: 'सर्वे / खसरा / खाता संख्या *',
       surveyNoPh: 'उदा: सर्वे नं. 42/A',
       ownershipPercentage: 'कानूनी स्वामित्व प्रतिशत (%)',
       ownershipShare: 'पुरानी स्वामित्व टिप्पणी (गणना के लिए उपयोग नहीं)',
       ownershipSharePh: 'उदा: 100% या 50%',
-      titleDocType: 'प्राथमिक स्वामित्व दस्तावेज प्रकार',
-      registrationNumber: 'पंजीकरण / दस्तावेज संख्या',
-      subRegistrarOffice: 'उप-पंजीयक कार्यालय',
-      registrationDate: 'पंजीकरण तिथि'
+      titleDocType: 'प्राथमिक स्वामित्व दस्तावेज प्रकार *',
+      registrationNumber: 'पंजीकरण / दस्तावेज संख्या *',
+      subRegistrarOffice: 'उप-पंजीयक कार्यालय *',
+      registrationDate: 'पंजीकरण तिथि *'
     },
     mutualFunds: {
       platform: 'ब्रोकर / प्लेटफॉर्म का नाम',

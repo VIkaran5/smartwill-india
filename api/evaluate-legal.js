@@ -703,7 +703,8 @@ function createEvaluateLegalHandler({
       const collationRecords = Array.isArray(effectiveWillData.collations)
         ? effectiveWillData.collations
         : [];
-      const collationDeclarationIncomplete = collationRecords.length === 0 &&
+      const collationDeclarationIncomplete = jurisdiction.status !== 'GOA_NOT_APPLICABLE' &&
+        collationRecords.length === 0 &&
         effectiveWillData.hasNoCollationsDeclared !== true;
       const effectiveAuditBlockers = Array.isArray(audit.blockers) ? [...audit.blockers] : [];
       const effectiveAuditWarnings = Array.isArray(audit.warnings) ? [...audit.warnings] : [];

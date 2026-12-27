@@ -19,6 +19,14 @@ let lastSyncedHash = '';
 let isApplyingRemoteUpdate = false;
 let syncStatus = 'local'; // 'synced' | 'syncing' | 'offline' | 'failed' | 'local'
 let cloudSyncListenersAttached = false;
+let syncEpoch = 0;
+let activeUploadPromise = null;
+let activeOfflineFlushPromise = null;
+let cloudSyncHoldDepth = 0;
+let heldLatestSerialized = null;
+let holdTimeoutTimer = null;
+const DEFAULT_CLOUD_HOLD_TIMEOUT_MS = 15000;
+const DEFAULT_CLOUD_FLUSH_TIMEOUT_MS = 15000;
 
 const QUEUE_KEY = 'smartwill_sync_queue';
 const SUPPORTED_LANGS = new Set(['en', 'te', 'hi']);
@@ -98,13 +106,150 @@ function buildRemoteStatePatch(migratedRemote, { userId, targetStep, updatedAtCl
   };
 }
 
-export function initCloudSync(db) {
-  firestoreDb = db;
-  lastSyncedHash = '';
+export function cancelPendingAndHeldCloudWrites() {
+  syncEpoch += 1;
   if (syncDebounceTimer) {
     clearTimeout(syncDebounceTimer);
     syncDebounceTimer = null;
   }
+  if (holdTimeoutTimer) {
+    clearTimeout(holdTimeoutTimer);
+    holdTimeoutTimer = null;
+  }
+  cloudSyncHoldDepth = 0;
+  heldLatestSerialized = null;
+  activeUploadPromise = null;
+  activeOfflineFlushPromise = null;
+  lastSyncedHash = '';
+}
+
+function flushHeldDraftIfReady(expectedEpoch = syncEpoch) {
+  if (expectedEpoch !== syncEpoch) return;
+  if (cloudSyncHoldDepth > 0) return;
+  const toSend = heldLatestSerialized;
+  heldLatestSerialized = null;
+  if (!toSend || !activeUser || !firestoreDb) return;
+  if (getDraftMetadata()?.ownershipProof === 'untrusted_legacy') return;
+  if (toSend.contentHash === lastSyncedHash) return;
+  uploadDraftToCloud(toSend);
+}
+
+export function acquireCloudSyncHold({ timeoutMs = DEFAULT_CLOUD_HOLD_TIMEOUT_MS } = {}) {
+  const boundEpoch = syncEpoch;
+  cloudSyncHoldDepth += 1;
+  if (syncDebounceTimer) {
+    clearTimeout(syncDebounceTimer);
+    syncDebounceTimer = null;
+    const latest = buildSerializedDraftPayload(getState());
+    if (latest && latest.contentHash !== lastSyncedHash) {
+      heldLatestSerialized = latest;
+    }
+  }
+  const effectiveTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? timeoutMs
+    : DEFAULT_CLOUD_HOLD_TIMEOUT_MS;
+  if (holdTimeoutTimer) clearTimeout(holdTimeoutTimer);
+  holdTimeoutTimer = setTimeout(() => {
+    if (boundEpoch !== syncEpoch) return;
+    holdTimeoutTimer = null;
+    if (cloudSyncHoldDepth > 0) {
+      logger.warn('[CloudSync] Hold timeout reached; releasing held cloud writes.');
+      cloudSyncHoldDepth = 0;
+      flushHeldDraftIfReady(boundEpoch);
+    }
+  }, effectiveTimeoutMs);
+  if (typeof holdTimeoutTimer?.unref === 'function') holdTimeoutTimer.unref();
+
+  let released = false;
+  return function releaseCloudSyncHold() {
+    if (released || boundEpoch !== syncEpoch) return;
+    released = true;
+    cloudSyncHoldDepth = Math.max(0, cloudSyncHoldDepth - 1);
+    if (cloudSyncHoldDepth === 0) {
+      if (holdTimeoutTimer) {
+        clearTimeout(holdTimeoutTimer);
+        holdTimeoutTimer = null;
+      }
+      flushHeldDraftIfReady(boundEpoch);
+    }
+  };
+}
+
+function withTimeout(promise, timeoutMs) {
+  const ms = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_CLOUD_FLUSH_TIMEOUT_MS;
+  let timer = null;
+  const timeoutPromise = new Promise((resolve) => {
+    timer = setTimeout(() => resolve({ timedOut: true }), ms);
+    if (typeof timer?.unref === 'function') timer.unref();
+  });
+  return Promise.race([
+    Promise.resolve(promise).then(() => ({ timedOut: false })).catch(() => ({ timedOut: false })),
+    timeoutPromise
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+export async function awaitInFlightCloudWritesOnly({ timeoutMs = DEFAULT_CLOUD_FLUSH_TIMEOUT_MS } = {}) {
+  const deadline = Date.now() + (Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_CLOUD_FLUSH_TIMEOUT_MS);
+  const startEpoch = syncEpoch;
+  while (startEpoch === syncEpoch && (activeOfflineFlushPromise || activeUploadPromise)) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    const target = activeOfflineFlushPromise || activeUploadPromise;
+    await withTimeout(target, remaining);
+  }
+}
+
+export async function flushAndAwaitCloudSync({ timeoutMs = DEFAULT_CLOUD_FLUSH_TIMEOUT_MS } = {}) {
+  if (!activeUser || !firestoreDb) return false;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+
+  const startEpoch = syncEpoch;
+  const deadline = Date.now() + (Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_CLOUD_FLUSH_TIMEOUT_MS);
+
+  // Cancel debounce immediately and remember if a save was pending
+  const hadPendingDebounce = Boolean(syncDebounceTimer);
+  if (syncDebounceTimer) {
+    clearTimeout(syncDebounceTimer);
+    syncDebounceTimer = null;
+  }
+
+  // Wait for any offline queue flush or upload already running (including retries)
+  if (activeOfflineFlushPromise || activeUploadPromise) {
+    await awaitInFlightCloudWritesOnly({ timeoutMs: Math.max(1, deadline - Date.now()) });
+  }
+  if (startEpoch !== syncEpoch) return false;
+
+  // Flush offline queue if items remain queued
+  let hasQueued = false;
+  try {
+    const rawQ = localStorage.getItem(QUEUE_KEY);
+    if (rawQ) {
+      const parsed = JSON.parse(rawQ);
+      hasQueued = Array.isArray(parsed) && parsed.length > 0;
+    }
+  } catch (_) {}
+  if (hasQueued && Date.now() < deadline) {
+    await withTimeout(flushOfflineQueue(), Math.max(1, deadline - Date.now()));
+  }
+  if (startEpoch !== syncEpoch) return false;
+
+  // Flush pending debounce, held draft, or unsynced local draft
+  const candidate = heldLatestSerialized || (hadPendingDebounce ? buildSerializedDraftPayload(getState()) : buildSerializedDraftPayload(getState()));
+  if (candidate && candidate.contentHash !== lastSyncedHash && getDraftMetadata()?.ownershipProof !== 'untrusted_legacy') {
+    heldLatestSerialized = null;
+    if (Date.now() < deadline) {
+      await withTimeout(uploadDraftToCloud(candidate), Math.max(1, deadline - Date.now()));
+    }
+  }
+  return startEpoch === syncEpoch;
+}
+
+export function initCloudSync(db) {
+  cancelPendingAndHeldCloudWrites();
+  firestoreDb = db;
+  lastSyncedHash = '';
   if (snapshotUnsubscribe) {
     snapshotUnsubscribe();
     snapshotUnsubscribe = null;
@@ -147,6 +292,11 @@ export function initCloudSync(db) {
 }
 
 export function initUserSync(user) {
+  const prevUid = (activeUser && typeof activeUser.uid === 'string') ? activeUser.uid : null;
+  const nextUid = (user && typeof user.uid === 'string') ? user.uid : null;
+  if (prevUid !== nextUid) {
+    cancelPendingAndHeldCloudWrites();
+  }
   activeUser = user;
   if (!user || !firestoreDb) {
     if (snapshotUnsubscribe) {
@@ -287,13 +437,38 @@ function onLocalStateChanged() {
 
   setSyncStatus('syncing');
 
+  if (cloudSyncHoldDepth > 0) {
+    if (syncDebounceTimer) {
+      clearTimeout(syncDebounceTimer);
+      syncDebounceTimer = null;
+    }
+    heldLatestSerialized = serialized;
+    return;
+  }
+
   if (syncDebounceTimer) clearTimeout(syncDebounceTimer);
   syncDebounceTimer = setTimeout(() => {
+    syncDebounceTimer = null;
+    if (cloudSyncHoldDepth > 0) {
+      heldLatestSerialized = serialized;
+      return;
+    }
     uploadDraftToCloud(serialized);
   }, 1000);
 }
 
 function flushPendingSync() {
+  if (cloudSyncHoldDepth > 0) {
+    if (syncDebounceTimer) {
+      clearTimeout(syncDebounceTimer);
+      syncDebounceTimer = null;
+    }
+    const serialized = buildSerializedDraftPayload(getState());
+    if (serialized && serialized.contentHash !== lastSyncedHash) {
+      heldLatestSerialized = serialized;
+    }
+    return;
+  }
   if (syncDebounceTimer) {
     clearTimeout(syncDebounceTimer);
     syncDebounceTimer = null;
@@ -304,46 +479,80 @@ function flushPendingSync() {
   }
 }
 
-async function uploadDraftToCloud(serialized) {
-  if (!activeUser || !firestoreDb) return false;
+function uploadDraftToCloud(serialized) {
+  if (!activeUser || !firestoreDb) return Promise.resolve(false);
 
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    queueOfflineSync(serialized);
-    setSyncStatus('offline');
-    return;
+  if (cloudSyncHoldDepth > 0) {
+    heldLatestSerialized = serialized;
+    return Promise.resolve(false);
   }
 
-  const docRef = firestoreDb.collection('users').doc(activeUser.uid).collection('drafts').doc('latest');
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    queueOfflineSync(serialized);
+    setSyncStatus('offline');
+    return Promise.resolve(false);
+  }
+
+  const myEpoch = syncEpoch;
+  const targetUid = activeUser.uid;
+  const docRef = firestoreDb.collection('users').doc(targetUid).collection('drafts').doc('latest');
 
   const payload = {
     ...serialized,
     updatedAtServer: (typeof window !== 'undefined' && window.firebase?.firestore?.FieldValue?.serverTimestamp) ? window.firebase.firestore.FieldValue.serverTimestamp() : Date.now()
   };
 
-  const delays = [0, 1000, 2000, 4000];
-  let success = false;
+  let runPromise;
+  runPromise = (async () => {
+    const delays = [0, 1000, 2000, 4000];
+    let success = false;
+    let deferredForHold = false;
 
-  for (let attempt = 0; attempt < delays.length; attempt++) {
-    if (delays[attempt] > 0) {
-      await new Promise(r => setTimeout(r, delays[attempt]));
+    for (let attempt = 0; attempt < delays.length; attempt++) {
+      if (delays[attempt] > 0) {
+        await new Promise(r => setTimeout(r, delays[attempt]));
+      }
+      if (myEpoch !== syncEpoch) {
+        return false;
+      }
+      if (attempt > 0 && cloudSyncHoldDepth > 0) {
+        if (!heldLatestSerialized) {
+          heldLatestSerialized = serialized;
+        }
+        deferredForHold = true;
+        break;
+      }
+
+      try {
+        await docRef.set(payload, { merge: true });
+        if (myEpoch !== syncEpoch) {
+          return false;
+        }
+        lastSyncedHash = serialized.contentHash;
+        success = true;
+        setSyncStatus('synced');
+        break;
+      } catch (err) {
+        logger.warn(`Cloud draft upload attempt ${attempt + 1} failed`, err);
+      }
     }
 
-    try {
-      await docRef.set(payload, { merge: true });
-      lastSyncedHash = serialized.contentHash;
-      success = true;
-      setSyncStatus('synced');
-      break;
-    } catch (err) {
-      logger.warn(`Cloud draft upload attempt ${attempt + 1} failed`, err);
+    if (myEpoch !== syncEpoch) {
+      return false;
     }
-  }
+    if (!success && !deferredForHold) {
+      queueOfflineSync(serialized);
+      setSyncStatus('failed');
+    }
+    return success;
+  })().finally(() => {
+    if (activeUploadPromise === runPromise) {
+      activeUploadPromise = null;
+    }
+  });
 
-  if (!success) {
-    queueOfflineSync(serialized);
-    setSyncStatus('failed');
-  }
-  return success;
+  activeUploadPromise = runPromise;
+  return runPromise;
 }
 
 function queueOfflineSync(serialized) {
@@ -360,27 +569,43 @@ function queueOfflineSync(serialized) {
   }
 }
 
-async function flushOfflineQueue() {
-  if (!navigator.onLine || !activeUser || !firestoreDb) return;
-
-  try {
-    const rawQueue = localStorage.getItem(QUEUE_KEY);
-    if (!rawQueue) return;
-
-    const queue = JSON.parse(rawQueue);
-    if (!Array.isArray(queue) || queue.length === 0) return;
-
-    setSyncStatus('syncing');
-
-    const lastItem = queue[queue.length - 1];
-    if (lastItem && lastItem.serialized) {
-      await uploadDraftToCloud(lastItem.serialized);
-    }
-
-    localStorage.removeItem(QUEUE_KEY);
-  } catch (e) {
-    logger.warn('Error flushing offline queue', e);
+function flushOfflineQueue() {
+  if ((typeof navigator !== 'undefined' && navigator.onLine === false) || !activeUser || !firestoreDb) {
+    return Promise.resolve();
   }
+  if (activeOfflineFlushPromise) return activeOfflineFlushPromise;
+
+  const myEpoch = syncEpoch;
+  let flushPromise;
+  flushPromise = (async () => {
+    try {
+      const rawQueue = localStorage.getItem(QUEUE_KEY);
+      if (!rawQueue) return;
+
+      const queue = JSON.parse(rawQueue);
+      if (!Array.isArray(queue) || queue.length === 0) return;
+
+      setSyncStatus('syncing');
+
+      const lastItem = queue[queue.length - 1];
+      if (lastItem && lastItem.serialized && myEpoch === syncEpoch) {
+        await uploadDraftToCloud(lastItem.serialized);
+      }
+
+      if (myEpoch === syncEpoch) {
+        localStorage.removeItem(QUEUE_KEY);
+      }
+    } catch (e) {
+      logger.warn('Error flushing offline queue', e);
+    }
+  })().finally(() => {
+    if (activeOfflineFlushPromise === flushPromise) {
+      activeOfflineFlushPromise = null;
+    }
+  });
+
+  activeOfflineFlushPromise = flushPromise;
+  return flushPromise;
 }
 
 function setSyncStatus(status) {

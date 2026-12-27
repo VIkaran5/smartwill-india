@@ -196,8 +196,17 @@ async function runInitAuthService() {
         let lastAuthUid = (currentUser && typeof currentUser.uid === 'string') ? currentUser.uid : null;
         firebaseAuth.onAuthStateChanged((user) => {
           const nextAuthUid = (user && typeof user.uid === 'string') ? user.uid : null;
-          if (lastAuthUid && lastAuthUid !== nextAuthUid) {
+          if ((lastAuthUid && lastAuthUid !== nextAuthUid) || !nextAuthUid) {
             invalidateDraftCacheAndPendingWrites();
+            if (cloudSyncModule && typeof cloudSyncModule.cancelPendingAndHeldCloudWrites === 'function') {
+              cloudSyncModule.cancelPendingAndHeldCloudWrites();
+            } else {
+              getCloudSync().then(m => {
+                if (typeof m.cancelPendingAndHeldCloudWrites === 'function') {
+                  m.cancelPendingAndHeldCloudWrites();
+                }
+              }).catch(() => {});
+            }
           }
           lastAuthUid = nextAuthUid;
           currentUser = user;

@@ -16,6 +16,44 @@ import { getState, updateState } from '../state/store.js';
 import { getAuthHeaders } from './payment.js';
 import { logger } from './logger.js';
 import { showToast } from '../ui/toast.js';
+import { flushAndAwaitCloudSync, acquireCloudSyncHold, awaitInFlightCloudWritesOnly } from './cloudSync.js';
+
+function clearLegalEvalRetryNotice() {
+  if (typeof document === 'undefined') return;
+  document.getElementById('legalEvalRetryNotice')?.remove();
+}
+
+function showLegalEvalRetryNotice(message) {
+  if (typeof document === 'undefined') return;
+  clearLegalEvalRetryNotice();
+  const host =
+    document.getElementById('stage4GoaInheritanceDeclarations') ||
+    document.getElementById('prePaymentEligibilityBanner') ||
+    document.getElementById('toastContainer') ||
+    document.body;
+  if (!host) return;
+  const notice = document.createElement('div');
+  notice.id = 'legalEvalRetryNotice';
+  notice.setAttribute('role', 'alert');
+  notice.className = 'p-3 mt-2 mb-2 text-sm';
+  notice.style.cssText = 'background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.45);border-radius:8px;color:#92400e;';
+  const textSpan = document.createElement('span');
+  textSpan.textContent = message || 'Your draft was still syncing during legal verification. Please retry.';
+  const retryBtn = document.createElement('button');
+  retryBtn.type = 'button';
+  retryBtn.id = 'retryLegalEvalBtn';
+  retryBtn.dataset.action = 'retry-legal-eval';
+  retryBtn.className = 'btn btn-outline btn-sm';
+  retryBtn.style.marginLeft = '10px';
+  retryBtn.textContent = 'Retry Verification';
+  retryBtn.addEventListener('click', () => {
+    clearLegalEvalRetryNotice();
+    evaluateWillLegalCompliance({ willData: getState(), force: true }).catch(() => {});
+  });
+  notice.appendChild(textSpan);
+  notice.appendChild(retryBtn);
+  host.appendChild(notice);
+}
 
 export const EVALUATION_LIFECYCLE = {
   IDLE: 'idle',
@@ -458,6 +496,7 @@ export async function evaluateWillLegalCompliance({ willData = null, orderId = n
 
   let thisPromise;
   thisPromise = (async () => {
+    let releaseCloudHold = null;
     try {
       let headers = {};
       try {
@@ -469,21 +508,43 @@ export async function evaluateWillLegalCompliance({ willData = null, orderId = n
       const apiBase = (typeof window !== 'undefined' && window.location && (window.location.protocol === 'capacitor:' || window.location.protocol === 'file:' || (window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())))
         ? 'https://www.smartwillindia.in' : '';
 
-      const response = await fetch(`${apiBase}/api/evaluate-legal`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...headers
-        },
-        body: JSON.stringify({
-          willId: targetWillId,
-          orderId,
-          willData: preparedWillData,
-          saveBeforeEvaluate: true
-        })
-      });
+      let response = null;
+      let responseData = {};
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await flushAndAwaitCloudSync({ timeoutMs: 15000 });
+        releaseCloudHold = acquireCloudSyncHold({ timeoutMs: 15000 });
+        await awaitInFlightCloudWritesOnly({ timeoutMs: 15000 });
 
-      const responseData = await response.json().catch(() => ({}));
+        response = await fetch(`${apiBase}/api/evaluate-legal`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...headers
+          },
+          body: JSON.stringify({
+            willId: targetWillId,
+            orderId,
+            willData: preparedWillData,
+            saveBeforeEvaluate: true
+          })
+        });
+
+        responseData = await response.json().catch(() => ({}));
+        const attemptCode = responseData.blockerCode || responseData.error || '';
+        const isConcurrent409 = response.status === 409 && attemptCode === 'ERR_CONCURRENT_WILL_MODIFICATION';
+        if (isConcurrent409 && attempt === 0) {
+          releaseCloudHold();
+          releaseCloudHold = null;
+          logger.warn('[Legal Compliance] Draft changed concurrently (409); re-syncing and retrying once.');
+          continue;
+        }
+        break;
+      }
+
+      if (releaseCloudHold) {
+        releaseCloudHold();
+        releaseCloudHold = null;
+      }
 
       if (!response.ok || !responseData.success) {
         const errCode = responseData.blockerCode || 'ERR_LEGAL_EVALUATION_FAILED';
@@ -513,6 +574,10 @@ export async function evaluateWillLegalCompliance({ willData = null, orderId = n
             }
           });
 
+          if (response.status === 409 && errCode === 'ERR_CONCURRENT_WILL_MODIFICATION') {
+            showLegalEvalRetryNotice('Your draft changed while legal verification was running. Click Retry Verification to check again.');
+          }
+
           if (typeof showToast === 'function') {
             showToast('error', 'Legal Verification Failed', errMsg);
           }
@@ -529,6 +594,7 @@ export async function evaluateWillLegalCompliance({ willData = null, orderId = n
         error.details = responseData.details;
         throw error;
       }
+      clearLegalEvalRetryNotice();
 
       // Validate required response contracts
       const contextToken = responseData.legalEvaluationContext;
@@ -681,6 +747,10 @@ export async function evaluateWillLegalCompliance({ willData = null, orderId = n
       }
       throw err;
     } finally {
+      if (releaseCloudHold) {
+        releaseCloudHold();
+        releaseCloudHold = null;
+      }
       if (activeInFlightPromise === thisPromise) {
         activeInFlightPromise = null;
         activeInFlightWillId = null;

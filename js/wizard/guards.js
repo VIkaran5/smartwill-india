@@ -967,10 +967,53 @@ export const STEP_GUARDS = {
       return { ok: false, code: GUARD_ERROR_CODES.ASSET_REQUIRED, field: 'assets' };
     }
 
+    const isGoaDraft = isGoaDraftExemptFromNonGoaSections(domainState);
+    const PRIMARY_TITLE_TYPES = new Set([
+      'REGISTERED_SALE_DEED',
+      'REGISTERED_PARTITION_DEED',
+      'FINAL_INVENTORY_DECREE',
+      'GOVERNMENT_GRANT',
+      'REGISTERED_GIFT_DEED'
+    ]);
+    const IMMOVABLE_ASSET_RE = /\b(property|plot|land|flat|house|orchard|apartment|villa|commercial\s+shop)\b/i;
+    const isStrictIsoDate = (v) => {
+      if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v.trim())) return false;
+      const [y, m, d] = v.trim().split('-').map(Number);
+      const dt = new Date(Date.UTC(y, m - 1, d));
+      return dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === m && dt.getUTCDate() === d;
+    };
+
     for (let i = 0; i < list.length; i++) {
       const result = validateAssetItem(list[i], i);
       if (!result.ok) {
         return result;
+      }
+      if (!isGoaDraft) {
+        const asset = list[i] || {};
+        const d = (asset.details && typeof asset.details === 'object' && !Array.isArray(asset.details)) ? asset.details : {};
+        const rawCombined = `${asset.type || ''} ${asset.desc || asset.description || ''}`;
+        const isPropLand = asset.type === 'Property / Land';
+        if (isPropLand || IMMOVABLE_ASSET_RE.test(rawCombined)) {
+          const titleDocType = d.titleDocType ?? asset.titleDocType;
+          const registrationNumber = d.registrationNumber ?? asset.registrationNumber;
+          const subRegistrarOffice = d.subRegistrarOffice ?? asset.subRegistrarOffice;
+          const registrationDate = d.registrationDate ?? asset.registrationDate;
+          const surveyNo = d.surveyNo ?? asset.surveyNo;
+          const missingFields = [];
+          if (!PRIMARY_TITLE_TYPES.has(titleDocType)) missingFields.push('titleDocType');
+          if (typeof registrationNumber !== 'string' || !registrationNumber.trim()) missingFields.push('registrationNumber');
+          if (typeof subRegistrarOffice !== 'string' || !subRegistrarOffice.trim()) missingFields.push('subRegistrarOffice');
+          if (!isStrictIsoDate(registrationDate)) missingFields.push('registrationDate');
+          if (isPropLand && (typeof surveyNo !== 'string' || !surveyNo.trim())) missingFields.push('surveyNo');
+          if (missingFields.length > 0) {
+            return {
+              ok: false,
+              code: 'ERR_INCOMPLETE_TITLE_PARTICULARS',
+              field: missingFields[0],
+              meta: { index: i, assetId: asset.id, missingFields }
+            };
+          }
+        }
       }
     }
 
