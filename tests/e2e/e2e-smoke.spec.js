@@ -80,6 +80,11 @@ test.describe('SmartWill India — Full End-to-End Smoke Test & PDF Generation',
     await page.locator('.asset-subfield[data-field="unitNo"]').first().fill('Flat 402');
     await page.locator('.asset-subfield[data-field="locality"]').first().fill('Royal Palms, Aundh');
     await page.locator('.asset-subfield[data-field="city"]').first().fill('Pune');
+    await page.locator('.asset-subfield[data-field="surveyNo"]').first().fill('Survey No. 42/A');
+    await page.locator('.asset-subfield[data-field="titleDocType"]').first().selectOption('REGISTERED_SALE_DEED');
+    await page.locator('.asset-subfield[data-field="registrationNumber"]').first().fill('DOC-2020-1234');
+    await page.locator('.asset-subfield[data-field="subRegistrarOffice"]').first().fill('SRO Haveli, Pune');
+    await page.locator('.asset-subfield[data-field="registrationDate"]').first().fill('2020-05-10');
     await page.locator('.asset-val').nth(1).fill('9500000');
 
     // Add 3rd asset: Mutual Funds / Stocks
@@ -168,6 +173,12 @@ test.describe('SmartWill India — Full End-to-End Smoke Test & PDF Generation',
     // Fill required Will execution date & place on Step 5
     await page.fill('#willExecutionDate', '2026-12-20');
     await page.fill('#willExecutionPlace', 'Mumbai, Maharashtra');
+
+    // Fill 2 attesting witnesses on Step 5
+    await page.fill('#witness1Name', 'Dr. Ashok Mehta');
+    await page.fill('#witness1Address', 'Road No 2, Aundh, Pune');
+    await page.fill('#witness2Name', 'Suresh Nambiar');
+    await page.fill('#witness2Address', 'MG Road, Camp, Pune');
 
     // Check Legal Confirmation Checkbox
     await page.check('#confirmCheckbox');

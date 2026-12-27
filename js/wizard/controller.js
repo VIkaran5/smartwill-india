@@ -278,6 +278,20 @@ export class WizardController {
       case GUARD_ERROR_CODES.DECLARATION_REQUIRED:
         message = t('toast.confirmDeclaration');
         break;
+      case 'ERR_INCOMPLETE_TITLE_PARTICULARS':
+        message = 'Please complete all required property title details (Survey/Khata No., Primary Title Document Type, Registration Number, Sub-Registrar Office, and Registration Date).';
+        break;
+      case 'ERR_WILL_EXECUTION_DATE_REQUIRED':
+      case 'ERR_WILL_EXECUTION_DATE_INVALID':
+      case 'ERR_WILL_EXECUTION_DATE_FUTURE':
+      case 'ERR_WILL_EXECUTION_UNDERAGE':
+      case 'ERR_INSUFFICIENT_WITNESSES':
+      case 'ERR_WITNESSES_MALFORMED':
+      case 'ERR_TESTATOR_AS_WITNESS':
+      case 'ERR_DUPLICATE_WITNESS':
+      case 'ERR_WITNESS_INCOMPETENT':
+        message = error.message || t('toast.mandatoryFields');
+        break;
     }
 
     showToast('warning', message, '');

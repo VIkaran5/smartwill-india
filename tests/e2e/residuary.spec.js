@@ -197,6 +197,10 @@ test.describe('SmartWill India — Residuary Estate Allocation UI', () => {
     });
     await page.fill('#willExecutionDate', '2026-12-20');
     await page.fill('#willExecutionPlace', 'Pune, Maharashtra');
+    await page.fill('#witness1Name', 'Dr. Ashok Mehta');
+    await page.fill('#witness1Address', 'Koregaon Park, Pune');
+    await page.fill('#witness2Name', 'Suresh Nambiar');
+    await page.fill('#witness2Address', 'Deccan Gymkhana, Pune');
     await page.check('#confirmCheckbox');
     await page.click('#nextBtn');
     await expect(page.locator('#step6')).toHaveClass(/active/);

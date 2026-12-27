@@ -211,6 +211,10 @@ describe('Preview Flow Blockers (Bugs 1, 2, and 3)', () => {
       const base = {
         declarationAccepted: true,
         executor: { name: 'Test Executor', relation: 'Brother' },
+        witnesses: [
+          { name: 'Dr. Ashok Mehta', address: 'Hyderabad' },
+          { name: 'Suresh Nambiar', address: 'Secunderabad' }
+        ],
         personal: {
           fullName: 'Test User',
           dob: '2000-06-15',

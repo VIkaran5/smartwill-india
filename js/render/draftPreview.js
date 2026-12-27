@@ -279,13 +279,14 @@ export function renderDraftContent(willData, lang = 'en') {
 
   const regionalBanner = renderDeferredRegionalBanner(lang);
 
+  const witnesses = Array.isArray(safeWillData.witnesses) ? safeWillData.witnesses : [];
   let draftHtml = '';
   if (lang === 'te') {
-    draftHtml = renderTeluguDraft(p, safeFullName, fullAddress, idStr, execName, execRel, altExecName, altExecRel, assets, beneficiaries, residuary, currentDate, execDetails, trustees);
+    draftHtml = renderTeluguDraft(p, safeFullName, fullAddress, idStr, execName, execRel, altExecName, altExecRel, assets, beneficiaries, residuary, currentDate, execDetails, trustees, witnesses);
   } else if (lang === 'hi') {
-    draftHtml = renderHindiDraft(p, safeFullName, fullAddress, idStr, execName, execRel, altExecName, altExecRel, assets, beneficiaries, residuary, currentDate, execDetails, trustees);
+    draftHtml = renderHindiDraft(p, safeFullName, fullAddress, idStr, execName, execRel, altExecName, altExecRel, assets, beneficiaries, residuary, currentDate, execDetails, trustees, witnesses);
   } else {
-    draftHtml = renderEnglishDraft(p, safeFullName, fullAddress, idStr, execName, execRel, altExecName, altExecRel, assets, beneficiaries, residuary, currentDate, execDetails, trustees);
+    draftHtml = renderEnglishDraft(p, safeFullName, fullAddress, idStr, execName, execRel, altExecName, altExecRel, assets, beneficiaries, residuary, currentDate, execDetails, trustees, witnesses);
   }
 
   return regionalBanner + draftHtml;
@@ -294,7 +295,7 @@ export function renderDraftContent(willData, lang = 'en') {
 /**
  * 🇬🇧 English Legal Draft Template (Indian Succession Act, 1925)
  */
-function renderEnglishDraft(p, safeFullName, fullAddress, idStr, execName, execRel, altExecName, altExecRel, assets, beneficiaries, residuary, currentDate, execDetails = {}, trustees = {}) {
+function renderEnglishDraft(p, safeFullName, fullAddress, idStr, execName, execRel, altExecName, altExecRel, assets, beneficiaries, residuary, currentDate, execDetails = {}, trustees = {}, witnesses = []) {
   const executionPlace = escapeHTML((p.willExecutionPlace || p.executionPlace || p.addressCity || '').trim()) || '[Place Not Specified]';
 
   // Dynamic Family & Beneficiary Analysis
@@ -714,18 +715,18 @@ function renderEnglishDraft(p, safeFullName, fullAddress, idStr, execName, execR
             <div class="witness-card" style="padding: 6pt 8pt; font-size: 8pt; ">
               <h5 class="witness-title" style="margin-bottom: 2pt; font-size: 8.5pt;">WITNESS 1</h5>
               <p>Signature: ________________________________</p>
-              <p>Full Name: ________________________________</p>
+              <p>Full Name: ${escapeHTML((witnesses[0]?.name || '').trim()) || '________________________________'}</p>
               <p>Father's / Spouse's Name: ___________________</p>
-              <p>Permanent Address: ________________________</p>
+              <p>Permanent Address: ${escapeHTML((witnesses[0]?.address || '').trim()) || '________________________'}</p>
               <p>Phone / Aadhaar / PAN: ____________________</p>
               <p>Date: ________________________</p>
             </div>
             <div class="witness-card" style="padding: 6pt 8pt; font-size: 8pt; ">
               <h5 class="witness-title" style="margin-bottom: 2pt; font-size: 8.5pt;">WITNESS 2</h5>
               <p>Signature: ________________________________</p>
-              <p>Full Name: ________________________________</p>
+              <p>Full Name: ${escapeHTML((witnesses[1]?.name || '').trim()) || '________________________________'}</p>
               <p>Father's / Spouse's Name: ___________________</p>
-              <p>Permanent Address: ________________________</p>
+              <p>Permanent Address: ${escapeHTML((witnesses[1]?.address || '').trim()) || '________________________'}</p>
               <p>Phone / Aadhaar / PAN: ____________________</p>
               <p>Date: ________________________</p>
             </div>
@@ -738,7 +739,7 @@ function renderEnglishDraft(p, safeFullName, fullAddress, idStr, execName, execR
   return html;
 }
 
-function renderTeluguDraft(p, safeFullName, fullAddress, idStr, execName, execRel, altExecName, altExecRel, assets, beneficiaries, residuary, currentDate, execDetails = {}, trustees = {}) {
+function renderTeluguDraft(p, safeFullName, fullAddress, idStr, execName, execRel, altExecName, altExecRel, assets, beneficiaries, residuary, currentDate, execDetails = {}, trustees = {}, witnesses = []) {
   const executionPlace = escapeHTML((p.willExecutionPlace || p.executionPlace || p.addressCity || '').trim()) || '[నగరం పేర్కొనబడలేదు]';
   const resolvedResiduary = resolveExplicitResiduaryAllocations(residuary, beneficiaries);
   const declaredReligion = (p.religion || '').trim();
@@ -960,18 +961,18 @@ function renderTeluguDraft(p, safeFullName, fullAddress, idStr, execName, execRe
           <div class="witness-card">
             <h5 class="witness-title">సాక్షి 1 (WITNESS 1)</h5>
             <p>సంతకం: ________________________________</p>
-            <p>పూర్తి పేరు: _______________________________</p>
+            <p>పూర్తి పేరు: ${escapeHTML((witnesses[0]?.name || '').trim()) || '_______________________________'}</p>
             <p>తండ్రి / భర్త పేరు: ___________________________</p>
-            <p>పూర్తి చిరునామా: ____________________________</p>
+            <p>పూర్తి చిరునామా: ${escapeHTML((witnesses[0]?.address || '').trim()) || '____________________________'}</p>
             <p>ఫోన్ / ఆధార్ / పాన్: ________________________</p>
             <p>తేది: ____________________________________</p>
           </div>
           <div class="witness-card">
             <h5 class="witness-title">సాక్షి 2 (WITNESS 2)</h5>
             <p>సంతకం: ________________________________</p>
-            <p>పూర్తి పేరు: _______________________________</p>
+            <p>పూర్తి పేరు: ${escapeHTML((witnesses[1]?.name || '').trim()) || '_______________________________'}</p>
             <p>తండ్రి / భర్త పేరు: ___________________________</p>
-            <p>పూర్తి చిరునామా: ____________________________</p>
+            <p>పూర్తి చిరునామా: ${escapeHTML((witnesses[1]?.address || '').trim()) || '____________________________'}</p>
             <p>ఫోన్ / ఆధార్ / పాన్: ________________________</p>
             <p>తేది: ____________________________________</p>
           </div>
@@ -993,7 +994,7 @@ function renderTeluguDraft(p, safeFullName, fullAddress, idStr, execName, execRe
   return html;
 }
 
-function renderHindiDraft(p, safeFullName, fullAddress, idStr, execName, execRel, altExecName, altExecRel, assets, beneficiaries, residuary, currentDate, execDetails = {}, trustees = {}) {
+function renderHindiDraft(p, safeFullName, fullAddress, idStr, execName, execRel, altExecName, altExecRel, assets, beneficiaries, residuary, currentDate, execDetails = {}, trustees = {}, witnesses = []) {
   const executionPlace = escapeHTML((p.willExecutionPlace || p.executionPlace || p.addressCity || '').trim()) || '[निष्पादन स्थान निर्दिष्ट नहीं]';
   const resolvedResiduary = resolveExplicitResiduaryAllocations(residuary, beneficiaries);
   const declaredReligion = (p.religion || '').trim();
@@ -1216,18 +1217,18 @@ function renderHindiDraft(p, safeFullName, fullAddress, idStr, execName, execRel
           <div class="witness-card">
             <h5 class="witness-title">गवाह 1 (WITNESS 1)</h5>
             <p>हस्ताक्षर: ________________________________</p>
-            <p>पूरा नाम: _______________________________</p>
+            <p>पूरा नाम: ${escapeHTML((witnesses[0]?.name || '').trim()) || '_______________________________'}</p>
             <p>पिता / पति का नाम: ________________________</p>
-            <p>स्थाई पता: _______________________________</p>
+            <p>स्थाई पता: ${escapeHTML((witnesses[0]?.address || '').trim()) || '_______________________________'}</p>
             <p>फोन / आधार / पैन: ________________________</p>
             <p>दिनांक: ___________________________________</p>
           </div>
           <div class="witness-card">
             <h5 class="witness-title">गवाह 2 (WITNESS 2)</h5>
             <p>हस्ताक्षर: ________________________________</p>
-            <p>पूरा नाम: _______________________________</p>
+            <p>पूरा नाम: ${escapeHTML((witnesses[1]?.name || '').trim()) || '_______________________________'}</p>
             <p>पिता / पति का नाम: ________________________</p>
-            <p>स्थाई पता: _______________________________</p>
+            <p>स्थाई पता: ${escapeHTML((witnesses[1]?.address || '').trim()) || '_______________________________'}</p>
             <p>फोन / आधार / पैन: ________________________</p>
             <p>दिनांक: ___________________________________</p>
           </div>

@@ -43,6 +43,7 @@ const defaultState = {
     { id: 1, name: '', relation: 'Spouse', phone: '', idType: '', idDigits: '' }
   ],
   executor: { name: '', relation: '', fatherName: '', address: '', age: '', alternateName: '', alternateRelation: '', altFatherName: '', altAddress: '', altAge: '' },
+  witnesses: [],
   residuary: { allocations: [] },
   trustees: { primaryName: '', alternateName: '' },
   legalEvaluation: null,
@@ -150,6 +151,7 @@ function applyLoadedDraft(saved, source = 'local', provenanceOverride = null) {
     ...(resolvedVer > 0 ? { draftVersion: resolvedVer } : {}),
     personal: { ...defaultState.personal, ...(migrated.personal || {}) },
     executor: { ...defaultState.executor, ...(migrated.executor || {}) },
+    witnesses: Array.isArray(migrated.witnesses) ? migrated.witnesses : [],
     residuary: (migrated.residuary && typeof migrated.residuary === 'object' && Array.isArray(migrated.residuary.allocations))
       ? { allocations: migrated.residuary.allocations }
       : { allocations: [] },
@@ -244,6 +246,7 @@ export function isStatePristineDefault(candidate) {
     return false;
   }
   if (typeof candidate.executor?.name === 'string' && candidate.executor.name.trim() !== '') return false;
+  if (Array.isArray(candidate.witnesses) && candidate.witnesses.some(w => w && typeof w.name === 'string' && w.name.trim() !== '')) return false;
   if (Array.isArray(candidate.residuary?.allocations) && candidate.residuary.allocations.length > 0) return false;
   if (typeof candidate.trustees?.primaryName === 'string' && candidate.trustees.primaryName.trim() !== '') return false;
   if (typeof candidate.trustees?.alternateName === 'string' && candidate.trustees.alternateName.trim() !== '') return false;

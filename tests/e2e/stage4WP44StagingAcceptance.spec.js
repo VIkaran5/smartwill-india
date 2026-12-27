@@ -213,6 +213,11 @@ test.describe('SmartWill India — Stage 4 WP4.4 Staging Acceptance Suite', () =
       await unitNo.fill('House No. 124');
       await page.locator('.asset-subfield[data-field="locality"]').first().fill('Fontainhas');
       await page.locator('.asset-subfield[data-field="city"]').first().fill('Panaji');
+      await page.locator('.asset-subfield[data-field="surveyNo"]').first().fill('Survey No. 124/1');
+      await page.locator('.asset-subfield[data-field="titleDocType"]').first().selectOption('REGISTERED_SALE_DEED');
+      await page.locator('.asset-subfield[data-field="registrationNumber"]').first().fill('GOA-1998-0124');
+      await page.locator('.asset-subfield[data-field="subRegistrarOffice"]').first().fill('Ilhas Sub-Registrar, Panaji');
+      await page.locator('.asset-subfield[data-field="registrationDate"]').first().fill('1998-04-15');
     }
     await page.locator('.asset-val').first().fill('15000000');
 
@@ -269,6 +274,12 @@ test.describe('SmartWill India — Stage 4 WP4.4 Staging Acceptance Suite', () =
     // Fill required Will execution date & place on Step 5
     await page.fill('#willExecutionDate', '2026-12-20');
     await page.fill('#willExecutionPlace', 'Mumbai, Maharashtra');
+
+    // Fill 2 attesting witnesses on Step 5
+    await page.fill('#witness1Name', 'Dr. Ashok Mehta');
+    await page.fill('#witness1Address', 'Altinho, Panaji, Goa');
+    await page.fill('#witness2Name', 'Suresh Nambiar');
+    await page.fill('#witness2Address', 'Campal, Panaji, Goa');
 
     // Check legal confirmation
     await page.check('#confirmCheckbox');

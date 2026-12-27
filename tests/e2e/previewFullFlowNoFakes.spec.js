@@ -66,14 +66,18 @@ test.describe('Preview Full Flow Blockers (Real Screens, No Faked Legal Answers)
     await page.locator('#roiStep5AckSection #roiSelfDeclConfirmCheckbox').check();
     await expect(page.locator('#roiStep5AckSection #roiSelfDeclConfirmCheckbox')).toBeChecked();
 
-    // Verify en / te / hi labels render properly on Step 5
+    // Verify en / te / hi labels render properly on Step 5 (execution details + witnesses)
+    await expect(page.locator('#witnessesDetailsBox')).toBeVisible();
     await page.locator('button[data-lang="te"], .lang-btn[data-lang="te"]').first().click();
     await expect(page.locator('[data-i18n="form.executionDetailsTitle"]')).toContainText('విల్ అమలు');
+    await expect(page.locator('[data-i18n="form.witnessesTitle"]')).toContainText('సాక్షులు');
 
     await page.locator('button[data-lang="hi"], .lang-btn[data-lang="hi"]').first().click();
     await expect(page.locator('[data-i18n="form.executionDetailsTitle"]')).toContainText('वसीयत निष्पादन');
+    await expect(page.locator('[data-i18n="form.witnessesTitle"]')).toContainText('गवाह');
 
     await page.locator('button[data-lang="en"], .lang-btn[data-lang="en"]').first().click();
     await expect(page.locator('[data-i18n="form.executionDetailsTitle"]')).toContainText('Will Execution Date & Place');
+    await expect(page.locator('[data-i18n="form.witnessesTitle"]')).toContainText('Attesting Witnesses');
   });
 });

@@ -4,6 +4,7 @@ import { isValidEmailFormat, getEmailTypoWarning, isValidIndianPhone, isValidInd
 import { findCountry, validatePhone, cleanLocalPhone } from '../utils/countries.js';
 import { isGoaDraftExemptFromNonGoaSections } from '../stage4/goaPersonalMetadata.js';
 import { validateWillExecutionDetails } from '../legal/roiSelfDeclaration.js';
+import { validateWitnesses } from '../legal/v1Support.js';
 
 export const GUARD_ERROR_CODES = {
   MANDATORY_FIELDS_MISSING: 'MANDATORY_FIELDS_MISSING',
@@ -1117,6 +1118,18 @@ export const STEP_GUARDS = {
     const execCheck = validateWillExecutionDetails(domainState.personal || domainState.testator || {});
     if (!execCheck.ok) {
       return { ok: false, code: execCheck.code, field: execCheck.field, message: execCheck.message };
+    }
+    if (!isGoaDraftExemptFromNonGoaSections(domainState)) {
+      const testatorName = (domainState.personal || domainState.testator || {}).fullName || '';
+      const witnessCheck = validateWitnesses(domainState.witnesses, testatorName);
+      if (!witnessCheck.ok) {
+        return {
+          ok: false,
+          code: witnessCheck.code,
+          field: witnessCheck.field,
+          message: witnessCheck.message
+        };
+      }
     }
     return { ok: true };
   },

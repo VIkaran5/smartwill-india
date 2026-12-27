@@ -272,6 +272,19 @@ export function renderSummary() {
     `;
   }
 
+  const witnesses = Array.isArray(state.witnesses) ? state.witnesses : [];
+  const namedWitnesses = witnesses.filter((w) => w && typeof w.name === 'string' && w.name.trim());
+  if (namedWitnesses.length > 0) {
+    html += `
+    <div class="summary-section">
+      <h4>${t('summary.witnesses') || '✍️ Attesting Witnesses'} (${namedWitnesses.length})</h4>
+      <ul>
+        ${namedWitnesses.map((w, idx) => `<li><strong>#${idx + 1}:</strong> ${escapeHTML(w.name.trim())}${w.address && w.address.trim() ? ` — ${escapeHTML(w.address.trim())}` : ''}</li>`).join('')}
+      </ul>
+    </div>
+    `;
+  }
+
   container.innerHTML = html;
   updateTestamentaryTrusteeSection(state);
 }

@@ -933,46 +933,55 @@ export function buildEnglishWillBlockTree(willData = {}, doc, config) {
   executionChildren.push(new TextBlock(witPreamble, { fontSize: 7.8, lineHeight: 3.6, spacingAfter: 4 }));
 
   // Side-by-Side Dual Witness Signature Boxes
+  const rawWitnesses = Array.isArray(willData.witnesses) ? willData.witnesses : [];
   const witnessBoxesBlock = new CustomRenderBlock(
     (guardedDoc, x, y, width) => {
       const boxW = (width - 6) / 2; // ~86mm
-      const boxH = 32;
+      const boxH = 39;
 
       guardedDoc.setDrawColor(148, 163, 184);
       guardedDoc.rect(x, y, boxW, boxH);
       guardedDoc.rect(x + boxW + 6, y, boxW, boxH);
 
-      // Witness 1
-      guardedDoc.setFont("helvetica", "bold");
-      guardedDoc.setFontSize(8.0);
-      guardedDoc.setTextColor(133, 93, 20);
-      guardedDoc.text("WITNESS 1", x + 4, y + 4.5);
+      const drawWitnessBox = (label, witness, bx) => {
+        const wName = witness && typeof witness.name === 'string' ? witness.name.trim() : '';
+        const wAddr = witness && typeof witness.address === 'string' ? witness.address.trim() : '';
 
-      guardedDoc.setFont("helvetica", "normal");
-      guardedDoc.setFontSize(7.2);
-      guardedDoc.setTextColor(15, 23, 42);
-      guardedDoc.text("Signature: ____________________________________", x + 4, y + 10);
-      guardedDoc.text("Full Name: ___________________________________", x + 4, y + 15);
-      guardedDoc.text("S/o, D/o, W/o: ________________________________", x + 4, y + 20);
-      guardedDoc.text("Residential Address: __________________________", x + 4, y + 25);
-      guardedDoc.text("City / State / PIN: ____________________________", x + 4, y + 30);
+        guardedDoc.setFont("helvetica", "bold");
+        guardedDoc.setFontSize(8.0);
+        guardedDoc.setTextColor(133, 93, 20);
+        guardedDoc.text(label, bx + 4, y + 4.5);
 
-      // Witness 2
-      guardedDoc.setFont("helvetica", "bold");
-      guardedDoc.setFontSize(8.0);
-      guardedDoc.setTextColor(133, 93, 20);
-      guardedDoc.text("WITNESS 2", x + boxW + 10, y + 4.5);
+        guardedDoc.setFont("helvetica", "normal");
+        guardedDoc.setFontSize(7.2);
+        guardedDoc.setTextColor(15, 23, 42);
+        guardedDoc.text("Signature: ____________________________________", bx + 4, y + 10);
 
-      guardedDoc.setFont("helvetica", "normal");
-      guardedDoc.setFontSize(7.2);
-      guardedDoc.setTextColor(15, 23, 42);
-      guardedDoc.text("Signature: ____________________________________", x + boxW + 10, y + 10);
-      guardedDoc.text("Full Name: ___________________________________", x + boxW + 10, y + 15);
-      guardedDoc.text("S/o, D/o, W/o: ________________________________", x + boxW + 10, y + 20);
-      guardedDoc.text("Residential Address: __________________________", x + boxW + 10, y + 25);
-      guardedDoc.text("City / State / PIN: ____________________________", x + boxW + 10, y + 30);
+        const maxTextW = boxW - 8;
+        const nameLine = wName ? `Full Name: ${wName}` : "Full Name: ___________________________________";
+        const nameLines = guardedDoc.splitTextToSize(nameLine, maxTextW);
+        guardedDoc.text(nameLines[0], bx + 4, y + 15);
+        if (nameLines.length > 1) {
+          guardedDoc.text(nameLines.slice(1).join(' '), bx + 4, y + 18.2);
+        }
+
+        guardedDoc.text("S/o, D/o, W/o: ________________________________", bx + 4, y + 22);
+
+        const addrLine = wAddr
+          ? `Residential Address: ${wAddr}`
+          : "Residential Address: __________________________";
+        const addrLines = guardedDoc.splitTextToSize(addrLine, maxTextW);
+        guardedDoc.text(addrLines[0], bx + 4, y + 27);
+        if (addrLines.length > 1) {
+          guardedDoc.text(addrLines.slice(1, 2)[0], bx + 4, y + 30.5);
+        }
+        guardedDoc.text("City / State / PIN: ____________________________", bx + 4, y + 35.5);
+      };
+
+      drawWitnessBox("WITNESS 1", rawWitnesses[0], x);
+      drawWitnessBox("WITNESS 2", rawWitnesses[1], x + boxW + 6);
     },
-    33,
+    40,
     { spacingAfter: 0 }
   );
   executionChildren.push(witnessBoxesBlock);

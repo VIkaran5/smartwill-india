@@ -1355,7 +1355,20 @@ describe('Wizard Step Validation Guards (Pure Logic)', () => {
       const result = STEP_GUARDS.ASSETS({
         assets: [
           { id: 1, type: 'Bank Account / FD', details: { bankName: 'HDFC Bank', last4: '4589' }, value: '500000' },
-          { id: 2, type: 'Property / Land', details: { propType: 'Residential Flat / Apartment', locality: 'Banjara Hills', city: 'Hyderabad' } }
+          {
+            id: 2,
+            type: 'Property / Land',
+            details: {
+              propType: 'Residential Flat / Apartment',
+              locality: 'Banjara Hills',
+              city: 'Hyderabad',
+              surveyNo: 'Survey No. 42/A',
+              titleDocType: 'REGISTERED_SALE_DEED',
+              registrationNumber: 'DOC-2020-1234',
+              subRegistrarOffice: 'SRO Banjara Hills',
+              registrationDate: '2020-05-10'
+            }
+          }
         ]
       });
       expect(result.ok).toBe(true);
@@ -1443,7 +1456,11 @@ describe('Wizard Step Validation Guards (Pure Logic)', () => {
       const result = STEP_GUARDS.EXECUTOR({
         declarationAccepted: true,
         personal: { willExecutionDate: '2026-12-20' },
-        executor: { name: 'Suresh Sharma', relation: 'Brother' }
+        executor: { name: 'Suresh Sharma', relation: 'Brother' },
+        witnesses: [
+          { name: 'Dr. Ashok Mehta', address: 'Hyderabad' },
+          { name: 'Suresh Nambiar', address: 'Secunderabad' }
+        ]
       });
       expect(result.ok).toBe(true);
     });
@@ -1451,7 +1468,11 @@ describe('Wizard Step Validation Guards (Pure Logic)', () => {
     it('should pass when executor is omitted (optional) and declaration is accepted', () => {
       const result = STEP_GUARDS.EXECUTOR({
         declarationAccepted: true,
-        personal: { willExecutionDate: '2026-12-20' }
+        personal: { willExecutionDate: '2026-12-20' },
+        witnesses: [
+          { name: 'Dr. Ashok Mehta', address: 'Hyderabad' },
+          { name: 'Suresh Nambiar', address: 'Secunderabad' }
+        ]
       });
       expect(result.ok).toBe(true);
     });

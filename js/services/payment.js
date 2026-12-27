@@ -10,6 +10,22 @@ import { WILL_PRICE_INR } from '../config/constants.js';
 import { trackBeginCheckout } from './analytics.js';
 import { initAuthService } from './auth.js';
 import { assessCheckoutEligibility, derivePaidOrderStatus, buildSupportMailto } from './checkoutEligibility.js';
+import { getV1UnsupportedReasons } from '../legal/v1Support.js';
+
+function buildV1UnsupportedAssessment(reasons, willId) {
+  return {
+    eligibleForCheckout: false,
+    title: reasons[0]?.title || 'Not Supported in v1',
+    message: reasons.map((r) => r.message).join(' '),
+    actionHint: 'You have not been charged. This Will type is not yet supported for automated checkout in SmartWill v1.',
+    blockerCode: reasons[0]?.code || 'ERR_V1_UNSUPPORTED',
+    blockers: reasons.map((r) => `${r.code}: ${r.message}`),
+    supportMailto: buildSupportMailto({
+      willId,
+      blockerCode: reasons[0]?.code || 'ERR_V1_UNSUPPORTED'
+    })
+  };
+}
 
 let legalComplianceModule = null;
 async function getLegalComplianceService() {
@@ -246,6 +262,19 @@ export async function syncStep6EligibilityUI({ runServerCheck = false, force = f
     (uid ? `will-${uid}` : null);
   const preBanner = document.getElementById('prePaymentEligibilityBanner');
 
+  const v1Reasons = getV1UnsupportedReasons(state);
+  if (v1Reasons.length > 0) {
+    const v1Assessment = buildV1UnsupportedAssessment(v1Reasons, currentWillId);
+    lastPrePaymentAssessment = v1Assessment;
+    renderEligibilityBannerElement(preBanner, {
+      assessment: v1Assessment,
+      willId: currentWillId,
+      isPostPayment: false
+    });
+    lockPayNowForBlockedEligibility(v1Assessment);
+    return v1Assessment;
+  }
+
   let lc = null;
   try {
     lc = await getLegalComplianceService();
@@ -400,6 +429,20 @@ export function initPaymentService() {
         (typeof localStorage !== 'undefined' ? localStorage.getItem('sw_current_will_id') : null) ||
         (uid ? ('will-' + uid) : null);
       const preBanner = document.getElementById('prePaymentEligibilityBanner');
+
+      const v1Reasons = getV1UnsupportedReasons(state);
+      if (v1Reasons.length > 0) {
+        const v1Assessment = buildV1UnsupportedAssessment(v1Reasons, fallbackWillId);
+        activeOrderSession = null;
+        renderEligibilityBannerElement(preBanner, {
+          assessment: v1Assessment,
+          willId: fallbackWillId,
+          isPostPayment: false
+        });
+        lockPayNowForBlockedEligibility(v1Assessment);
+        showToast('error', v1Assessment.title, v1Assessment.message);
+        return;
+      }
 
       // Work Package A: Authoritative fail-closed legal + release eligibility gate BEFORE /api/create-order.
       payNowBtn.innerHTML = `<i data-lucide="loader-2" class="spin"></i> Verifying Legal Eligibility...`;

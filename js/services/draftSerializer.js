@@ -196,6 +196,11 @@ export function serializeDraft(state) {
       cleanPersonal[triggerKey] = rawPersonal[triggerKey];
     }
   }
+  for (const marriageBoolKey of ['isSpecialMarriageAct', 'civilMarriage']) {
+    if (typeof rawPersonal[marriageBoolKey] === 'boolean') {
+      cleanPersonal[marriageBoolKey] = rawPersonal[marriageBoolKey];
+    }
+  }
   for (const evKey of PERSONAL_EVIDENCE_OBJECT_KEYS) {
     if (rawPersonal[evKey] === null) {
       cleanPersonal[evKey] = null;

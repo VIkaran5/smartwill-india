@@ -4,6 +4,14 @@
 import { getState, updateState } from '../state/store.js';
 import { escapeHTML } from '../utils/sanitizer.js';
 import { formatIndianRupeeWords } from '../utils/formatters.js';
+import { detectPresidencyCityInAssets } from '../legal/v1Support.js';
+
+function updateStep2PresidencyNotice(assets = getState()?.assets) {
+  if (typeof document === 'undefined') return;
+  const noticeEl = document.getElementById('step2PresidencyCityNotice');
+  if (!noticeEl) return;
+  noticeEl.classList.toggle('hidden', !detectPresidencyCityInAssets(assets).detected);
+}
 
 export function getCurrentLang() {
   const state = getState();
@@ -713,6 +721,7 @@ export function renderAssets() {
   });
 
   bindAssetRowEvents();
+  updateStep2PresidencyNotice(getState()?.assets);
 }
 
 function bindAssetRowEvents() {
@@ -753,6 +762,7 @@ function bindAssetRowEvents() {
       if (previewText && targetAsset) {
         previewText.textContent = targetAsset.desc || curT.fillDetailsAbove;
       }
+      updateStep2PresidencyNotice(assets);
     });
   });
 
@@ -830,6 +840,7 @@ function bindSubfieldEvents(container, id) {
       if (previewText && targetAsset) {
         previewText.textContent = targetAsset.desc || curT.fillDetailsAbove;
       }
+      updateStep2PresidencyNotice(assets);
     };
 
     input.addEventListener('input', handler);

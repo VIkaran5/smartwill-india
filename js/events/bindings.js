@@ -21,6 +21,72 @@ import { cleanLocalPhone, validatePhone } from '../utils/countries.js';
 import { validateGoaPersonalMetadata, initGoaPersonalMetadata, syncRoiSelfDeclarationUiFromState, syncRoiStep5AcknowledgementUiFromState } from '../stage4/goaPersonalMetadata.js';
 import { validateInheritanceDeclarations } from '../stage4/goaInheritanceDeclarations.js';
 import { evaluateWillLegalCompliance, markEvaluationStale } from '../services/legalCompliance.js';
+import { validateWitnesses, findBeneficiaryWitnessWarnings, detectPresidencyCitySignal } from '../legal/v1Support.js';
+
+function updateEarlyV1Notices(state = getState()) {
+  const relEl = document.getElementById('religion');
+  const muslimNote = document.getElementById('muslimLawNote');
+  if (muslimNote) {
+    const relVal = relEl ? relEl.value : (state?.personal?.religion || '');
+    muslimNote.classList.toggle('hidden', relVal !== 'Muslim');
+  }
+
+  const smaEl = document.getElementById('isSpecialMarriageAct');
+  const smaNotice = document.getElementById('smaUnsupportedNotice');
+  if (smaNotice) {
+    const p = state?.personal || {};
+    const isSma = smaEl
+      ? smaEl.value === 'YES'
+      : (p.isSpecialMarriageAct === true || p.civilMarriage === true);
+    smaNotice.classList.toggle('hidden', !isSma);
+  }
+
+  const cityEl = document.getElementById('addressCity');
+  const cityNotice = document.getElementById('presidencyCityNotice');
+  if (cityNotice) {
+    const cityVal = cityEl ? cityEl.value : (state?.personal?.addressCity || '');
+    cityNotice.classList.toggle('hidden', !detectPresidencyCitySignal(cityVal).detected);
+  }
+
+  const execPlaceEl = document.getElementById('willExecutionPlace');
+  const execNotice = document.getElementById('willExecutionPresidencyNotice');
+  if (execNotice) {
+    const execVal = execPlaceEl ? execPlaceEl.value : (state?.personal?.willExecutionPlace || '');
+    execNotice.classList.toggle('hidden', !detectPresidencyCitySignal(execVal).detected);
+  }
+}
+
+function updateWitnessValidationNotice(state = getState(), { forceShowError = false } = {}) {
+  const warnEl = document.getElementById('witnessBeneficiaryWarnMsg');
+  const errEl = document.getElementById('witnessValidationMsg');
+  const witnesses = Array.isArray(state?.witnesses) ? state.witnesses : [];
+  if (warnEl) {
+    const benWarnings = findBeneficiaryWitnessWarnings(witnesses, state?.beneficiaries);
+    if (benWarnings.length > 0) {
+      warnEl.textContent = benWarnings.join(' ');
+      warnEl.classList.remove('hidden');
+    } else {
+      warnEl.textContent = '';
+      warnEl.classList.add('hidden');
+    }
+  }
+  if (errEl) {
+    const hasAnyInput = witnesses.some((w) => w && typeof w.name === 'string' && w.name.trim());
+    if (!forceShowError && !hasAnyInput) {
+      errEl.textContent = '';
+      errEl.classList.add('hidden');
+      return;
+    }
+    const res = validateWitnesses(witnesses, state?.personal?.fullName || '');
+    if (res.ok) {
+      errEl.textContent = '';
+      errEl.classList.add('hidden');
+    } else {
+      errEl.textContent = res.message || '';
+      errEl.classList.remove('hidden');
+    }
+  }
+}
 
 export function bindEvents() {
   initI18n();
@@ -37,6 +103,8 @@ export function bindEvents() {
     if (e?.detail?.step === 5) {
       updateTestamentaryTrusteeSection(getState());
       syncRoiStep5AcknowledgementUiFromState(getState());
+      updateWitnessValidationNotice(getState());
+      updateEarlyV1Notices(getState());
     }
   });
 
@@ -104,20 +172,31 @@ export function bindEvents() {
   });
 
   const religionEl = document.getElementById('religion');
-  const updateReligionNotice = () => {
-    const note = document.getElementById('muslimLawNote');
-    if (note && religionEl) {
-      if (religionEl.value === 'Muslim') {
-        note.classList.remove('hidden');
-      } else {
-        note.classList.add('hidden');
-      }
-    }
-  };
   if (religionEl) {
-    religionEl.addEventListener('change', updateReligionNotice);
-    updateReligionNotice();
+    religionEl.addEventListener('change', () => updateEarlyV1Notices());
   }
+
+  const smaEl = document.getElementById('isSpecialMarriageAct');
+  if (smaEl) {
+    smaEl.addEventListener('change', () => {
+      markEvaluationStale();
+      const val = smaEl.value;
+      const personalPatch = val === 'YES'
+        ? { isSpecialMarriageAct: true, civilMarriage: true }
+        : (val === 'NO'
+            ? { isSpecialMarriageAct: false, civilMarriage: false }
+            : { isSpecialMarriageAct: undefined, civilMarriage: undefined });
+      updateState({ personal: personalPatch });
+      updateEarlyV1Notices();
+    });
+  }
+
+  const addressCityEl = document.getElementById('addressCity');
+  if (addressCityEl) {
+    addressCityEl.addEventListener('input', () => updateEarlyV1Notices());
+    addressCityEl.addEventListener('change', () => updateEarlyV1Notices());
+  }
+  updateEarlyV1Notices();
 
   const countryCodeEl = document.getElementById('countryCode');
   if (countryCodeEl) {
@@ -182,6 +261,34 @@ export function bindEvents() {
         markEvaluationStale();
         const val = el.value.trim();
         updateState({ personal: { [id]: val } });
+        updateEarlyV1Notices();
+        renderSummary();
+      };
+      el.addEventListener('input', handler);
+      el.addEventListener('change', handler);
+    }
+  });
+
+  ['witness1Name', 'witness1Address', 'witness2Name', 'witness2Address'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) {
+      const handler = () => {
+        markEvaluationStale();
+        const cur = getState();
+        const prev = Array.isArray(cur.witnesses) ? cur.witnesses : [];
+        const w1 = {
+          ...(prev[0] && typeof prev[0] === 'object' ? prev[0] : {}),
+          name: document.getElementById('witness1Name')?.value?.trim() || '',
+          address: document.getElementById('witness1Address')?.value?.trim() || ''
+        };
+        const w2 = {
+          ...(prev[1] && typeof prev[1] === 'object' ? prev[1] : {}),
+          name: document.getElementById('witness2Name')?.value?.trim() || '',
+          address: document.getElementById('witness2Address')?.value?.trim() || ''
+        };
+        const witnesses = [w1, w2];
+        updateState({ witnesses });
+        updateWitnessValidationNotice(getState());
         renderSummary();
       };
       el.addEventListener('input', handler);
@@ -506,6 +613,10 @@ export function saveCurrentStepInputs() {
     const countryCode = document.getElementById('countryCode')?.value || '+91';
     const localPhone = document.getElementById('phone')?.value?.trim() || '';
     const fullPhone = localPhone ? `${countryCode} ${localPhone}` : '';
+    const smaVal = document.getElementById('isSpecialMarriageAct')?.value || '';
+    const smaPatch = smaVal === 'YES'
+      ? { isSpecialMarriageAct: true, civilMarriage: true }
+      : (smaVal === 'NO' ? { isSpecialMarriageAct: false, civilMarriage: false } : {});
 
     updateState({
       personal: {
@@ -530,7 +641,8 @@ export function saveCurrentStepInputs() {
         occupation: document.getElementById('stage4Occupation')?.value?.trim() || state.personal?.occupation || '',
         maritalStatus: document.getElementById('stage4MaritalStatus')?.value || state.personal?.maritalStatus || '',
         age: state.personal?.age ?? '',
-        pincodeStatus: document.getElementById('addressPincode')?.dataset?.status || ''
+        pincodeStatus: document.getElementById('addressPincode')?.dataset?.status || '',
+        ...smaPatch
       }
     });
   }
@@ -561,6 +673,27 @@ export function saveCurrentStepInputs() {
     }
     if (confirmEl) {
       updateObj.declarationAccepted = Boolean(confirmEl.checked);
+    }
+    if (state.currentStep === 5) {
+      const w1El = document.getElementById('witness1Name');
+      const w1AddrEl = document.getElementById('witness1Address');
+      const w2El = document.getElementById('witness2Name');
+      const w2AddrEl = document.getElementById('witness2Address');
+      if (w1El || w2El) {
+        const prev = Array.isArray(state.witnesses) ? state.witnesses : [];
+        updateObj.witnesses = [
+          {
+            ...(prev[0] && typeof prev[0] === 'object' ? prev[0] : {}),
+            name: w1El?.value?.trim() || '',
+            address: w1AddrEl?.value?.trim() || ''
+          },
+          {
+            ...(prev[1] && typeof prev[1] === 'object' ? prev[1] : {}),
+            name: w2El?.value?.trim() || '',
+            address: w2AddrEl?.value?.trim() || ''
+          }
+        ];
+      }
     }
     updateState(updateObj);
   }
@@ -658,6 +791,24 @@ export function populatePersonalFields(state) {
   const willExecPlaceEl = document.getElementById('willExecutionPlace');
   if (willExecPlaceEl) willExecPlaceEl.value = typeof p.willExecutionPlace === 'string' ? p.willExecutionPlace : '';
 
+  const smaSelectEl = document.getElementById('isSpecialMarriageAct');
+  if (smaSelectEl) {
+    smaSelectEl.value = (p.isSpecialMarriageAct === true || p.civilMarriage === true)
+      ? 'YES'
+      : (p.isSpecialMarriageAct === false ? 'NO' : '');
+  }
+
+  const ws = Array.isArray(state.witnesses) ? state.witnesses : [];
+  const w1NameEl = document.getElementById('witness1Name');
+  const w1AddrEl = document.getElementById('witness1Address');
+  const w2NameEl = document.getElementById('witness2Name');
+  const w2AddrEl = document.getElementById('witness2Address');
+  if (w1NameEl) w1NameEl.value = typeof ws[0]?.name === 'string' ? ws[0].name : '';
+  if (w1AddrEl) w1AddrEl.value = typeof ws[0]?.address === 'string' ? ws[0].address : '';
+  if (w2NameEl) w2NameEl.value = typeof ws[1]?.name === 'string' ? ws[1].name : '';
+  if (w2AddrEl) w2AddrEl.value = typeof ws[1]?.address === 'string' ? ws[1].address : '';
+  updateWitnessValidationNotice(state);
+
   const e = state.executor || {};
   const executorFields = {
     executorName: 'name',
@@ -683,15 +834,7 @@ export function populatePersonalFields(state) {
   if (trusteeAlternateEl) trusteeAlternateEl.value = typeof tr.alternateName === 'string' ? tr.alternateName : '';
   updateTestamentaryTrusteeSection(state);
 
-  const religionEl = document.getElementById('religion');
-  const note = document.getElementById('muslimLawNote');
-  if (note && religionEl) {
-    if (religionEl.value === 'Muslim') {
-      note.classList.remove('hidden');
-    } else {
-      note.classList.add('hidden');
-    }
-  }
+  updateEarlyV1Notices(state);
 
   const confirmCheckbox = document.getElementById('confirmCheckbox');
   if (confirmCheckbox && state.declarationAccepted !== undefined) {

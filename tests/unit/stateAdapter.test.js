@@ -125,6 +125,10 @@ describe('State Adapter Layer (js/wizard/stateAdapter.js)', () => {
       },
       beneficiaries: [{ id: 1, name: 'Anil Patel' }],
       assets: [{ id: 1, type: 'Bank', allocations: [{ beneficiaryId: 1, percentage: 100 }] }],
+      witnesses: [
+        { name: 'Dr. Ashok Mehta', address: 'Ahmedabad' },
+        { name: 'Suresh Nambiar', address: 'Ahmedabad' }
+      ],
       declarationAccepted: true
     });
     updateWizardUiState({ currentStep: 5 });
