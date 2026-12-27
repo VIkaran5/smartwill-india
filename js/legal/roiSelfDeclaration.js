@@ -35,7 +35,11 @@ export const GOA_WORD_REGEX =
 export const DAMAN_DIU_WORD_REGEX =
   /\b(?:daman|diu|nani\s+daman|moti\s+daman|ghoghla|vanakbara)\b/i;
 export const GOA_DAMAN_DIU_WORD_REGEX =
-  /\b(?:goa|goan|margao|madgaon|panaji|panjim|vasco(?:\s+da\s+gama)?|mapusa|ponda|mormugao|quepem|bicholim|canacona|curchorem|pernem|sanguem|sanquelim|valpoi|calangute|dabolim|daman|diu|nani\s+daman|moti\s+daman|ghoghla|vanakbara)\b/i;
+  /\b(?:goa|goan|salcete|bardez|tiswadi|sattari|dharbandora|candolim|anjuna|colva|benaulim|porvorim|cortalim|aldona|siolim|margao|madgaon|panaji|panjim|vasco(?:\s+da\s+gama)?|mapusa|ponda|mormugao|quepem|bicholim|canacona|curchorem|pernem|sanguem|sanquelim|valpoi|calangute|dabolim|daman|diu|nani\s+daman|moti\s+daman|ghoghla|vanakbara)\b/i;
+
+// Names in Hindi, Telugu and Portuguese script. \b only works for ASCII letters.
+export const GOA_DAMAN_DIU_NATIVE_REGEX =
+  /(?<![\p{L}\p{M}])(?:गोवा|गोआ|पणजी|दमन|दीव|గోవా|పనాజీ|దమన్|దీవ్|Damão|Goa’s)(?![\p{L}\p{M}])/iu;
 
 export const ROI_SELF_DECL_QUESTIONS = Object.freeze([
   Object.freeze({
@@ -261,7 +265,8 @@ export function computeRoiContextFingerprint(personalOrWill = {}, fullWill = nul
 
 export function isGoaDamanDiuPin(rawPin) {
   const s = String(rawPin || '');
-  const matches = s.match(SIX_DIGIT_PIN_GLOBAL_RE);
+  // Accept "403001", "403 001" and "403-001".
+  const matches = s.replace(/\b([1-9]\d{2})[ -](\d{3})\b/g, '$1$2').match(SIX_DIGIT_PIN_GLOBAL_RE);
   if (!matches) return null;
   for (const pin of matches) {
     if (GOA_PIN_REGEX.test(pin)) return { region: 'GOA', pin };
@@ -296,29 +301,26 @@ export function detectGoaDamanDiuSignals(personalOrWill = {}, fullWill = null) {
     ['will.executionPlace', willObj?.executionPlace || '']
   ];
 
-  const spouseDetails = willObj?.familyStructure?.spouseDetails;
-  if (spouseDetails && typeof spouseDetails === 'object') {
-    textTargets.push(['familyStructure.spouseDetails', `${spouseDetails.pob || ''} ${spouseDetails.placeOfBirth || ''} ${spouseDetails.address || ''}`]);
-  }
-
-  const assets = Array.isArray(willObj?.assets) ? willObj.assets : [];
-  assets.forEach((a, idx) => {
-    if (!a || typeof a !== 'object') return;
-    const d = a.details && typeof a.details === 'object' ? a.details : {};
-    textTargets.push([
-      `assets[${idx}]`,
-      `${a.desc || ''} ${d.locality || ''} ${d.city || ''} ${d.subRegistrarOffice || ''} ${d.address || ''} ${d.pincode || ''}`
-    ]);
-  });
+  // Walk EVERY string under assets and family details: a hand-written field list misses fields.
+  const walk = (value, path) => {
+    if (typeof value === 'string') textTargets.push([path, value]);
+    else if (value && typeof value === 'object') {
+      for (const [key, child] of Object.entries(value)) walk(child, `${path}.${key}`);
+    }
+  };
+  walk(willObj?.assets, 'assets');
+  walk(willObj?.familyStructure, 'familyStructure');
 
   for (const [field, val] of textTargets) {
-    const str = String(val || '');
+    const str = String(val || '').normalize('NFC');
     if (!str.trim()) continue;
-    const wordMatch = GOA_DAMAN_DIU_WORD_REGEX.exec(str);
+    const wordMatch = GOA_DAMAN_DIU_WORD_REGEX.exec(str) || GOA_DAMAN_DIU_NATIVE_REGEX.exec(str);
     if (wordMatch) {
       signals.push({ type: 'GEO_WORD', field, match: wordMatch[0] });
     }
-    const pinHit = isGoaDamanDiuPin(str);
+    // PIN codes only in place fields, so a policy or account number cannot block a user.
+    const isPlaceField = !/(policy|acc|client|folio|demat|phone|mobile|weight|value|amount|reg(istration)?no|registrationnumber|regnumber|id$)/i.test(field.split('.').pop());
+    const pinHit = isPlaceField ? isGoaDamanDiuPin(str) : null;
     if (pinHit) {
       signals.push({ type: 'INDIA_POST_PIN', field, region: pinHit.region, pin: pinHit.pin });
     }
