@@ -109,7 +109,21 @@ async function runStep6RecoveryScenario(page, {
     });
   });
 
+  await page.addInitScript(() => {
+    window.__swAuthStateCount = 0;
+    window.addEventListener('smartwill_auth_state_changed', () => {
+      window.__swAuthStateCount += 1;
+    });
+  });
+
   await page.goto('/app.html');
+  // Wait for real app-ready startup (initStore/UI + initial onAuthStateChanged) before setting mock auth & state
+  // so Firebase's initial onAuthStateChanged(null) cannot overwrite window.currentUser mid-test.
+  await page.waitForFunction(() =>
+    window.__swAuthStateCount >= 1 &&
+    typeof window.generateWillPDF === 'function' &&
+    Boolean(document.getElementById('stage4PlaceOfBirth'))
+  );
   const downloadPromise = expectPdfDownload ? page.waitForEvent('download', { timeout: 15000 }) : null;
   const result = await page.evaluate(async ({ initialStoredOrderId, userId, willId, authContext }) => {
     localStorage.clear();
@@ -167,7 +181,7 @@ async function runStep6RecoveryScenario(page, {
   }, { initialStoredOrderId, userId, willId, authContext });
 
   if (expectedEvalOrderIds) {
-    expect(seenEvalOrderIds).toEqual(expectedEvalOrderIds);
+    expect(seenEvalOrderIds, `No /api/evaluate-legal match; result=${JSON.stringify(result)}`).toEqual(expectedEvalOrderIds);
   }
   if (expectPdfDownload) {
     expect(result.error).toBeUndefined();
