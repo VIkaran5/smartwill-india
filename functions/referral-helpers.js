@@ -321,13 +321,21 @@ function applyCreditWrites(t, db, admin, {
             const nextIssued = Array.isArray(existingVa.issuedSnapshotHashes)
               ? existingVa.issuedSnapshotHashes.filter((h) => typeof h === 'string' && h.length === 64)
               : [];
+            const nextVersionKeys = Array.isArray(existingVa.issuedVersionKeys)
+              ? existingVa.issuedVersionKeys.filter((h) => typeof h === 'string' && h.length === 64)
+              : [];
+            const nextDatePlaceHashes = Array.isArray(existingVa.datePlaceOnlySnapshotHashes)
+              ? existingVa.datePlaceOnlySnapshotHashes.filter((h) => typeof h === 'string' && h.length === 64)
+              : [];
             t.set(targetOrder.ref, {
               versionAllowance: {
                 baseVersions: nextBase,
                 referralBonusGranted: true,
                 referralBonusOrderId: orderId,
                 referralBonusRevoked: false,
-                issuedSnapshotHashes: nextIssued
+                issuedSnapshotHashes: nextIssued,
+                ...(nextVersionKeys.length > 0 ? { issuedVersionKeys: nextVersionKeys } : {}),
+                ...(nextDatePlaceHashes.length > 0 ? { datePlaceOnlySnapshotHashes: nextDatePlaceHashes } : {})
               }
             }, { merge: true });
           } else {

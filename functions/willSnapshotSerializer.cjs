@@ -133,4 +133,30 @@ function canonicalizeWillSnapshot(willData, schemaVersion = 2) {
   return JSON.stringify(normalizeValue(payload));
 }
 
-module.exports = { canonicalizeWillSnapshot, SNAPSHOT_FIELDS, WP21B_SNAPSHOT_FIELDS };
+/**
+ * Canonical JSON used strictly for version-limit slot counting (NOT for security
+ * snapshot hashing). Excludes only `personal.willExecutionDate` and
+ * `personal.willExecutionPlace` so changing the signing date or place alone does
+ * not consume a paid Will version slot while the full audit `snapshotHash` continues
+ * to bind both fields.
+ */
+function canonicalizeVersionLimitKey(willData, schemaVersion = 2) {
+  if (!willData || typeof willData !== 'object' || Array.isArray(willData)) {
+    throw new Error('ERR_INVALID_WILL_SNAPSHOT');
+  }
+  const personal = (willData.personal && typeof willData.personal === 'object' && !Array.isArray(willData.personal))
+    ? { ...willData.personal }
+    : willData.personal;
+  if (personal && typeof personal === 'object' && !Array.isArray(personal)) {
+    delete personal.willExecutionDate;
+    delete personal.willExecutionPlace;
+  }
+  return canonicalizeWillSnapshot({ ...willData, personal }, schemaVersion);
+}
+
+module.exports = {
+  canonicalizeWillSnapshot,
+  canonicalizeVersionLimitKey,
+  SNAPSHOT_FIELDS,
+  WP21B_SNAPSHOT_FIELDS
+};

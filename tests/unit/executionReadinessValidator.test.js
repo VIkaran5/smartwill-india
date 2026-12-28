@@ -639,6 +639,7 @@ describe('Stage 4 WP4 Revision 2: Non-Goa Minor Bequest & Trustee Readiness Safe
         pob: 'Hyderabad, Telangana',
         gender: 'Male',
         religion: 'Hindu',
+        isSpecialMarriageAct: false,
         addressLine1: 'Plot 12, Jubilee Hills',
         addressCity: 'Hyderabad',
         addressState: 'Telangana',

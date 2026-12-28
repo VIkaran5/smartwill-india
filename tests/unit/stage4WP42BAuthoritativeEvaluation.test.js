@@ -542,6 +542,7 @@ describe('Stage 4 WP4.2-B: Authoritative Backend Legal Evaluation & Issuance Tok
         soundMind: true,
         gender: 'Male',
         religion: 'Hindu',
+        isSpecialMarriageAct: false,
         pob: 'Pune, Maharashtra',
         placeOfBirth: 'Pune, Maharashtra',
         addressState: 'Maharashtra',

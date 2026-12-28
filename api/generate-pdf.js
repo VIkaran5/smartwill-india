@@ -29,7 +29,7 @@ const {
   verifyTicketSignature,
   verifyTicketSignatureDistributed
 } = require('../functions/evidenceVerificationEngine.cjs');
-const { canonicalizeWillSnapshot } = require('../functions/willSnapshotSerializer.cjs');
+const { canonicalizeWillSnapshot, canonicalizeVersionLimitKey } = require('../functions/willSnapshotSerializer.cjs');
 const crypto = require('crypto');
 const { validateAssetAllocations } = require('./_lib/validation/assetAllocationValidator.cjs');
 const { checkAndRecordVersionIssuanceInTx } = require('../functions/willVersionLimit.internal.cjs');
@@ -854,7 +854,7 @@ function createGeneratePdfHandler(factoryDeps = {}) {
         ? effectiveDb.collection('releaseRevocations').doc(releaseGateResult.approvalId)
         : null;
 
-      await effectiveDb.runTransaction(async (transaction) => {
+      const txVersionResult = await effectiveDb.runTransaction(async (transaction) => {
         const txGets = [
           transaction.get(orderRef),
           transaction.get(willRef),
@@ -999,19 +999,26 @@ function createGeneratePdfHandler(factoryDeps = {}) {
         };
 
         // Atomic version-limit check & recorder (runs AFTER PDF bytes verified in Phase C;
-        // re-downloads of ANY hash issued on ANY valid PAID order for this Will are free).
-        await checkAndRecordVersionIssuanceInTx({
+        // re-downloads of ANY hash issued on ANY valid PAID order for this Will and
+        // date/place-only edits sharing the same versionKey are free).
+        const versionKey = crypto
+          .createHash('sha256')
+          .update(canonicalizeVersionLimitKey({ ...txWill, willId, userId: auth.uid }), 'utf8')
+          .digest('hex');
+        const versionResult = await checkAndRecordVersionIssuanceInTx({
           tx: transaction,
           orderRef,
           orderData: txOrder,
           allValidOrdersForWill: txAllValidOrders.length > 0 ? txAllValidOrders : [txOrder],
           allValidOrderEntries: txAllValidOrderEntries,
-          snapshotHash: claims.snapshotHash
+          snapshotHash: claims.snapshotHash,
+          versionKey
         });
 
         // Strict create-only semantics — fails closed if record already exists
         transaction.create(issuanceRef, issuanceRecord);
         transaction.create(auditRef, auditRecord);
+        return versionResult;
       });
 
       // ── PHASE E: STREAM BINARY PDF BUFFER ───────────────────────────────────
@@ -1028,6 +1035,16 @@ function createGeneratePdfHandler(factoryDeps = {}) {
       res.setHeader('X-Snapshot-Hash', claims.snapshotHash);
       res.setHeader('X-Evaluation-Id', cleanEvaluationId);
       res.setHeader('X-Issuance-JTI', claims.jti);
+      if (txVersionResult && txVersionResult.allowance) {
+        const a = txVersionResult.allowance;
+        res.setHeader('X-Version-Allowance', JSON.stringify({
+          used: Number(a.used || 0),
+          totalAllowed: Number(a.totalAllowed || 0),
+          remaining: Number(a.remaining || 0),
+          isRedownload: Boolean(txVersionResult.isRedownload),
+          isDatePlaceOnlyChange: Boolean(txVersionResult.isDatePlaceOnlyChange)
+        }));
+      }
 
       if (typeof res.send === 'function') {
         return res.status(200).send(pdfBuffer);

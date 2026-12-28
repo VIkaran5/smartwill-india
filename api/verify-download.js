@@ -1,7 +1,7 @@
 const { db } = require('./_lib/firebase');
 const { handleCORS, enforcePost, verifyAuth, generateRequestId, checkRateLimit } = require('./_lib/middleware');
 const { verifyCryptographicContextToken, verifyCryptographicContextTokenDistributed } = require('../functions/evidenceVerificationEngine.cjs');
-const { canonicalizeWillSnapshot } = require('../functions/willSnapshotSerializer.cjs');
+const { canonicalizeWillSnapshot, canonicalizeVersionLimitKey } = require('../functions/willSnapshotSerializer.cjs');
 const crypto = require('crypto');
 const { validateAssetAllocations } = require('./_lib/validation/assetAllocationValidator.cjs');
 const { checkAndRecordVersionIssuanceInTx } = require('../functions/willVersionLimit.internal.cjs');
@@ -200,13 +200,18 @@ module.exports = async function handler(req, res, testDeps = {}) {
       };
 
       // Shared atomic version-limit check & recorder (keeps Goa verify-download in parity with generate-pdf).
-      await checkAndRecordVersionIssuanceInTx({
+      const versionKey = crypto
+        .createHash('sha256')
+        .update(canonicalizeVersionLimitKey({ ...will, willId, userId: auth.uid }), 'utf8')
+        .digest('hex');
+      const versionResult = await checkAndRecordVersionIssuanceInTx({
         tx: transaction,
         orderRef,
         orderData: order,
         allValidOrdersForWill: txAllValidOrders.length > 0 ? txAllValidOrders : [order],
         allValidOrderEntries: txAllValidOrderEntries,
-        snapshotHash: claims.snapshotHash
+        snapshotHash: claims.snapshotHash,
+        versionKey
       });
 
       // Use create semantics so Firestore rejects an already-existing JTI.
@@ -214,7 +219,7 @@ module.exports = async function handler(req, res, testDeps = {}) {
       // transaction retry, which then observes exists and fails closed.
       transaction.create(issuanceRef, issuanceRecord);
       transaction.create(auditRef, auditRecord);
-      return { retry: false, evaluationId: cleanEvaluationId };
+      return { retry: false, evaluationId: cleanEvaluationId, versionAllowance: versionResult.allowance };
     });
 
     // Requirement 1.10: Return the exact verified order ID in the response
@@ -226,6 +231,7 @@ module.exports = async function handler(req, res, testDeps = {}) {
       evaluationId: cleanEvaluationId,
       snapshotHash: claims.snapshotHash,
       authorizationStatus: 'AUTHORIZED_FOR_CLIENT_RENDER',
+      ...(result && result.versionAllowance ? { versionAllowance: result.versionAllowance } : {}),
       verifiedAt: Date.now()
     });
   } catch (error) {

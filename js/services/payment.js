@@ -1,5 +1,5 @@
 /* Cashfree Production Payment Gateway Service for SmartWill India */
-import { getState, rehydrateDraftForUser, flushLocalDraftSave, getDraftMetadata, bindDraftToAuthenticatedUser } from '../state/store.js';
+import { getState, updateState, rehydrateDraftForUser, flushLocalDraftSave, getDraftMetadata, bindDraftToAuthenticatedUser } from '../state/store.js';
 import { WizardController } from '../wizard/controller.js';
 import { showToast } from '../ui/toast.js';
 import { escapeHTML } from '../utils/sanitizer.js';
@@ -1163,6 +1163,22 @@ export function resetPaymentState() {
   activeOrderSession = null;
   activeOrderTimestamp = 0;
   lastPrePaymentAssessment = null;
+  // Clear stale legalEvaluation so a previously bound evaluationId is never reused
+  // on a subsequent checkout click (avoids ERR_EVALUATION_ALREADY_BOUND_TO_ORDER).
+  if (legalComplianceModule && typeof legalComplianceModule.invalidateLegalEvaluation === 'function') {
+    legalComplianceModule.invalidateLegalEvaluation();
+  }
+  updateState({
+    paidOrderId: null,
+    legalEvaluation: null,
+    legalEvaluationError: null,
+    legalEvaluationLifecycle: {
+      status: 'idle',
+      willId: null,
+      inputFingerprint: null,
+      generation: 0
+    }
+  });
   const prePaymentState = document.getElementById('prePaymentState');
   const postPaymentState = document.getElementById('postPaymentState');
   const postBanner = document.getElementById('postPaymentEligibilityBanner');

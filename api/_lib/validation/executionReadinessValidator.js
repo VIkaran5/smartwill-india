@@ -578,6 +578,11 @@ function validateNonGoaPersonalLawBoundary(willData, options) {
       'Generic civil marriage declaration without explicit Special Marriage Act, 1954 verification cannot proceed.',
       [{ field: 'personal.civilMarriage', value: true }]);
   }
+  if (!isSMA && personal.isSpecialMarriageAct !== false) {
+    return failure('ERR_V1_SMA_ANSWER_REQUIRED',
+      'Please answer the Special Marriage Act, 1954 question in Step 1 (Yes or No) before proceeding.',
+      [{ field: 'personal.isSpecialMarriageAct', value: personal.isSpecialMarriageAct ?? null }]);
+  }
   if (!isNonEmptyString(personal.religion) && !isSMA) {
     return failure('ERR_MISSING_PERSONAL_LAW_DECLARATION',
       'Testator religion or verified Special Marriage Act, 1954 declaration is required.',

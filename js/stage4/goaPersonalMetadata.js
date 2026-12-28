@@ -204,41 +204,44 @@ export function initGoaPersonalMetadata() {
   const maritalStatus = personal.maritalStatus || state.familyStructure?.maritalStatus || '';
   const age = calculateAge(personal.dob || document.getElementById('dob')?.value);
 
+  const lang = getEffectiveRoiLang();
+  const metaUi = (ROI_SELF_DECL_UI_TEXT[lang] || ROI_SELF_DECL_UI_TEXT.en).additionalMeta;
+
   const section = document.createElement('section');
   section.id = FIELD_ID;
   section.className = 'glass-card p-3 mt-3';
   section.setAttribute('aria-labelledby', 'stage4GoaMetadataTitle');
   section.innerHTML = `
-    <h3 id="stage4GoaMetadataTitle">Additional legal particulars</h3>
-    <p class="form-help-text">Place of birth is required to determine the governing succession law. The additional parentage, occupation and marital particulars are required for the Goa Section 333 document when Goa succession law applies.</p>
+    <h3 id="stage4GoaMetadataTitle">${escapeAttribute(metaUi.title)}</h3>
+    <p id="stage4GoaMetadataHelp" class="form-help-text">${escapeAttribute(metaUi.help)}</p>
     <div class="grid grid-2">
       <div class="form-group">
-        <label class="form-label" for="stage4PlaceOfBirth">Place of birth <span class="required">*</span></label>
+        <label class="form-label" for="stage4PlaceOfBirth"><span id="stage4PobLabel">${escapeAttribute(metaUi.pob)}</span> <span class="required">*</span></label>
         <input id="stage4PlaceOfBirth" type="text" class="form-control" maxlength="200" autocomplete="off" value="${escapeAttribute(personal.pob || personal.placeOfBirth)}" required>
       </div>
       <div class="form-group">
-        <label class="form-label" for="stage4MotherName">Mother's full legal name <span class="required">*</span></label>
+        <label class="form-label" for="stage4MotherName"><span id="stage4MotherLabel">${escapeAttribute(metaUi.motherName)}</span> <span class="required">*</span></label>
         <input id="stage4MotherName" type="text" class="form-control" maxlength="200" autocomplete="off" value="${escapeAttribute(personal.motherName)}" required>
       </div>
       <div class="form-group">
-        <label class="form-label" for="stage4Occupation">Occupation <span class="required">*</span></label>
+        <label class="form-label" for="stage4Occupation"><span id="stage4OccupationLabel">${escapeAttribute(metaUi.occupation)}</span> <span class="required">*</span></label>
         <input id="stage4Occupation" type="text" class="form-control" maxlength="120" autocomplete="organization-title" value="${escapeAttribute(personal.occupation)}" required>
       </div>
       <div class="form-group">
-        <label class="form-label" for="stage4MaritalStatus">Marital status <span class="required">*</span></label>
+        <label class="form-label" for="stage4MaritalStatus"><span id="stage4MaritalLabel">${escapeAttribute(metaUi.maritalStatus)}</span> <span class="required">*</span></label>
         <select id="stage4MaritalStatus" class="form-select" required>
-          <option value="">Select marital status</option>
-          <option value="SINGLE" ${maritalStatus === 'SINGLE' || maritalStatus === 'Single' ? 'selected' : ''}>Single / Never married</option>
-          <option value="MARRIED" ${maritalStatus === 'MARRIED' || maritalStatus === 'Married' ? 'selected' : ''}>Married</option>
-          <option value="WIDOWED" ${maritalStatus === 'WIDOWED' || maritalStatus === 'Widowed' ? 'selected' : ''}>Widowed</option>
-          <option value="DIVORCED" ${maritalStatus === 'DIVORCED' || maritalStatus === 'Divorced' ? 'selected' : ''}>Divorced</option>
-          <option value="SEPARATED" ${maritalStatus === 'SEPARATED' || maritalStatus === 'Separated' ? 'selected' : ''}>Separated</option>
+          <option value="">${escapeAttribute(metaUi.maritalPlaceholder)}</option>
+          <option value="SINGLE" ${maritalStatus === 'SINGLE' || maritalStatus === 'Single' ? 'selected' : ''}>${escapeAttribute(metaUi.maritalSingle)}</option>
+          <option value="MARRIED" ${maritalStatus === 'MARRIED' || maritalStatus === 'Married' ? 'selected' : ''}>${escapeAttribute(metaUi.maritalMarried)}</option>
+          <option value="WIDOWED" ${maritalStatus === 'WIDOWED' || maritalStatus === 'Widowed' ? 'selected' : ''}>${escapeAttribute(metaUi.maritalWidowed)}</option>
+          <option value="DIVORCED" ${maritalStatus === 'DIVORCED' || maritalStatus === 'Divorced' ? 'selected' : ''}>${escapeAttribute(metaUi.maritalDivorced)}</option>
+          <option value="SEPARATED" ${maritalStatus === 'SEPARATED' || maritalStatus === 'Separated' ? 'selected' : ''}>${escapeAttribute(metaUi.maritalSeparated)}</option>
         </select>
       </div>
       <div class="form-group">
-        <label class="form-label" for="stage4Age">Age on today's date</label>
+        <label class="form-label" for="stage4Age" id="stage4AgeLabel">${escapeAttribute(metaUi.ageLabel)}</label>
         <input id="stage4Age" type="number" class="form-control" value="${age}" readonly aria-readonly="true">
-        <small class="form-help-text">Calculated from your date of birth; do not enter an estimated age.</small>
+        <small id="stage4AgeHelp" class="form-help-text">${escapeAttribute(metaUi.ageHelp)}</small>
       </div>
     </div>`;
   addressSection.insertAdjacentElement('afterend', section);
@@ -364,19 +367,26 @@ function renderRoiSelfDeclarationMarkup(roiEl, state, force = false) {
 
   const readyMsg = ui.readyNotice || 'All 6 questions answered "No". Please confirm the final acknowledgement on Step 5 (Review).';
   const incompleteMsg = ui.incompleteNotice || 'Complete all 6 questions above. Final confirmation is collected on Step 5 (Review).';
+  const lockedTopMsg = ui.lockedTopNotice || ui.blockedNotice;
+
+  // Inspect actual answers directly so acknowledged=false NEVER masks YES, UNSURE, or blank
+  // answers under ERR_ROI_DECLARATION_NOT_ACKNOWLEDGED.
+  const hasYesOrUnsure = ROI_SELF_DECL_QUESTIONS.some((q) => answers[q.id] === 'YES' || answers[q.id] === 'UNSURE');
+  const allSixExplicitNo = ROI_SELF_DECL_QUESTIONS.every((q) => answers[q.id] === 'NO');
+
+  const lockedTopHtml = signals.detected
+    ? `<div id="roiSelfDeclLockedNotice" role="alert" class="p-2 mt-2 text-xs" style="background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.45);border-radius:6px;color:#b91c1c;font-weight:600;">${escapeAttribute(lockedTopMsg)}</div>`
+    : '';
 
   let statusHtml = '';
   if (signals.detected) {
     statusHtml = `<div id="roiSelfDeclStatus" class="mt-2 p-2 text-xs" style="background:rgba(239,68,68,0.1);border:1px solid rgba(239,68,68,0.35);border-radius:6px;color:#b91c1c;">${escapeAttribute(ui.blockedNotice)}</div>`;
-  } else if (check.valid || check.code === 'ERR_ROI_DECLARATION_NOT_ACKNOWLEDGED') {
+  } else if (hasYesOrUnsure) {
+    statusHtml = `<div id="roiSelfDeclStatus" class="mt-2 p-2 text-xs" style="background:rgba(239,68,68,0.1);border:1px solid rgba(239,68,68,0.35);border-radius:6px;color:#b91c1c;">${escapeAttribute(ui.blockedNotice)}</div>`;
+  } else if (allSixExplicitNo && (check.valid || check.code === 'ERR_ROI_DECLARATION_NOT_ACKNOWLEDGED')) {
     statusHtml = `<div id="roiSelfDeclStatus" class="mt-2 p-2 text-xs" style="background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.35);border-radius:6px;color:#065f46;">&#10003; ${escapeAttribute(readyMsg)}</div>`;
   } else if (Object.keys(answers).length > 0) {
-    const isAffOrUnsure = check.code === 'ERR_ROI_DECLARATION_AFFIRMATIVE_OR_UNSURE';
-    const msg = isAffOrUnsure ? ui.blockedNotice : (check.reason || incompleteMsg);
-    const toneBg = isAffOrUnsure ? 'rgba(239,68,68,0.1)' : 'rgba(245,158,11,0.1)';
-    const toneBorder = isAffOrUnsure ? 'rgba(239,68,68,0.35)' : 'rgba(245,158,11,0.35)';
-    const toneColor = isAffOrUnsure ? '#b91c1c' : '#92400e';
-    statusHtml = `<div id="roiSelfDeclStatus" class="mt-2 p-2 text-xs" style="background:${toneBg};border:1px solid ${toneBorder};border-radius:6px;color:${toneColor};">${escapeAttribute(msg)}</div>`;
+    statusHtml = `<div id="roiSelfDeclStatus" class="mt-2 p-2 text-xs" style="background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.35);border-radius:6px;color:#92400e;">${escapeAttribute(incompleteMsg)}</div>`;
   } else {
     statusHtml = `<div id="roiSelfDeclStatus" class="mt-2 text-xs text-muted">${escapeAttribute(incompleteMsg)}</div>`;
   }
@@ -412,6 +422,7 @@ function renderRoiSelfDeclarationMarkup(roiEl, state, force = false) {
     <div id="roiPrePaymentWarningNotice" class="p-2 mt-2 text-xs" style="background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.35);border-radius:6px;color:#92400e;">
       ${escapeAttribute(ui.prePaymentWarning)}
     </div>
+    ${lockedTopHtml}
     ${questionsHtml}
     ${statusHtml}
     <div class="mt-2">
@@ -482,29 +493,32 @@ export function syncRoiStep5AcknowledgementUiFromState(state = getState()) {
   const decl = (personal.roiSelfDeclaration && typeof personal.roiSelfDeclaration === 'object' && !Array.isArray(personal.roiSelfDeclaration))
     ? personal.roiSelfDeclaration
     : {};
+  const answers = (decl.answers && typeof decl.answers === 'object' && !Array.isArray(decl.answers)) ? decl.answers : {};
+  const hasYesOrUnsure = ROI_SELF_DECL_QUESTIONS.some((q) => answers[q.id] === 'YES' || answers[q.id] === 'UNSURE');
   const signals = detectGoaDamanDiuSignals(personal, state);
   const currentFp = computeRoiContextFingerprint(personal, state);
   const staleByFp = Boolean(decl.contextFingerprint && decl.contextFingerprint !== currentFp);
   const isInvalidated = Boolean(decl.invalidatedByChange || (decl.acknowledged === true && staleByFp));
   const check = validateRoiSelfDeclaration(personal, { fullWill: state, requireServerStamp: false });
-  const confirmChecked = !signals.detected && !staleByFp && decl.acknowledged === true ? 'checked' : '';
-  const confirmDisabled = signals.detected ? 'disabled' : '';
+  const isBlockedForConfirm = signals.detected || hasYesOrUnsure;
+  const confirmChecked = !isBlockedForConfirm && !staleByFp && decl.acknowledged === true ? 'checked' : '';
+  const confirmDisabled = isBlockedForConfirm ? 'disabled' : '';
 
   const invalidatedHtml = isInvalidated
     ? `<div id="roiInvalidatedNotice" role="alert" class="p-2 mt-2 mb-2 text-xs" style="background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.45);border-radius:6px;color:#92400e;">
-        Your personal, address, or asset details changed after your previous confirmation, so the acknowledgement was unticked. Please verify your details and tick the box below to re-confirm.
-        <a href="#roiSelfDeclarationSection" id="roiReviewStep1Link" style="text-decoration:underline;font-weight:600;margin-left:6px;color:#92400e;">Review answers on Step 1</a>
+        ${escapeAttribute(ui.invalidatedNotice)}
+        <a href="#roiSelfDeclarationSection" id="roiReviewStep1Link" style="text-decoration:underline;font-weight:600;margin-left:6px;color:#92400e;">${escapeAttribute(ui.reviewStep1Link)}</a>
       </div>`
     : '';
 
-  const statusHtml = signals.detected
-    ? `<div class="mt-2 p-2 text-xs" style="background:rgba(239,68,68,0.1);border:1px solid rgba(239,68,68,0.35);border-radius:6px;color:#b91c1c;">${escapeAttribute(ui.blockedNotice)} <a href="#roiSelfDeclarationSection" id="roiReviewStep1BlockedLink" style="text-decoration:underline;font-weight:600;color:#b91c1c;">Review Step 1</a></div>`
+  const statusHtml = isBlockedForConfirm
+    ? `<div class="mt-2 p-2 text-xs" style="background:rgba(239,68,68,0.1);border:1px solid rgba(239,68,68,0.35);border-radius:6px;color:#b91c1c;">${escapeAttribute(signals.detected ? (ui.lockedTopNotice || ui.blockedNotice) : ui.blockedNotice)} <a href="#roiSelfDeclarationSection" id="roiReviewStep1BlockedLink" style="text-decoration:underline;font-weight:600;color:#b91c1c;">${escapeAttribute(ui.reviewStep1BlockedLink)}</a></div>`
     : (check.valid
-      ? `<div class="mt-2 p-2 text-xs" style="background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.35);border-radius:6px;color:#065f46;">&#10003; Self-declaration confirmed for current Will details.</div>`
+      ? `<div class="mt-2 p-2 text-xs" style="background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.35);border-radius:6px;color:#065f46;">&#10003; ${escapeAttribute(ui.confirmedStatus)}</div>`
       : '');
 
   ackEl.innerHTML = `
-    <h3 id="roiStep5AckHeading">${escapeAttribute(ui.title)} — Final Confirmation</h3>
+    <h3 id="roiStep5AckHeading">${escapeAttribute(ui.title)} — ${escapeAttribute(ui.finalConfirmationSuffix)}</h3>
     <div class="p-2 mt-2 text-xs" style="background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.35);border-radius:6px;color:#92400e;">
       ${escapeAttribute(ui.prePaymentWarning)}
     </div>
@@ -578,6 +592,26 @@ function initRoiSelfDeclarationSection() {
             }
           });
         }
+      }
+      const nextLangNow = getEffectiveRoiLang();
+      const metaUi = (ROI_SELF_DECL_UI_TEXT[nextLangNow] || ROI_SELF_DECL_UI_TEXT.en).additionalMeta;
+      const setText = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+      setText('stage4GoaMetadataTitle', metaUi.title);
+      setText('stage4GoaMetadataHelp', metaUi.help);
+      setText('stage4PobLabel', metaUi.pob);
+      setText('stage4MotherLabel', metaUi.motherName);
+      setText('stage4OccupationLabel', metaUi.occupation);
+      setText('stage4MaritalLabel', metaUi.maritalStatus);
+      setText('stage4AgeLabel', metaUi.ageLabel);
+      setText('stage4AgeHelp', metaUi.ageHelp);
+      const ms = document.getElementById('stage4MaritalStatus');
+      if (ms && ms.options && ms.options.length >= 6) {
+        ms.options[0].textContent = metaUi.maritalPlaceholder;
+        ms.options[1].textContent = metaUi.maritalSingle;
+        ms.options[2].textContent = metaUi.maritalMarried;
+        ms.options[3].textContent = metaUi.maritalWidowed;
+        ms.options[4].textContent = metaUi.maritalDivorced;
+        ms.options[5].textContent = metaUi.maritalSeparated;
       }
       syncRoiSelfDeclarationUiFromState(getState());
       syncRoiStep5AcknowledgementUiFromState(getState());

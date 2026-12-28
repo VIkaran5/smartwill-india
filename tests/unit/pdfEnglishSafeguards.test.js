@@ -77,6 +77,7 @@ function createValidNonGoaWill(overrides = {}) {
       email: 'ramesh@example.com',
       willExecutionDate: '2026-12-20',
       willExecutionPlace: 'Pune, Maharashtra',
+      isSpecialMarriageAct: false,
       authenticatedServerContext: auth
     },
     assets: [

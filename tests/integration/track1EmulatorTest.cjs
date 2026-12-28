@@ -1606,6 +1606,7 @@ async function runTests() {
         addressPincode: '500034',
         pincode: '500034',
         maritalStatus: 'MARRIED',
+        isSpecialMarriageAct: false,
         willExecutionDate: '2026-12-26',
         willExecutionPlace: 'Hyderabad, Telangana'
       };

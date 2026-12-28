@@ -274,6 +274,7 @@ function buildEligibleNonGoaCheckoutContext({
       soundMind: true,
       gender: 'Female',
       religion: 'Hindu',
+      isSpecialMarriageAct: false,
       pob: 'Pune, Maharashtra',
       addressState: 'Maharashtra',
       addressCity: 'Pune',

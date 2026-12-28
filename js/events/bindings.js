@@ -11,7 +11,7 @@ import { cleanAddressField } from '../utils/formatters.js';
 import { isValidEmailFormat, getEmailTypoWarning, validateGovtId, isValidIndianPincode } from '../utils/validators.js';
 import { escapeHTML } from '../utils/sanitizer.js';
 import { initPaymentService } from '../services/payment.js';
-import { initI18n } from '../i18n/index.js';
+import { initI18n, currentLang } from '../i18n/index.js';
 import { renderLanguageSelector } from '../ui/langSelector.js';
 import { initAuthService, getAuthVerificationSnapshot, reloadAuthUser } from '../services/auth.js';
 import { showToast } from '../ui/toast.js';
@@ -61,7 +61,8 @@ function updateWitnessValidationNotice(state = getState(), { forceShowError = fa
   const errEl = document.getElementById('witnessValidationMsg');
   const witnesses = Array.isArray(state?.witnesses) ? state.witnesses : [];
   if (warnEl) {
-    const benWarnings = findBeneficiaryWitnessWarnings(witnesses, state?.beneficiaries);
+    const activeLang = typeof currentLang === 'function' ? currentLang() : (currentLang || 'en');
+    const benWarnings = findBeneficiaryWitnessWarnings(witnesses, state?.beneficiaries, activeLang);
     if (benWarnings.length > 0) {
       warnEl.textContent = benWarnings.join(' ');
       warnEl.classList.remove('hidden');
@@ -226,10 +227,12 @@ export function bindEvents() {
     const el = document.getElementById(id);
     if (el) {
       el.addEventListener('input', () => {
+        markEvaluationStale();
         saveCurrentStepInputs();
         renderSummary();
       });
       el.addEventListener('change', () => {
+        markEvaluationStale();
         saveCurrentStepInputs();
         renderSummary();
       });
@@ -650,7 +653,10 @@ export function saveCurrentStepInputs() {
   const confirmEl = document.getElementById('confirmCheckbox');
   const trusteePrimaryEl = document.getElementById('trusteePrimaryName');
   const trusteeAlternateEl = document.getElementById('trusteeAlternateName');
-  if (state.currentStep === 5 || confirmEl || trusteePrimaryEl || trusteeAlternateEl) {
+  // Only harvest Step 5 inputs while actually on Step 5; otherwise SPA hidden inputs
+  // (e.g. during post-auth / reload calls to saveCurrentStepInputs) overwrite populated
+  // state.executor, state.trustees, and state.declarationAccepted with empty values.
+  if (state.currentStep === 5) {
     const updateObj = {
       executor: {
         name: document.getElementById('executorName')?.value?.trim() || '',

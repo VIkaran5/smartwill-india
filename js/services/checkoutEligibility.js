@@ -377,9 +377,9 @@ export function derivePaidOrderStatus(state = {}, paidOrder = null, isCurrentEva
       orderId,
       willId: fallbackWillId,
       evaluationId: orderEvalId || (orderWillId ? evalId : null),
-      badgeLabel: 'Paid — Verification Needed',
-      title: 'Payment Recorded — Verify Legal Status Before Download',
-      message: 'Your payment is recorded. Run legal compliance verification to confirm download eligibility. Do not pay again.',
+      badgeLabel: 'Paid — Ready to Verify',
+      title: 'Payment Confirmed — Ready to Verify & Download',
+      message: 'Your payment is confirmed. Click Download Will PDF Document below to run final compliance verification and download your Will. Do not pay again.',
       supportMailto: buildSupportMailto({
         subject: `SmartWill Order Support (${orderId || 'Paid Order'})`,
         willId: fallbackWillId,
@@ -444,6 +444,10 @@ export function derivePaidOrderStatus(state = {}, paidOrder = null, isCurrentEva
   }
 
   if (assessment.eligibleForCheckout) {
+    const isExplicitlyStale = Boolean(
+      state?.legalEvaluationLifecycle?.status !== 'pending' &&
+      (evaluation?.isStale === true || state?.legalEvaluationLifecycle?.status === 'stale')
+    );
     return {
       status: 'PENDING_VERIFICATION',
       isValidated: false,
@@ -451,13 +455,13 @@ export function derivePaidOrderStatus(state = {}, paidOrder = null, isCurrentEva
       orderId,
       willId: fallbackWillId || evalWillId,
       evaluationId: orderEvalId || assessment.evaluationId || evalId,
-      badgeLabel: isCurrentEval ? 'Paid — Verification Needed' : 'Paid — Re-verification Needed',
-      title: isCurrentEval
-        ? 'Payment Recorded — Verify Order-Bound Evaluation Before Download'
-        : 'Payment Recorded — Draft Changed Since Last Check',
-      message: isCurrentEval
-        ? 'Your payment is recorded, and final order-bound legal verification runs when you download your Will PDF. Do not pay again.'
-        : 'Your draft changed after its last check. Re-verify legal compliance before downloading. Do not pay again.',
+      badgeLabel: isExplicitlyStale ? 'Paid — Re-verification Needed' : 'Paid — Ready to Verify',
+      title: isExplicitlyStale
+        ? 'Payment Recorded — Draft Changed Since Last Check'
+        : 'Payment Confirmed — Ready to Verify & Download',
+      message: isExplicitlyStale
+        ? 'Your draft changed after its last check. Re-verify legal compliance before downloading. Do not pay again.'
+        : 'Your payment is confirmed. Click Download Will PDF Document below to run final compliance verification and download your Will. Do not pay again.',
       supportMailto: buildSupportMailto({
         subject: `SmartWill Order Support (${orderId || 'Paid Order'})`,
         willId: fallbackWillId || evalWillId,

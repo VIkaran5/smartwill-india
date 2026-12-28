@@ -118,10 +118,16 @@ async function generateWillPDFInner(willData) {
       } else if (requiresReview) {
         detailedMsg = 'This personal law regime requires legal review by an advocate before a Will can be executed.';
       } else if (blockers.length > 0) {
-        detailedMsg = `Execution blockers detected: ${blockers.join('; ')}`;
+        const blockerTexts = blockers
+          .map((b) => (typeof b === 'string' ? b : (b && (b.message || b.code) ? (b.message || b.code) : '')))
+          .filter(Boolean);
+        detailedMsg = `Execution blockers detected: ${blockerTexts.join('; ')}`;
       }
 
       logger.warn('[Legal Evaluation] Will generation rejected by compliance server:', detailedMsg);
+      if (typeof document !== 'undefined') {
+        renderVersionAllowanceUI(legalEvaluation.versionAllowance || null);
+      }
       showToast('error', 'Will Generation Blocked', detailedMsg);
       throw new Error(`ERR_CANNOT_GENERATE_WILL: ${detailedMsg}`);
     }
@@ -143,8 +149,8 @@ async function generateWillPDFInner(willData) {
   }
 
   // ── Update versions-left indicator & Pay ₹299 button when server returns versionAllowance ──
-  if (typeof document !== 'undefined' && legalEvaluation?.versionAllowance) {
-    renderVersionAllowanceUI(legalEvaluation.versionAllowance);
+  if (typeof document !== 'undefined') {
+    renderVersionAllowanceUI(legalEvaluation?.versionAllowance || null);
   }
 
   // ── Payment + V2 issuance authorization (after successful legal evaluation) ──
@@ -305,6 +311,18 @@ async function generateWillPDFInner(willData) {
   pdfFileName = serverFileName || (isGoaRegime
     ? `SmartWill_${safeFullName}_Goa_Section333_Open_Will.pdf`
     : `SmartWill_${safeFullName}_EN.pdf`);
+
+  const updatedVaHeader = genRes.headers.get('X-Version-Allowance');
+  if (updatedVaHeader && typeof document !== 'undefined') {
+    try {
+      const parsedVa = JSON.parse(updatedVaHeader);
+      if (parsedVa && typeof parsedVa === 'object') {
+        renderVersionAllowanceUI(parsedVa);
+      }
+    } catch {
+      // Ignore malformed optional header; PDF download succeeded
+    }
+  }
 
   await savePdfToDevice(pdfBlob, pdfFileName);
 
@@ -490,12 +508,22 @@ export async function savePdfToDevice(docOrBlob, fileName) {
 // generateRegionalWillPDF) are permanently removed. All official PDFs are generated and authorized
 // server-side via POST /api/generate-pdf.
 
-function renderVersionAllowanceUI(va) {
-  if (typeof document === 'undefined' || !va || typeof va !== 'object') return;
+export function renderVersionAllowanceUI(va) {
+  if (typeof document === 'undefined') return;
   const vaEl = document.getElementById('versionAllowanceDisplay');
   const limitBox = document.getElementById('versionLimitReachedBox');
   const limitText = document.getElementById('versionLimitReachedText');
   const repayBtn = document.getElementById('payNewVersionPackBtn');
+
+  if (!va || typeof va !== 'object') {
+    if (vaEl) {
+      vaEl.textContent = '';
+      vaEl.classList.add('hidden');
+    }
+    if (limitBox) limitBox.classList.add('hidden');
+    if (limitText) limitText.textContent = '';
+    return;
+  }
 
   const used = Number(va.used || 0);
   const totalAllowed = Number(va.totalAllowed || 3);

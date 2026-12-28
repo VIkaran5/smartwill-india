@@ -119,7 +119,7 @@ export function validateWitnesses(witnesses, testatorFullName = '') {
  * Returns non-blocking advisory warning strings when an entered witness name
  * matches a declared beneficiary (Section 67, Indian Succession Act, 1925).
  */
-export function findBeneficiaryWitnessWarnings(witnesses, beneficiaries) {
+export function findBeneficiaryWitnessWarnings(witnesses, beneficiaries, lang = 'en') {
   if (!Array.isArray(witnesses) || !Array.isArray(beneficiaries)) return [];
   const benNames = new Set(
     beneficiaries
@@ -133,9 +133,20 @@ export function findBeneficiaryWitnessWarnings(witnesses, beneficiaries) {
     if (!isPlainRecord(w) || !isSubstantiveString(w.name)) continue;
     const norm = w.name.trim().replace(/\s+/g, ' ').toLowerCase();
     if (benNames.has(norm)) {
-      warnings.push(
-        `Witness ${i + 1} (${w.name.trim()}) matches a beneficiary. Under Section 67, a beneficiary or their spouse should NOT act as a witness.`
-      );
+      const displayName = w.name.trim();
+      if (lang === 'te') {
+        warnings.push(
+          `సాక్షి ${i + 1} (${displayName}) లబ్ధిదారుని పేరుతో సరిపోలుతోంది. సెక్షన్ 67 ప్రకారం, లబ్ధిదారుడు లేదా వారి జీవిత భాగస్వామి సాక్షిగా ఉండకూడదు.`
+        );
+      } else if (lang === 'hi') {
+        warnings.push(
+          `गवाह ${i + 1} (${displayName}) लाभार्थी के नाम से मेल खाता है। धारा 67 के तहत लाभार्थी या उनके जीवनसाथी को गवाह नहीं बनाया जाना चाहिए।`
+        );
+      } else {
+        warnings.push(
+          `Witness ${i + 1} (${displayName}) matches a beneficiary. Under Section 67, a beneficiary or their spouse should NOT act as a witness.`
+        );
+      }
     }
   }
   return warnings;

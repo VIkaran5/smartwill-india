@@ -102,7 +102,31 @@ export const ROI_SELF_DECL_UI_TEXT = Object.freeze({
     acknowledgment: 'I confirm that all 6 factual statements above are true to the best of my knowledge, and I understand I must re-confirm if any personal, address, or property detail changes.',
     prePaymentWarning: 'Notice: Rest-of-India eligibility is based on your own factual declaration and has not been independently verified against civil or domicile records. If any link to Goa, Daman, or Diu exists, a different local succession law may apply to your estate.',
     blockedNotice: 'A Yes, Not sure, or Goa/Daman/Diu link requires standard documentary review before a Rest-of-India Will can proceed.',
-    clearBtn: 'Clear answers'
+    readyNotice: 'All 6 questions answered "No". Please confirm the final acknowledgement on Step 5 (Review).',
+    incompleteNotice: 'Complete all 6 questions above. Final confirmation is collected on Step 5 (Review).',
+    lockedTopNotice: 'Locked: A Goa, Daman, or Diu address/PIN or connection was detected, so these options are intentionally disabled and cannot be bypassed with "No". Update your address/PIN above if entered in error.',
+    finalConfirmationSuffix: 'Final Confirmation',
+    confirmedStatus: 'Self-declaration confirmed for current Will details.',
+    invalidatedNotice: 'Your personal, address, or asset details changed after your previous confirmation, so the acknowledgement was unticked. Please verify your details and tick the box below to re-confirm.',
+    reviewStep1Link: 'Review answers on Step 1',
+    reviewStep1BlockedLink: 'Review Step 1',
+    clearBtn: 'Clear answers',
+    additionalMeta: Object.freeze({
+      title: 'Additional legal particulars',
+      help: 'Place of birth is required to determine the governing succession law. The additional parentage, occupation and marital particulars are required for the Goa Section 333 document when Goa succession law applies.',
+      pob: 'Place of birth',
+      motherName: "Mother's full legal name",
+      occupation: 'Occupation',
+      maritalStatus: 'Marital status',
+      maritalPlaceholder: 'Select marital status',
+      maritalSingle: 'Single / Never married',
+      maritalMarried: 'Married',
+      maritalWidowed: 'Widowed',
+      maritalDivorced: 'Divorced',
+      maritalSeparated: 'Separated',
+      ageLabel: "Age on today's date",
+      ageHelp: 'Calculated from your date of birth; do not enter an estimated age.'
+    })
   }),
   te: Object.freeze({
     title: 'గోవా, డామన్ & డయ్యూ సంబంధం తనిఖీ (స్వీయ ప్రకటన)',
@@ -113,7 +137,31 @@ export const ROI_SELF_DECL_UI_TEXT = Object.freeze({
     acknowledgment: 'పైన ఇచ్చిన 6 వాస్తవ వివరాలు నాకు తెలిసినంతవరకు సత్యమని ధృవీకరిస్తున్నాను మరియు వ్యక్తిగత, చిరునామా లేదా ఆస్తి వివరాలు మారితే మళ్లీ నిర్ధారిస్తానని అర్థం చేసుకున్నాను.',
     prePaymentWarning: 'గమనిక: గోవా, డామన్ లేదా డయ్యూ వెలుపల ఉన్న విల్ అర్హత కేవలం మీ స్వీయ వాస్తవ ప్రకటనపై ఆధారపడి ఉంది మరియు పౌర లేదా నివాస రికార్డులతో స్వతంత్రంగా ధృవీకరించబడలేదు. గోవా, డామన్ లేదా డయ్యూతో ఏదైనా సంబంధం ఉంటే, మీ ఆస్తికి వేరే స్థానిక వారసత్వ చట్టం వర్తించవచ్చు.',
     blockedNotice: '"అవును", "తెలియదు" లేదా గోవా/డామన్/డయ్యూ సూచన ఉంటే తదుపరి చట్టపరమైన ధృవీకరణ అవసరం.',
-    clearBtn: 'సమాధానాలు క్లియర్ చేయండి'
+    readyNotice: 'అన్ని 6 ప్రశ్నలకు "కాదు" అని సమాధానం ఇచ్చారు. దయచేసి Step 5 (సమీక్ష) లో తుది నిర్ధారణను టిక్ చేయండి.',
+    incompleteNotice: 'పైన ఉన్న అన్ని 6 ప్రశ్నలకు సమాధానం ఇవ్వండి. తుది నిర్ధారణ Step 5 (సమీక్ష) లో సేకరించబడుతుంది.',
+    lockedTopNotice: 'లాక్ చేయబడింది: గోవా, డామన్ లేదా డయ్యూ చిరునామా/పిన్ లేదా సూచన గుర్తించబడినందున, "కాదు" అని ఎంచుకుని బైపాస్ చేయకుండా ఈ ఎంపికలు ఉద్దేశపూర్వకంగా నిలిపివేయబడ్డాయి. పొరపాటుగా నమోదు చేసి ఉంటే పైన చిరునామా/పిన్ మార్చండి.',
+    finalConfirmationSuffix: 'తుది నిర్ధారణ',
+    confirmedStatus: 'ప్రస్తుత వీలునామా వివరాలకు స్వీయ ప్రకటన నిర్ధారించబడింది.',
+    invalidatedNotice: 'మీ మునుపటి నిర్ధారణ తర్వాత వ్యక్తిగత, చిరునామా లేదా ఆస్తి వివరాలు మారాయి, అందువల్ల నిర్ధారణ టిక్ తీసివేయబడింది. దయచేసి వివరాలను పరిశీలించి మళ్లీ టిక్ చేయండి.',
+    reviewStep1Link: 'Step 1 లో సమాధానాలు చూడండి',
+    reviewStep1BlockedLink: 'Step 1 చూడండి',
+    clearBtn: 'సమాధానాలు క్లియర్ చేయండి',
+    additionalMeta: Object.freeze({
+      title: 'అదనపు చట్టపరమైన వివరాలు',
+      help: 'వర్తించే వారసత్వ చట్టాన్ని నిర్ధారించడానికి జన్మస్థలం అవసరం. గోవా వారసత్వ చట్టం వర్తిస్తే తల్లిదండ్రులు, వృత్తి మరియు వివాహ వివరాలు గోవా సెక్షన్ 333 పత్రానికి అవసరం.',
+      pob: 'జన్మస్థలం',
+      motherName: 'తల్లి పూర్తి చట్టపరమైన పేరు',
+      occupation: 'వృత్తి',
+      maritalStatus: 'వైవాహిక స్థితి',
+      maritalPlaceholder: 'వైవాహిక స్థితిని ఎంచుకోండి',
+      maritalSingle: 'అవివాహితులు',
+      maritalMarried: 'వివాహితులు',
+      maritalWidowed: 'వితంతువు / భార్యను కోల్పోయినవారు',
+      maritalDivorced: 'విడాకులు పొందినవారు',
+      maritalSeparated: 'వేరుగా ఉంటున్నారు',
+      ageLabel: 'నేటి తేదీ నాటి వయస్సు',
+      ageHelp: 'మీ పుట్టిన తేదీ నుండి లెక్కించబడింది; అంచనా వయస్సు నమోదు చేయవద్దు.'
+    })
   }),
   hi: Object.freeze({
     title: 'गोवा, दमन और दीव संबंध जांच (स्व-घोषणा)',
@@ -124,7 +172,31 @@ export const ROI_SELF_DECL_UI_TEXT = Object.freeze({
     acknowledgment: 'मैं पुष्टि करता/करती हूँ कि ऊपर दिए गए सभी 6 तथ्यात्मक विवरण मेरी जानकारी के अनुसार सत्य हैं, और यदि कोई व्यक्तिगत, पता या संपत्ति विवरण बदलता है तो मैं पुनः पुष्टि करूँगा/करूँगी।',
     prePaymentWarning: 'सूचना: गोवा, दमन या दीव के बाहर की पात्रता केवल आपकी तथ्यात्मक स्व-घोषणा पर आधारित है और नागरिक या अधिवास अभिलेखों से स्वतंत्र रूप से सत्यापित नहीं की गई है। यदि गोवा, दमन या दीव से कोई संबंध है, तो आपकी संपत्ति पर भिन्न स्थानीय उत्तराधिकार कानून लागू हो सकता है।',
     blockedNotice: 'यदि किसी प्रश्न का उत्तर "हाँ", "पता नहीं" है या गोवा/दमन/दीव का कोई संकेत पाया जाता है, तो मानक सत्यापन आवश्यक होगा।',
-    clearBtn: 'उत्तर साफ़ करें'
+    readyNotice: 'सभी 6 प्रश्नों का उत्तर "नहीं" दिया गया है। कृपया Step 5 (समीक्षा) पर अंतिम पुष्टि करें।',
+    incompleteNotice: 'कृपया ऊपर दिए गए सभी 6 प्रश्नों के उत्तर दें। अंतिम पुष्टि Step 5 (समीक्षा) पर ली जाती है।',
+    lockedTopNotice: 'लॉक किया गया: गोवा, दमन या दीव का पता/पिन या संकेत पाया गया है, इसलिए इन विकल्पों को जानबूझकर अक्षम रखा गया है ताकि इन्हें "नहीं" चुनकर बायपास न किया जा सके। यदि गलती से दर्ज किया है तो ऊपर पता/पिन बदलें।',
+    finalConfirmationSuffix: 'अंतिम पुष्टि',
+    confirmedStatus: 'वर्तमान वसीयत विवरण के लिए स्व-घोषणा की पुष्टि हो चुकी है।',
+    invalidatedNotice: 'आपकी पिछली पुष्टि के बाद व्यक्तिगत, पता या संपत्ति विवरण बदल गया है, इसलिए पुष्टि का निशान हटा दिया गया है। कृपया विवरण जांचें और पुनः पुष्टि करें।',
+    reviewStep1Link: 'Step 1 पर उत्तर जांचें',
+    reviewStep1BlockedLink: 'Step 1 देखें',
+    clearBtn: 'उत्तर साफ़ करें',
+    additionalMeta: Object.freeze({
+      title: 'अतिरिक्त कानूनी विवरण',
+      help: 'लागू उत्तराधिकार कानून निर्धारित करने के लिए जन्म स्थान आवश्यक है। गोवा उत्तराधिकार कानून लागू होने पर माता-पिता, व्यवसाय और वैवाहिक विवरण गोवा धारा 333 दस्तावेज़ के लिए आवश्यक हैं।',
+      pob: 'जन्म स्थान',
+      motherName: 'माता का पूरा कानूनी नाम',
+      occupation: 'व्यवसाय',
+      maritalStatus: 'वैवाहिक स्थिति',
+      maritalPlaceholder: 'वैवाहिक स्थिति चुनें',
+      maritalSingle: 'अविवाहित',
+      maritalMarried: 'विवाहित',
+      maritalWidowed: 'विधवा / विधुर',
+      maritalDivorced: 'तलाकशुदा',
+      maritalSeparated: 'अलग रह रहे हैं',
+      ageLabel: 'आज की तिथि पर आयु',
+      ageHelp: 'आपकी जन्म तिथि से गणना की गई है; अनुमानित आयु दर्ज न करें।'
+    })
   })
 });
 

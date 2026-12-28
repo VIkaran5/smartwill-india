@@ -629,7 +629,21 @@ async function main() {
     await page.click('#payNowBtn');
     await page.waitForSelector('#postPaymentState:not(.hidden)', { timeout: 25000 });
     assert.ok(lastOrderId, 'Expected real create-order to produce an orderId');
-    console.log(`Payment verified via real handlers for order ${lastOrderId}`);
+    const postTitleAfterRedirect = (await page.locator('#postPaymentTitle').textContent() || '').trim();
+    const postDiag = await page.evaluate(async () => {
+      const s = window.__swEmuStore?.getState?.() || (await import('/js/state/store.js')).getState();
+      return {
+        isStale: s?.legalEvaluation?.isStale,
+        lifecycle: s?.legalEvaluationLifecycle,
+        evalId: s?.legalEvaluation?.evaluationId,
+        evalWillId: s?.legalEvaluation?.willId,
+        evalOrderId: s?.legalEvaluation?.orderId,
+        paidOrderId: s?.paidOrderId,
+        localEvalExists: Boolean(s?.legalEvaluation)
+      };
+    });
+    assert.ok(/Payment Confirmed|Payment Successful/i.test(postTitleAfterRedirect), `Expected non-scary post-redirect title, got: ${postTitleAfterRedirect} | diag=${JSON.stringify(postDiag)}`);
+    console.log(`Payment verified via real handlers for order ${lastOrderId} (title="${postTitleAfterRedirect}")`);
 
     // 10. Download PDF via real /api/generate-pdf
     const downloadPromise = page.waitForEvent('download', { timeout: 25000 });
@@ -654,11 +668,17 @@ async function main() {
     const pdfText = inflatedChunks.join('\n');
     assert.ok(pdfBuf.subarray(0, 5).toString('ascii') === '%PDF-', 'Downloaded file must start with %PDF-');
     assert.ok(pdfLatin.includes('%%EOF'), 'Downloaded PDF must contain %%EOF');
+    assert.ok(!/\[object\s+object\]/i.test(pdfText), 'Downloaded PDF must contain zero [OBJECT OBJECT] headings');
+    assert.ok(pdfText.includes('SECTION I:'), 'Downloaded PDF must include proper SECTION I: heading');
+    assert.ok(pdfText.includes('ATTESTATION BY TWO WITNESSES'), 'Downloaded PDF must include attestation header');
+    assert.ok(pdfText.includes('Test Executor'), 'Downloaded PDF must include Test Executor (Bug B)');
     assert.ok(pdfText.includes('Dr. Ashok Mehta'), 'Downloaded PDF must contain Witness 1 name');
     assert.ok(pdfText.includes('Suresh Nambiar'), 'Downloaded PDF must contain Witness 2 name');
     assert.ok(!pdfText.includes('RESIDUARY ALLOCATION NOT SPECIFIED'), 'PDF must not contain missing residuary placeholder');
     assert.ok(!/not been independently verified|different local succession law may apply/i.test(pdfText), 'PDF must not contain screen-only warning');
-    console.log(`PDF downloaded & validated: ${pdfBuf.length} bytes (${download.suggestedFilename()})`);
+    const vaAfterDownload = (await page.locator('#versionAllowanceDisplay').textContent() || '').trim();
+    assert.ok(vaAfterDownload.includes('Versions used: 1 of 3'), `Expected Versions used: 1 of 3 right after download, got: "${vaAfterDownload}"`);
+    console.log(`PDF downloaded & validated: ${pdfBuf.length} bytes (${download.suggestedFilename()}); UI="${vaAfterDownload}"`);
 
     // 11. Verify Firestore emulator records
     const orderSnap = await db.collection('orders').doc(lastOrderId).get();
@@ -667,10 +687,13 @@ async function main() {
     assert.equal(orderData.status, 'PAID');
     assert.ok(Array.isArray(orderData.versionAllowance?.issuedSnapshotHashes), 'issuedSnapshotHashes array must exist');
     assert.equal(orderData.versionAllowance.issuedSnapshotHashes.length, 1);
+    assert.ok(Array.isArray(orderData.versionAllowance?.issuedVersionKeys), 'issuedVersionKeys array must exist');
+    assert.equal(orderData.versionAllowance.issuedVersionKeys.length, 1);
     console.log('Firestore emulator order verified:', {
       orderId: lastOrderId,
       status: orderData.status,
-      issuedSnapshotHashesCount: orderData.versionAllowance.issuedSnapshotHashes.length
+      issuedSnapshotHashesCount: orderData.versionAllowance.issuedSnapshotHashes.length,
+      issuedVersionKeysCount: orderData.versionAllowance.issuedVersionKeys.length
     });
     console.log('REAL_FLOW_BROWSER_EMULATOR: PASS');
   } finally {

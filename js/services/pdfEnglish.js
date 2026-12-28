@@ -544,7 +544,8 @@ export function buildEnglishWillBlockTree(willData = {}, doc, config) {
   // Helper for consistent section header styling
   const createSectionHeader = (tag, title, minNextHeight = 18) => {
     return new HeaderBlock(
-      `${tag}  ${title}`,
+      tag,
+      title,
       {
         fontSize: 9.0,
         fontStyle: 'bold',
@@ -919,7 +920,7 @@ export function buildEnglishWillBlockTree(willData = {}, doc, config) {
   executionChildren.push(sigBoxBlock);
 
   // Attestation Section Header
-  executionChildren.push(new HeaderBlock("ATTESTATION BY TWO WITNESSES", {
+  executionChildren.push(new HeaderBlock('', "ATTESTATION BY TWO WITNESSES", {
     fontSize: 8.8,
     fontStyle: 'bold',
     textColor: [133, 93, 20],

@@ -671,6 +671,7 @@ describe('ROI Self-Declaration (Preview-Only) & Production Hard-Lock', () => {
       addressPincode: '500001',
       pincode: '500001',
       maritalStatus: 'MARRIED',
+      isSpecialMarriageAct: false,
       willExecutionDate: '2026-12-26',
       willExecutionPlace: 'Hyderabad, Telangana'
     };

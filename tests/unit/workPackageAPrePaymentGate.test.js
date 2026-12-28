@@ -298,6 +298,7 @@ function makeBaseNonGoaWill(uid, willId, { withParentsEvidence = true } = {}) {
       soundMind: true,
       gender: 'Male',
       religion: 'Hindu',
+      isSpecialMarriageAct: false,
       pob: 'Pune, Maharashtra',
       addressState: 'Maharashtra',
       addressCity: 'Pune',

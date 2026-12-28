@@ -42,6 +42,7 @@ function handleCORS(req, res) {
 
   res.setHeader('Vary', 'Origin');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Access-Control-Expose-Headers', 'X-Version-Allowance, X-Snapshot-Hash, X-Evaluation-Id, X-Issuance-JTI');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
   res.setHeader('Access-Control-Max-Age', '86400'); // Cache preflight for 24h
 

@@ -640,6 +640,7 @@ function createStage2NonGoaWill({ uid = 'usr_stage2_1', willId = 'will_stage2_ro
       soundMind: true,
       gender: 'Female',
       religion: 'Hindu',
+      isSpecialMarriageAct: false,
       pob: 'Pune, Maharashtra',
       addressState: 'Maharashtra',
       addressCity: 'Pune',

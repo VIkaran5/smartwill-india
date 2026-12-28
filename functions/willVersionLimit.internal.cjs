@@ -25,7 +25,9 @@ const INITIAL_VERSION_ALLOWANCE = Object.freeze({
   referralBonusGranted: false,
   referralBonusOrderId: null,
   referralBonusRevoked: false,
-  issuedSnapshotHashes: []
+  issuedSnapshotHashes: [],
+  issuedVersionKeys: [],
+  datePlaceOnlySnapshotHashes: []
 });
 
 function createInitialVersionAllowance({ referralBonusGranted = false, referralBonusOrderId = null } = {}) {
@@ -34,7 +36,9 @@ function createInitialVersionAllowance({ referralBonusGranted = false, referralB
     referralBonusGranted: Boolean(referralBonusGranted),
     referralBonusOrderId: referralBonusGranted ? (referralBonusOrderId || null) : null,
     referralBonusRevoked: false,
-    issuedSnapshotHashes: []
+    issuedSnapshotHashes: [],
+    issuedVersionKeys: [],
+    datePlaceOnlySnapshotHashes: []
   };
 }
 
@@ -44,6 +48,22 @@ function normalizeIssuedHashes(order) {
     : null;
   if (!va || !Array.isArray(va.issuedSnapshotHashes)) return [];
   return va.issuedSnapshotHashes.filter((h) => typeof h === 'string' && h.length === 64);
+}
+
+function normalizeVersionKeys(order) {
+  const va = order && order.versionAllowance && typeof order.versionAllowance === 'object'
+    ? order.versionAllowance
+    : null;
+  if (!va || !Array.isArray(va.issuedVersionKeys)) return [];
+  return va.issuedVersionKeys.filter((h) => typeof h === 'string' && h.length === 64);
+}
+
+function normalizeDatePlaceHashes(order) {
+  const va = order && order.versionAllowance && typeof order.versionAllowance === 'object'
+    ? order.versionAllowance
+    : null;
+  if (!va || !Array.isArray(va.datePlaceOnlySnapshotHashes)) return [];
+  return va.datePlaceOnlySnapshotHashes.filter((h) => typeof h === 'string' && h.length === 64);
 }
 
 function computeVersionAllowance(order) {
@@ -120,6 +140,18 @@ function isSnapshotHashAlreadyIssued(snapshotHash, allValidOrdersForWill = []) {
     if (!ord) continue;
     const hashes = normalizeIssuedHashes(ord);
     if (hashes.includes(snapshotHash)) return true;
+    const datePlaceHashes = normalizeDatePlaceHashes(ord);
+    if (datePlaceHashes.includes(snapshotHash)) return true;
+  }
+  return false;
+}
+
+function isVersionKeyAlreadyIssued(versionKey, allValidOrdersForWill = []) {
+  if (typeof versionKey !== 'string' || !versionKey) return false;
+  for (const ord of allValidOrdersForWill) {
+    if (!ord) continue;
+    const keys = normalizeVersionKeys(ord);
+    if (keys.includes(versionKey)) return true;
   }
   return false;
 }
@@ -157,8 +189,12 @@ async function checkAndRecordVersionIssuanceInTx({
   orderData,
   allValidOrdersForWill = [],
   allValidOrderEntries = [],
-  snapshotHash
+  snapshotHash,
+  versionKey = null
 }) {
+  const effectiveVersionKey = (typeof versionKey === 'string' && versionKey.length === 64)
+    ? versionKey
+    : snapshotHash;
   const entries = Array.isArray(allValidOrderEntries) && allValidOrderEntries.length > 0
     ? allValidOrderEntries
     : [];
@@ -173,6 +209,46 @@ async function checkAndRecordVersionIssuanceInTx({
     return {
       allowed: true,
       isRedownload: true,
+      isDatePlaceOnlyChange: false,
+      countedOrderId: null,
+      allowance: currentAllowance
+    };
+  }
+
+  // Date/place-only changes keep a distinct audit snapshotHash while sharing the
+  // same versionKey — do not consume a paid version slot.
+  const matchedVersionEntryIdx = entries.length > 0
+    ? entries.findIndex((e) => e && e.ref && e.data && normalizeVersionKeys(e.data).includes(effectiveVersionKey))
+    : -1;
+  if (isVersionKeyAlreadyIssued(effectiveVersionKey, candidates)) {
+    if (matchedVersionEntryIdx >= 0) {
+      const mEntry = entries[matchedVersionEntryIdx];
+      const existingVa = (mEntry.data && mEntry.data.versionAllowance && typeof mEntry.data.versionAllowance === 'object')
+        ? mEntry.data.versionAllowance
+        : {};
+      const existingDatePlace = normalizeDatePlaceHashes(mEntry.data);
+      const nextDatePlace = existingDatePlace.includes(snapshotHash)
+        ? existingDatePlace
+        : [...existingDatePlace, snapshotHash];
+      const preservedVa = {
+        baseVersions: computeVersionAllowance(mEntry.data).baseVersions,
+        referralBonusGranted: Boolean(existingVa.referralBonusGranted),
+        referralBonusOrderId: existingVa.referralBonusOrderId || null,
+        referralBonusRevoked: Boolean(existingVa.referralBonusRevoked),
+        issuedSnapshotHashes: normalizeIssuedHashes(mEntry.data),
+        issuedVersionKeys: normalizeVersionKeys(mEntry.data),
+        datePlaceOnlySnapshotHashes: nextDatePlace
+      };
+      if (typeof tx.update === 'function') {
+        await tx.update(mEntry.ref, { versionAllowance: preservedVa });
+      } else {
+        await tx.set(mEntry.ref, { versionAllowance: preservedVa }, { merge: true });
+      }
+    }
+    return {
+      allowed: true,
+      isRedownload: true,
+      isDatePlaceOnlyChange: true,
       countedOrderId: null,
       allowance: currentAllowance
     };
@@ -207,6 +283,10 @@ async function checkAndRecordVersionIssuanceInTx({
   }
 
   const nextIssued = [...targetAllowance.issuedSnapshotHashes, snapshotHash];
+  const existingKeys = normalizeVersionKeys(targetData);
+  const nextKeys = (typeof effectiveVersionKey === 'string' && effectiveVersionKey.length === 64 && !existingKeys.includes(effectiveVersionKey))
+    ? [...existingKeys, effectiveVersionKey]
+    : existingKeys;
   const existingVa = (targetData && targetData.versionAllowance && typeof targetData.versionAllowance === 'object')
     ? targetData.versionAllowance
     : {};
@@ -215,7 +295,9 @@ async function checkAndRecordVersionIssuanceInTx({
     referralBonusGranted: Boolean(existingVa.referralBonusGranted),
     referralBonusOrderId: existingVa.referralBonusOrderId || null,
     referralBonusRevoked: Boolean(existingVa.referralBonusRevoked),
-    issuedSnapshotHashes: nextIssued
+    issuedSnapshotHashes: nextIssued,
+    issuedVersionKeys: nextKeys,
+    datePlaceOnlySnapshotHashes: normalizeDatePlaceHashes(targetData)
   };
 
   if (typeof tx.update === 'function') {
@@ -230,6 +312,7 @@ async function checkAndRecordVersionIssuanceInTx({
   return {
     allowed: true,
     isRedownload: false,
+    isDatePlaceOnlyChange: false,
     countedOrderId: targetOrderId,
     allowance: computeTotalVersionAllowance(updatedCandidates)
   };
@@ -242,6 +325,7 @@ module.exports = {
   computeVersionAllowance,
   computeTotalVersionAllowance,
   isSnapshotHashAlreadyIssued,
+  isVersionKeyAlreadyIssued,
   computeReferralVersionBonus,
   checkAndRecordVersionIssuanceInTx
 };
