@@ -3,7 +3,9 @@
 import { sendWillToEmail } from './email.js';
 import { showToast } from '../ui/toast.js';
 import { logger } from './logger.js';
-import { getAuthHeaders, resetPaymentState } from './payment.js';
+import { getAuthHeaders, resetPaymentState, renderPostPaymentEligibilityBanner } from './payment.js';
+import { formatVersionAllowanceText } from './checkoutEligibility.js';
+import { getState, updateState } from '../state/store.js';
 import { JURISDICTION_STATUS } from '../legal/goaJurisdiction.js';
 
 import { evaluateWillLegalCompliance as evaluateComplianceService, isEvaluationCurrent, markEvaluationStale, invalidateLegalEvaluation } from './legalCompliance.js';
@@ -63,6 +65,9 @@ async function generateWillPDFInner(willData) {
 
   // ── Statutory Security Check (Rule 8 / Final 7 Finding 3): Authoritative Server-Side Legal Evaluation ──
   showToast('loading', 'Evaluating Statutory Compliance...', 'Validating legal regime and execution readiness with compliance server...');
+  if (typeof document !== 'undefined' && window.isPaymentUnlocked) {
+    renderPostPaymentEligibilityBanner(orderId, false, { checking: true });
+  }
 
   let legalEvaluation;
   try {
@@ -98,6 +103,9 @@ async function generateWillPDFInner(willData) {
         (evalJurStatus === JURISDICTION_STATUS.GOA_NOT_APPLICABLE &&
          (legalEvaluation?.nonGoaReleaseApproved === false || legalEvaluation?.releaseGate?.nonGoaEnglishReleaseApproved === false))) {
       const gateMsg = 'Rest-of-India English server PDF issuance is currently disabled pending explicit legal and product approval.';
+      if (typeof document !== 'undefined' && window.isPaymentUnlocked) {
+        renderPostPaymentEligibilityBanner(legalEvaluation?.paidOrderId || orderId, true);
+      }
       showToast('error', 'PDF Release Pending Approval', gateMsg);
       throw new Error(`ERR_NON_GOA_LEGAL_APPROVAL_REQUIRED: ${gateMsg}`);
     }
@@ -127,6 +135,9 @@ async function generateWillPDFInner(willData) {
       logger.warn('[Legal Evaluation] Will generation rejected by compliance server:', detailedMsg);
       if (typeof document !== 'undefined') {
         renderVersionAllowanceUI(legalEvaluation.versionAllowance || null);
+        if (window.isPaymentUnlocked) {
+          renderPostPaymentEligibilityBanner(legalEvaluation?.paidOrderId || orderId, true);
+        }
       }
       showToast('error', 'Will Generation Blocked', detailedMsg);
       throw new Error(`ERR_CANNOT_GENERATE_WILL: ${detailedMsg}`);
@@ -134,6 +145,9 @@ async function generateWillPDFInner(willData) {
   } catch (evalErr) {
     if (evalErr.message && (evalErr.message.includes('ERR_CANNOT_GENERATE_WILL') || evalErr.message.includes('ERR_NON_GOA_LEGAL_APPROVAL_REQUIRED'))) {
       throw evalErr;
+    }
+    if (typeof document !== 'undefined' && window.isPaymentUnlocked) {
+      renderPostPaymentEligibilityBanner(orderId);
     }
     logger.error('[Legal Evaluation] Backend evaluation failed closed:', evalErr);
     showToast('error', 'Compliance Verification Failed', 'Unable to verify legal compliance with server. Please check your internet connection.');
@@ -317,6 +331,15 @@ async function generateWillPDFInner(willData) {
     try {
       const parsedVa = JSON.parse(updatedVaHeader);
       if (parsedVa && typeof parsedVa === 'object') {
+        const curState = getState();
+        if (curState?.legalEvaluation && typeof curState.legalEvaluation === 'object') {
+          updateState({
+            legalEvaluation: {
+              ...curState.legalEvaluation,
+              versionAllowance: parsedVa
+            }
+          });
+        }
         renderVersionAllowanceUI(parsedVa);
       }
     } catch {
@@ -325,6 +348,9 @@ async function generateWillPDFInner(willData) {
   }
 
   await savePdfToDevice(pdfBlob, pdfFileName);
+  if (typeof document !== 'undefined' && window.isPaymentUnlocked) {
+    renderPostPaymentEligibilityBanner(effectiveOrderId, true);
+  }
 
   const sendEmailCheckbox = document.getElementById('sendEmailCheckbox');
   if (sendEmailCheckbox && sendEmailCheckbox.checked) {
@@ -511,6 +537,7 @@ export async function savePdfToDevice(docOrBlob, fileName) {
 export function renderVersionAllowanceUI(va) {
   if (typeof document === 'undefined') return;
   const vaEl = document.getElementById('versionAllowanceDisplay');
+  const postVaEl = document.getElementById('postPaymentVersionAllowanceDisplay');
   const limitBox = document.getElementById('versionLimitReachedBox');
   const limitText = document.getElementById('versionLimitReachedText');
   const repayBtn = document.getElementById('payNewVersionPackBtn');
@@ -520,20 +547,26 @@ export function renderVersionAllowanceUI(va) {
       vaEl.textContent = '';
       vaEl.classList.add('hidden');
     }
+    if (postVaEl) {
+      postVaEl.textContent = '';
+      postVaEl.classList.add('hidden');
+    }
     if (limitBox) limitBox.classList.add('hidden');
     if (limitText) limitText.textContent = '';
     return;
   }
 
-  const used = Number(va.used || 0);
   const totalAllowed = Number(va.totalAllowed || 3);
   const remaining = Number(va.remaining || 0);
+  const message = formatVersionAllowanceText(va);
 
   if (vaEl) {
     vaEl.classList.remove('hidden');
-    vaEl.textContent = remaining > 0
-      ? `Versions used: ${used} of ${totalAllowed} (${remaining} edit${remaining === 1 ? '' : 's'} left) — re-downloads are free.`
-      : `All ${totalAllowed} Will versions used — re-downloads remain free. Refer a friend for 1 extra version or pay ₹299 for 3 more versions.`;
+    vaEl.textContent = message;
+  }
+  if (postVaEl) {
+    postVaEl.classList.remove('hidden');
+    postVaEl.textContent = message;
   }
 
   if (limitBox && limitText) {

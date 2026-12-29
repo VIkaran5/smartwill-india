@@ -349,6 +349,16 @@ function cleanIdentityString(value) {
   return (typeof value === 'string' && value.trim()) ? value.trim() : null;
 }
 
+export function formatVersionAllowanceText(va) {
+  if (!va || typeof va !== 'object') return '';
+  const used = Number(va.used || 0);
+  const totalAllowed = Number(va.totalAllowed || 3);
+  const remaining = Number(va.remaining || 0);
+  return remaining > 0
+    ? `Versions used: ${used} of ${totalAllowed} (${remaining} edit${remaining === 1 ? '' : 's'} left) — re-downloads are free.`
+    : `All ${totalAllowed} Will versions used — re-downloads remain free. Refer a friend for 1 extra version or pay ₹299 for 3 more versions.`;
+}
+
 /**
  * Derives a truthful status for an already-PAID order across Step 6 & Member Dashboard.
  * Never claims "Paid & Legally Validated" unless the current evaluation matches the
@@ -365,18 +375,49 @@ export function derivePaidOrderStatus(state = {}, paidOrder = null, isCurrentEva
   const evalId = cleanIdentityString(evaluation?.evaluationId);
   const evalWillId = cleanIdentityString(evaluation?.willId);
   const evalOrderId = cleanIdentityString(evaluation?.orderId);
+  const isChecking = state?.legalEvaluationLifecycle?.status === 'pending';
 
   const fallbackWillId = orderWillId || stateWillId;
-  const fallbackEvalId = orderEvalId || evalId;
+  const orderBindingConflict = Boolean(evaluation && evalOrderId && orderId && evalOrderId !== orderId);
+  const willIdMismatch = Boolean(evaluation && orderWillId && evalWillId !== orderWillId);
+  const evalIdMismatch = Boolean(evaluation && orderEvalId && evalId !== orderEvalId);
+
+  if (isChecking && !orderBindingConflict && !willIdMismatch) {
+    return {
+      status: 'PENDING_VERIFICATION',
+      isValidated: false,
+      isBlocked: false,
+      isChecking: true,
+      isMismatch: false,
+      needsSupport: false,
+      orderId,
+      willId: fallbackWillId,
+      evaluationId: orderEvalId || (orderWillId ? evalId : null),
+      blockerCode: null,
+      badgeLabel: 'Paid — Checking...',
+      title: 'Payment Confirmed — Checking...',
+      message: 'Checking your Will compliance status now. Do not pay again.',
+      supportMailto: buildSupportMailto({
+        subject: `SmartWill Order Support (${orderId || 'Paid Order'})`,
+        willId: fallbackWillId,
+        evaluationId: orderEvalId || (orderWillId ? evalId : null),
+        orderId
+      })
+    };
+  }
 
   if (!evaluation || !orderWillId) {
     return {
       status: 'PENDING_VERIFICATION',
       isValidated: false,
       isBlocked: false,
+      isChecking: false,
+      isMismatch: false,
+      needsSupport: false,
       orderId,
       willId: fallbackWillId,
       evaluationId: orderEvalId || (orderWillId ? evalId : null),
+      blockerCode: null,
       badgeLabel: 'Paid — Ready to Verify',
       title: 'Payment Confirmed — Ready to Verify & Download',
       message: 'Your payment is confirmed. Click Download Will PDF Document below to run final compliance verification and download your Will. Do not pay again.',
@@ -389,20 +430,20 @@ export function derivePaidOrderStatus(state = {}, paidOrder = null, isCurrentEva
     };
   }
 
-  const orderBindingConflict = Boolean(evalOrderId && orderId && evalOrderId !== orderId);
-  const evalIdMismatch = Boolean(orderEvalId && evalId !== orderEvalId);
-  const willIdMismatch = Boolean(evalWillId !== orderWillId);
-
-  // If local/loaded evaluation belongs to a different evaluationId, willId, or orderId,
-  // never treat it as validating or describing this paid order.
-  if (orderBindingConflict || evalIdMismatch || willIdMismatch) {
+  // Cross-Will or cross-order conflict: never treat local evaluation as validating
+  // or describing this paid order, and preserve support escalation.
+  if (orderBindingConflict || willIdMismatch) {
     return {
       status: 'PENDING_VERIFICATION',
       isValidated: false,
       isBlocked: false,
+      isChecking: false,
+      isMismatch: true,
+      needsSupport: true,
       orderId,
       willId: fallbackWillId,
       evaluationId: orderEvalId || null,
+      blockerCode: null,
       badgeLabel: 'Paid — Verification Needed',
       title: 'Payment Recorded — Verify Legal Status Before Download',
       message:
@@ -420,6 +461,66 @@ export function derivePaidOrderStatus(state = {}, paidOrder = null, isCurrentEva
     willId: orderWillId || evalWillId || stateWillId,
     orderId
   });
+  const isExplicitlyStale = Boolean(
+    !isChecking &&
+    (evaluation?.isStale === true || state?.legalEvaluationLifecycle?.status === 'stale')
+  );
+
+  // Same Will & no conflicting order binding, but evaluationId differs from the
+  // order's original evaluationId (e.g. post-edit or post-redirect re-evaluation).
+  // Never mark VALIDATED; show a real current blocker if blocked, otherwise stay calm.
+  if (evalIdMismatch) {
+    if (!assessment.eligibleForCheckout && isCurrentEval) {
+      return {
+        status: 'BLOCKED',
+        isValidated: false,
+        isBlocked: true,
+        isChecking: false,
+        isMismatch: false,
+        needsSupport: true,
+        orderId,
+        willId: fallbackWillId || evalWillId,
+        evaluationId: assessment.evaluationId || evalId || orderEvalId,
+        blockerCode: assessment.blockerCode,
+        badgeLabel: '⚠ Paid — Legal Review Required',
+        title: 'Payment Recorded — Download Blocked Pending Legal Review',
+        message:
+          `${assessment.message} Your payment is already recorded under Order ${orderId || '(see Ref)'} — please do not pay again. Contact ${SUPPORT_EMAIL} with your Order ID and Evaluation ID for authorized review or refund assistance.`,
+        supportMailto: buildSupportMailto({
+          subject: `SmartWill Paid Order Review / Refund Request (${orderId || 'Order'})`,
+          willId: fallbackWillId || evalWillId,
+          evaluationId: assessment.evaluationId || evalId || orderEvalId,
+          orderId,
+          blockerCode: assessment.blockerCode
+        })
+      };
+    }
+
+    return {
+      status: 'PENDING_VERIFICATION',
+      isValidated: false,
+      isBlocked: false,
+      isChecking: false,
+      isMismatch: false,
+      needsSupport: false,
+      orderId,
+      willId: fallbackWillId || evalWillId,
+      evaluationId: evalId || orderEvalId,
+      blockerCode: null,
+      badgeLabel: isExplicitlyStale ? 'Paid — Changes Pending Verification' : 'Paid — Ready to Verify',
+      title: isExplicitlyStale
+        ? 'Payment Recorded — Draft Changed Since Last Check'
+        : 'Payment Confirmed — Ready to Verify & Download',
+      message: 'Your changes will be verified when you download your Will PDF. Do not pay again.',
+      supportMailto: buildSupportMailto({
+        subject: `SmartWill Order Support (${orderId || 'Paid Order'})`,
+        willId: fallbackWillId || evalWillId,
+        evaluationId: evalId || orderEvalId,
+        orderId
+      })
+    };
+  }
+
   const hasOrderIdentityMatch = Boolean(
     orderEvalId &&
     orderWillId &&
@@ -433,9 +534,13 @@ export function derivePaidOrderStatus(state = {}, paidOrder = null, isCurrentEva
       status: 'VALIDATED',
       isValidated: true,
       isBlocked: false,
+      isChecking: false,
+      isMismatch: false,
+      needsSupport: false,
       orderId,
       willId: orderWillId,
       evaluationId: orderEvalId,
+      blockerCode: null,
       badgeLabel: '✓ Paid & Legally Validated',
       title: 'Payment Successful!',
       message: 'Your payment is verified and your Will passed legal compliance checks.',
@@ -444,23 +549,23 @@ export function derivePaidOrderStatus(state = {}, paidOrder = null, isCurrentEva
   }
 
   if (assessment.eligibleForCheckout) {
-    const isExplicitlyStale = Boolean(
-      state?.legalEvaluationLifecycle?.status !== 'pending' &&
-      (evaluation?.isStale === true || state?.legalEvaluationLifecycle?.status === 'stale')
-    );
     return {
       status: 'PENDING_VERIFICATION',
       isValidated: false,
       isBlocked: false,
+      isChecking: false,
+      isMismatch: false,
+      needsSupport: false,
       orderId,
       willId: fallbackWillId || evalWillId,
       evaluationId: orderEvalId || assessment.evaluationId || evalId,
+      blockerCode: null,
       badgeLabel: isExplicitlyStale ? 'Paid — Re-verification Needed' : 'Paid — Ready to Verify',
       title: isExplicitlyStale
         ? 'Payment Recorded — Draft Changed Since Last Check'
         : 'Payment Confirmed — Ready to Verify & Download',
       message: isExplicitlyStale
-        ? 'Your draft changed after its last check. Re-verify legal compliance before downloading. Do not pay again.'
+        ? 'Your changes will be verified when you download your Will PDF. Do not pay again.'
         : 'Your payment is confirmed. Click Download Will PDF Document below to run final compliance verification and download your Will. Do not pay again.',
       supportMailto: buildSupportMailto({
         subject: `SmartWill Order Support (${orderId || 'Paid Order'})`,
@@ -475,6 +580,9 @@ export function derivePaidOrderStatus(state = {}, paidOrder = null, isCurrentEva
     status: 'BLOCKED',
     isValidated: false,
     isBlocked: true,
+    isChecking: false,
+    isMismatch: false,
+    needsSupport: true,
     orderId,
     willId: fallbackWillId || evalWillId,
     evaluationId: orderEvalId || assessment.evaluationId || evalId,

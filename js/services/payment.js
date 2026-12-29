@@ -9,7 +9,7 @@ import { ROI_SELF_DECL_UI_TEXT } from '../legal/roiSelfDeclaration.js';
 import { WILL_PRICE_INR } from '../config/constants.js';
 import { trackBeginCheckout } from './analytics.js';
 import { initAuthService } from './auth.js';
-import { assessCheckoutEligibility, derivePaidOrderStatus, buildSupportMailto } from './checkoutEligibility.js';
+import { assessCheckoutEligibility, derivePaidOrderStatus, buildSupportMailto, formatVersionAllowanceText } from './checkoutEligibility.js';
 import { getV1UnsupportedReasons } from '../legal/v1Support.js';
 
 function buildV1UnsupportedAssessment(reasons, willId) {
@@ -117,8 +117,11 @@ function renderEligibilityBannerElement(bannerEl, { assessment, evaluation = nul
     return;
   }
 
-  bannerEl.classList.remove('hidden', 'eligibility-banner--verified');
-  bannerEl.classList.add('eligibility-banner--blocked');
+  const tone = assessment.tone || 'blocked';
+  bannerEl.classList.remove('hidden', 'eligibility-banner--verified', 'eligibility-banner--blocked');
+  if (tone === 'blocked') {
+    bannerEl.classList.add('eligibility-banner--blocked');
+  }
   const blockersList = Array.isArray(assessment.blockers) && assessment.blockers.length > 0
     ? `<ul style="margin:6px 0 0 18px; padding:0;">${assessment.blockers.slice(0, 4).map((b) => `<li>${escapeHTML(b)}</li>`).join('')}</ul>`
     : '';
@@ -170,7 +173,7 @@ function lockPayNowForBlockedEligibility(assessment) {
   if (window.lucide) window.lucide.createIcons();
 }
 
-export function renderPostPaymentEligibilityBanner(orderId = null, isCurrentOverride = null) {
+export function renderPostPaymentEligibilityBanner(orderId = null, isCurrentOverride = null, options = null) {
   const state = getState();
   const resolvedOrderId = orderId ||
     state?.paidOrderId ||
@@ -211,7 +214,28 @@ export function renderPostPaymentEligibilityBanner(orderId = null, isCurrentOver
         (state?.legalEvaluationLifecycle?.status === 'completed' || state?.legalEvaluationLifecycle?.status === 'evaluated') &&
         Boolean(state?.legalEvaluation?.payloadDigest || state?.legalEvaluation?.snapshotHash)
       );
-  const paidStatus = derivePaidOrderStatus(state, paidOrderMeta, isCurrent);
+  const evalState = (options?.checking === true && state?.legalEvaluationLifecycle?.status !== 'pending')
+    ? {
+        ...state,
+        legalEvaluationLifecycle: {
+          ...(state?.legalEvaluationLifecycle || {}),
+          status: 'pending'
+        }
+      }
+    : state;
+  const paidStatus = derivePaidOrderStatus(evalState, paidOrderMeta, isCurrent);
+
+  const postVaEl = document.getElementById('postPaymentVersionAllowanceDisplay');
+  if (postVaEl) {
+    const va = !paidStatus.isMismatch ? state?.legalEvaluation?.versionAllowance : null;
+    if (va && typeof va === 'object') {
+      postVaEl.textContent = formatVersionAllowanceText(va);
+      postVaEl.classList.remove('hidden');
+    } else if (paidStatus.isMismatch) {
+      postVaEl.textContent = '';
+      postVaEl.classList.add('hidden');
+    }
+  }
 
   const postTitleEl = document.getElementById('postPaymentTitle') || document.querySelector('#postPaymentState h3');
   if (postTitleEl) {
@@ -225,16 +249,20 @@ export function renderPostPaymentEligibilityBanner(orderId = null, isCurrentOver
       isPostPayment: true
     });
   } else {
+    const isBlockedStyle = paidStatus.status === 'BLOCKED' || paidStatus.isMismatch === true;
     renderEligibilityBannerElement(bannerEl, {
       assessment: {
         eligibleForCheckout: false,
+        tone: isBlockedStyle ? 'blocked' : (paidStatus.isChecking ? 'checking' : 'neutral'),
         title: paidStatus.title,
         message: paidStatus.message,
-        actionHint: 'No repeat payment is needed. Email support with your Order ID and Evaluation ID above.',
+        actionHint: paidStatus.needsSupport
+          ? 'No repeat payment is needed. Email support with your Order ID and Evaluation ID above.'
+          : null,
         orderId: paidStatus.orderId,
         evaluationId: paidStatus.evaluationId,
-        blockerCode: paidStatus.blockerCode || 'ERR_LEGAL_VERIFICATION_NEEDED',
-        supportMailto: paidStatus.supportMailto,
+        blockerCode: paidStatus.blockerCode || null,
+        supportMailto: paidStatus.needsSupport ? paidStatus.supportMailto : null,
         blockers: []
       },
       willId: paidStatus.willId,
@@ -1184,11 +1212,16 @@ export function resetPaymentState() {
   const prePaymentState = document.getElementById('prePaymentState');
   const postPaymentState = document.getElementById('postPaymentState');
   const postBanner = document.getElementById('postPaymentEligibilityBanner');
+  const postVaEl = document.getElementById('postPaymentVersionAllowanceDisplay');
   if (prePaymentState) prePaymentState.classList.remove('hidden');
   if (postPaymentState) postPaymentState.classList.add('hidden');
   if (postBanner) {
     postBanner.classList.add('hidden');
     postBanner.innerHTML = '';
+  }
+  if (postVaEl) {
+    postVaEl.textContent = '';
+    postVaEl.classList.add('hidden');
   }
 
   try {
