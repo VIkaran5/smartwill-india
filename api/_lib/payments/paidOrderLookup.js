@@ -129,6 +129,7 @@ async function evaluateRepaymentEligibility(db, { uid, willId, tx = null }) {
       code: null,
       httpStatus: 200,
       orderId: null,
+      exhaustedValidPaidOrderIds: validOrders.map((v) => v.orderId),
       versionAllowance: allowance,
       message: null
     };
@@ -139,6 +140,7 @@ async function evaluateRepaymentEligibility(db, { uid, willId, tx = null }) {
     code: null,
     httpStatus: 200,
     orderId: null,
+    exhaustedValidPaidOrderIds: [],
     message: null
   };
 }

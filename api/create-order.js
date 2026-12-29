@@ -183,6 +183,8 @@ module.exports = async function handler(req, res, testDeps = {}) {
       nonGoaReleaseApproved: eligibility?.nonGoaReleaseApproved === true,
       eligibleForCheckout: false,
       jurisdictionStatus: eligibility?.jurisdictionStatus || null,
+      ...(eligibility?.alreadyPaid === true ? { alreadyPaid: true } : {}),
+      ...(eligibility?.orderId ? { orderId: eligibility.orderId } : {}),
       ...(eligibility?.details !== undefined ? { details: eligibility.details } : {})
     });
   }
@@ -315,14 +317,9 @@ module.exports = async function handler(req, res, testDeps = {}) {
             txEvalData.willId !== cleanWillId) {
           return { kind: 'evaluation_owner_mismatch' };
         }
-        if (txEvalData.orderId !== undefined &&
-            txEvalData.orderId !== null &&
-            String(txEvalData.orderId).trim() !== '') {
-          return { kind: 'evaluation_already_bound', boundOrderId: String(txEvalData.orderId).trim() };
-        }
-
-        // Single server repayment gate: never charge twice when a valid or
-        // unverified/inconsistent PAID order already exists for this uid + willId.
+        // Single server repayment gate: run BEFORE evaluation_already_bound so
+        // paid users with remaining slots receive ERR_WILL_ALREADY_PAID (unlocking
+        // Download instead of Checkout Paused) and broken PAID records fail closed.
         const repaymentCheck = await evaluateRepaymentEligibility(effectiveDb, {
           uid: auth.uid,
           willId: cleanWillId,
@@ -330,6 +327,23 @@ module.exports = async function handler(req, res, testDeps = {}) {
         });
         if (!repaymentCheck.allowed) {
           return { kind: 'repayment_blocked', repaymentCheck };
+        }
+
+        const boundOrderId = (txEvalData.orderId !== undefined && txEvalData.orderId !== null)
+          ? String(txEvalData.orderId).trim()
+          : '';
+        const boundCheckoutOrderId = (txEvalData.checkoutOrderId !== undefined && txEvalData.checkoutOrderId !== null)
+          ? String(txEvalData.checkoutOrderId).trim()
+          : '';
+        if (boundCheckoutOrderId) {
+          return { kind: 'evaluation_already_bound', boundOrderId: boundCheckoutOrderId };
+        }
+        const exhaustedPaidIds = Array.isArray(repaymentCheck.exhaustedValidPaidOrderIds)
+          ? repaymentCheck.exhaustedValidPaidOrderIds
+          : [];
+        const isExhaustedPaidRebind = Boolean(boundOrderId && exhaustedPaidIds.includes(boundOrderId));
+        if (boundOrderId && !isExhaustedPaidRebind) {
+          return { kind: 'evaluation_already_bound', boundOrderId };
         }
 
         // First serialize web checkouts for the exact user + Will. This lock
@@ -452,10 +466,19 @@ module.exports = async function handler(req, res, testDeps = {}) {
           cashfreeSessionId: null
         });
 
-        t.update(evalRef, {
-          orderId,
-          orderBoundAt: serverTimestamp
-        });
+        if (isExhaustedPaidRebind) {
+          // Preserve evalRef.orderId pointing to the settled exhausted order for old PDF
+          // re-downloads while atomically locking checkoutOrderId to prevent replay/races.
+          t.update(evalRef, {
+            checkoutOrderId: orderId,
+            checkoutOrderBoundAt: serverTimestamp
+          });
+        } else {
+          t.update(evalRef, {
+            orderId,
+            orderBoundAt: serverTimestamp
+          });
+        }
 
         if (attemptCreditRedeemed > 0 || clearStaleReservation) {
           t.set(creditRef, {
@@ -680,12 +703,21 @@ async function releaseFailedOrderReservation(db, admin, orderId, payerUid, reaso
         require('crypto').createHash('sha256').update(`${payerUid}\0${order.willId}`).digest('hex')
       ));
     }
-    if (evalRef && evalDoc && evalDoc.exists && (evalDoc.data() || {}).orderId === orderId) {
-      t.update(evalRef, {
-        orderId: null,
-        lastFailedOrderId: orderId,
-        orderReleasedAt: admin.firestore.FieldValue.serverTimestamp()
-      });
+    if (evalRef && evalDoc && evalDoc.exists) {
+      const evData = evalDoc.data() || {};
+      if (evData.orderId === orderId) {
+        t.update(evalRef, {
+          orderId: null,
+          lastFailedOrderId: orderId,
+          orderReleasedAt: admin.firestore.FieldValue.serverTimestamp()
+        });
+      } else if (evData.checkoutOrderId === orderId) {
+        t.update(evalRef, {
+          checkoutOrderId: null,
+          lastFailedOrderId: orderId,
+          orderReleasedAt: admin.firestore.FieldValue.serverTimestamp()
+        });
+      }
     }
   });
 }

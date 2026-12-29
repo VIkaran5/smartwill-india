@@ -20,6 +20,7 @@ const { validateAssetAllocations } = require('./assetAllocationValidator.cjs');
 const { validateExecutionReadiness, validateNonGoaExecutionReadiness } = require('./executionReadinessValidator.js');
 const { verifyNonGoaReleaseGovernance } = require('./releaseApprovalValidator.js');
 const { isRoiSelfDeclarationEnabled } = require('./roiSelfDeclarationConfig.js');
+const { evaluateRepaymentEligibility } = require('../payments/paidOrderLookup.js');
 
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const CANONICAL_JURISDICTION_STATUSES = new Set(['GOA_APPLICABLE', 'GOA_NOT_APPLICABLE']);
@@ -33,6 +34,8 @@ function rejectEligibility({
   canGenerateWill = false,
   nonGoaReleaseApproved = false,
   jurisdictionStatus = null,
+  alreadyPaid = undefined,
+  orderId = undefined,
   details = undefined
 }) {
   return {
@@ -46,6 +49,8 @@ function rejectEligibility({
     canGenerateWill: canGenerateWill === true,
     nonGoaReleaseApproved: nonGoaReleaseApproved === true,
     jurisdictionStatus,
+    ...(alreadyPaid === true ? { alreadyPaid: true } : {}),
+    ...(orderId ? { orderId } : {}),
     ...(details !== undefined ? { details } : {})
   };
 }
@@ -234,12 +239,57 @@ async function verifyCheckoutEligibility({
     });
   }
 
-  if (evaluation.orderId !== undefined && evaluation.orderId !== null && String(evaluation.orderId).trim() !== '') {
+  const boundOrderId = (evaluation.orderId !== undefined && evaluation.orderId !== null)
+    ? String(evaluation.orderId).trim()
+    : '';
+  const boundCheckoutOrderId = (evaluation.checkoutOrderId !== undefined && evaluation.checkoutOrderId !== null)
+    ? String(evaluation.checkoutOrderId).trim()
+    : '';
+
+  if (boundCheckoutOrderId) {
     return rejectEligibility({
       httpStatus: 409,
       code: 'ERR_EVALUATION_ALREADY_BOUND_TO_ORDER',
       error: 'This legal evaluation is already bound to another order. Please re-verify your Will before starting a new payment.'
     });
+  }
+
+  if (boundOrderId) {
+    // evaluate-legal.js stamps an existing valid PAID orderId onto newly generated evaluations.
+    // Check repayment eligibility BEFORE failing with ERR_EVALUATION_ALREADY_BOUND_TO_ORDER so
+    // paid users with remaining slots unlock Download (ERR_WILL_ALREADY_PAID), broken paid
+    // orders fail closed (ERR_PAID_ORDER_NEEDS_REVIEW), and exhausted paid orders can start a
+    // fresh ₹299 checkout while PENDING/FAILED/unverified bound evaluations stay blocked.
+    const ordersCol = db.collection('orders');
+    if (ordersCol && typeof ordersCol.where === 'function') {
+      const repayCheck = await evaluateRepaymentEligibility(db, { uid, willId: cleanWillId });
+      if (!repayCheck.allowed) {
+        return rejectEligibility({
+          httpStatus: repayCheck.httpStatus || 409,
+          code: repayCheck.code,
+          error: repayCheck.message,
+          canGenerateWill: true,
+          alreadyPaid: Boolean(repayCheck.orderId),
+          orderId: repayCheck.orderId || undefined
+        });
+      }
+      const exhaustedIds = Array.isArray(repayCheck.exhaustedValidPaidOrderIds)
+        ? repayCheck.exhaustedValidPaidOrderIds
+        : [];
+      if (!exhaustedIds.includes(boundOrderId)) {
+        return rejectEligibility({
+          httpStatus: 409,
+          code: 'ERR_EVALUATION_ALREADY_BOUND_TO_ORDER',
+          error: 'This legal evaluation is already bound to another order. Please re-verify your Will before starting a new payment.'
+        });
+      }
+    } else {
+      return rejectEligibility({
+        httpStatus: 409,
+        code: 'ERR_EVALUATION_ALREADY_BOUND_TO_ORDER',
+        error: 'This legal evaluation is already bound to another order. Please re-verify your Will before starting a new payment.'
+      });
+    }
   }
 
   let persistedHash;

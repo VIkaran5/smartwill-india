@@ -750,7 +750,9 @@ export async function createCashfreeOrderSession(name, email, phone, uid, plan =
         canGenerateWill: data.canGenerateWill === true,
         nonGoaReleaseApproved: data.nonGoaReleaseApproved === true,
         eligibleForCheckout: data.eligibleForCheckout === true,
-        jurisdictionStatus: data.jurisdictionStatus || null
+        jurisdictionStatus: data.jurisdictionStatus || null,
+        alreadyPaid: data.alreadyPaid === true,
+        orderId: (typeof data.orderId === 'string' && data.orderId.trim()) ? data.orderId.trim() : null
       };
     }
   } catch (e) {
