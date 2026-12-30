@@ -33,9 +33,9 @@ const SIX_DIGIT_PIN_GLOBAL_RE = /\b[1-9]\d{5}\b/g;
 export const GOA_WORD_REGEX =
   /\b(?:goa|goan|margao|madgaon|panaji|panjim|vasco(?:\s+da\s+gama)?|mapusa|ponda|mormugao|quepem|bicholim|canacona|curchorem|pernem|sanguem|sanquelim|valpoi|calangute|dabolim)\b/i;
 export const DAMAN_DIU_WORD_REGEX =
-  /\b(?:daman|diu|nani\s+daman|moti\s+daman|ghoghla|vanakbara)\b/i;
+  /\b(?:daman|diu|nani\s+daman|moti\s+daman|ghoghla|vanakbara|wanakbara)\b/i;
 export const GOA_DAMAN_DIU_WORD_REGEX =
-  /\b(?:goa|goan|salcete|bardez|tiswadi|sattari|dharbandora|candolim|anjuna|colva|benaulim|porvorim|cortalim|aldona|siolim|margao|madgaon|panaji|panjim|vasco(?:\s+da\s+gama)?|mapusa|ponda|mormugao|quepem|bicholim|canacona|curchorem|pernem|sanguem|sanquelim|valpoi|calangute|dabolim|daman|diu|nani\s+daman|moti\s+daman|ghoghla|vanakbara)\b/i;
+  /\b(?:goa|goan|salcete|bardez|tiswadi|sattari|dharbandora|candolim|anjuna|colva|benaulim|porvorim|cortalim|aldona|siolim|margao|madgaon|panaji|panjim|vasco(?:\s+da\s+gama)?|mapusa|ponda|mormugao|quepem|bicholim|canacona|curchorem|pernem|sanguem|sanquelim|valpoi|calangute|dabolim|daman|diu|nani\s+daman|moti\s+daman|ghoghla|vanakbara|wanakbara)\b/i;
 
 // Names in Hindi, Telugu and Portuguese script. \b only works for ASCII letters.
 export const GOA_DAMAN_DIU_NATIVE_REGEX =

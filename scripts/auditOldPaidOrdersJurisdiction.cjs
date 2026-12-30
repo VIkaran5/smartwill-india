@@ -18,6 +18,27 @@ function shortHash(value) {
   return crypto.createHash('sha256').update(String(value || ''), 'utf8').digest('hex').slice(0, 12);
 }
 
+function toComparableMs(value) {
+  if (!value) return 0;
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? 0 : value.getTime();
+  if (typeof value === 'object') {
+    if (typeof value.toDate === 'function') {
+      try {
+        const d = value.toDate();
+        if (d instanceof Date && !Number.isNaN(d.getTime())) return d.getTime();
+      } catch (_) {}
+    }
+    const secs = value._seconds !== undefined ? Number(value._seconds) : Number(value.seconds);
+    if (Number.isFinite(secs)) return secs * 1000;
+  }
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 0;
+}
+
 function classifyInvalidPaidOrderReasons(order, { uid, willId, orderId }) {
   const reasons = [];
   if (!order || typeof order !== 'object') return ['ORDER_NOT_OBJECT'];
@@ -58,6 +79,8 @@ async function auditOldPaidOrders(db) {
     },
     blockedByUndeterminedJurisdictionCount: 0,
     snapshotDriftCount: 0,
+    legacyVersionCountingCount: 0,
+    legacyVersionCountingOrderHashes: [],
     sampleBlockedOrderHashes: []
   };
 
@@ -81,6 +104,13 @@ async function auditOldPaidOrders(db) {
       });
     }
 
+    if (!Array.isArray(order.issuedVersionKeys)) {
+      summary.legacyVersionCountingCount += 1;
+      if (summary.legacyVersionCountingOrderHashes.length < 50) {
+        summary.legacyVersionCountingOrderHashes.push(shortHash(orderId));
+      }
+    }
+
     if (!willId) {
       summary.jurisdictionBreakdown.OTHER_OR_MISSING_EVAL += 1;
       continue;
@@ -93,7 +123,7 @@ async function auditOldPaidOrders(db) {
       const willData = willSnap && willSnap.exists ? (willSnap.data() || null) : null;
       const evalSnap = await willRef.collection('evaluations').get();
       const evalDocs = (evalSnap && Array.isArray(evalSnap.docs)) ? evalSnap.docs.map((d) => d.data() || {}) : [];
-      evalDocs.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+      evalDocs.sort((a, b) => toComparableMs(b.createdAt) - toComparableMs(a.createdAt));
       cached = { willData, latestEval: evalDocs[0] || null };
       willCache.set(willId, cached);
     }
