@@ -397,9 +397,9 @@ function renderRoiSelfDeclarationMarkup(roiEl, state, force = false) {
     const disabledAttr = signals.detected ? 'disabled' : '';
     const nameAttr = `roiDeclQ_${q.id}`;
     return `
-      <fieldset class="mt-2 p-2" style="border:1px solid rgba(148,163,184,0.3);border-radius:6px;" data-roi-question="${escapeAttribute(q.id)}">
-        <legend class="text-sm font-medium" style="margin-bottom:6px;">${idx + 1}. ${escapeAttribute(qText)}</legend>
-        <div style="display:flex;gap:14px;flex-wrap:wrap;">
+      <fieldset class="mt-2 p-2" style="border:1px solid rgba(148,163,184,0.3);border-radius:6px;min-width:0;max-width:100%;box-sizing:border-box;" data-roi-question="${escapeAttribute(q.id)}">
+        <legend class="text-sm font-medium" style="float:left;width:100%;margin-bottom:6px;padding:0;line-height:1.4;overflow-wrap:break-word;box-sizing:border-box;">${idx + 1}. ${escapeAttribute(qText)}</legend>
+        <div style="clear:both;display:flex;gap:14px;flex-wrap:wrap;">
           <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
             <input type="radio" name="${nameAttr}" value="NO" ${selected === 'NO' ? 'checked' : ''} ${disabledAttr}>
             <span>${escapeAttribute(ui.no)}</span>
