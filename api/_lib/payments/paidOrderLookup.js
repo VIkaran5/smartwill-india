@@ -92,12 +92,46 @@ async function findPaidOrdersForWill(db, { uid, willId, tx = null }) {
   return { validOrders, invalidOrders };
 }
 
+async function findUnlinkedPaidOrdersForUser(db, { uid, tx = null }) {
+  if (!db || !uid) return [];
+  const ordersCol = db.collection('orders');
+  if (!ordersCol || typeof ordersCol.where !== 'function') return [];
+  const query = ordersCol
+    .where('uid', '==', uid)
+    .where('status', '==', 'PAID');
+  const snap = tx ? await tx.get(query) : await query.get();
+  if (!snap || snap.empty || !Array.isArray(snap.docs)) return [];
+  const unlinked = [];
+  for (const doc of snap.docs) {
+    const order = (doc && typeof doc.data === 'function' ? doc.data() : null) || {};
+    const hasWillId = typeof order.willId === 'string' && order.willId.trim().length > 0;
+    if (!hasWillId) {
+      const orderId = (typeof order.orderId === 'string' && order.orderId.trim())
+        ? order.orderId.trim()
+        : (doc && typeof doc.id === 'string' ? doc.id.trim() : null);
+      unlinked.push({ orderId: orderId || null });
+    }
+  }
+  return unlinked;
+}
+
 /**
  * Single server function deciding: "may this user pay again for this Will?"
- * No version limit yet — any valid PAID order blocks a second charge with ERR_WILL_ALREADY_PAID,
- * and any invalid/inconsistent PAID order fails closed with ERR_PAID_ORDER_NEEDS_REVIEW.
+ * Fail closed if the user has ANY PAID order missing a valid willId (legacy unlinked order),
+ * or ANY invalid/inconsistent PAID order for this Will. Never loosen isValidPaidOrderRecord.
  */
 async function evaluateRepaymentEligibility(db, { uid, willId, tx = null }) {
+  const unlinkedOrders = await findUnlinkedPaidOrdersForUser(db, { uid, tx });
+  if (unlinkedOrders.length > 0) {
+    return {
+      allowed: false,
+      code: 'ERR_PAID_ORDER_NEEDS_REVIEW',
+      httpStatus: 409,
+      orderId: null,
+      message: 'An existing payment record for this Will could not be verified automatically. Please contact support before paying again.'
+    };
+  }
+
   const { validOrders, invalidOrders } = await findPaidOrdersForWill(db, { uid, willId, tx });
 
   if (invalidOrders.length > 0) {
