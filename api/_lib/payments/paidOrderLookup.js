@@ -146,15 +146,20 @@ async function evaluateRepaymentEligibility(db, { uid, willId, tx = null }) {
 
   if (validOrders.length > 0) {
     const allowance = computeTotalVersionAllowance(validOrders.map((v) => v.order));
-    if (allowance.remaining > 0) {
-      const orderWithSlot = validOrders.find((v) => computeVersionAllowance(v.order).remaining > 0) || validOrders[0];
+    if (allowance.unlimited === true || allowance.remaining > 0) {
+      const orderWithSlot = validOrders.find((v) => {
+        const va = computeVersionAllowance(v.order);
+        return va.unlimited === true || va.remaining > 0;
+      }) || validOrders[0];
       return {
         allowed: false,
         code: 'ERR_WILL_ALREADY_PAID',
         httpStatus: 409,
         orderId: orderWithSlot.orderId,
         versionAllowance: allowance,
-        message: `This Will is already paid (${allowance.remaining} edit${allowance.remaining === 1 ? '' : 's'} remaining). You can download it without paying again.`
+        message: allowance.unlimited === true
+          ? 'This Will is already paid (unlimited edits included). You can download it without paying again.'
+          : `This Will is already paid (${allowance.remaining} edit${allowance.remaining === 1 ? '' : 's'} remaining). You can download it without paying again.`
       };
     }
     // Total allowance exhausted across ALL valid PAID orders: allow a fresh ₹299 payment.

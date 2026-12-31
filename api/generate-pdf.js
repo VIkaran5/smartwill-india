@@ -1037,10 +1037,13 @@ function createGeneratePdfHandler(factoryDeps = {}) {
       res.setHeader('X-Issuance-JTI', claims.jti);
       if (txVersionResult && txVersionResult.allowance) {
         const a = txVersionResult.allowance;
+        const isUnlimited = a.unlimited === true;
         res.setHeader('X-Version-Allowance', JSON.stringify({
           used: Number(a.used || 0),
-          totalAllowed: Number(a.totalAllowed || 0),
-          remaining: Number(a.remaining || 0),
+          unlimited: isUnlimited,
+          legacyUnlimitedEdits: isUnlimited,
+          totalAllowed: isUnlimited ? null : Number(a.totalAllowed || 0),
+          remaining: isUnlimited ? null : Number(a.remaining || 0),
           isRedownload: Boolean(txVersionResult.isRedownload),
           isDatePlaceOnlyChange: Boolean(txVersionResult.isDatePlaceOnlyChange)
         }));

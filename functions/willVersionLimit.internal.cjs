@@ -66,6 +66,10 @@ function normalizeDatePlaceHashes(order) {
   return va.datePlaceOnlySnapshotHashes.filter((h) => typeof h === 'string' && h.length === 64);
 }
 
+function isLegacyUnlimitedOrder(order) {
+  return Boolean(order && typeof order === 'object' && order.legacyUnlimitedEdits === true);
+}
+
 function computeVersionAllowance(order) {
   const va = order && order.versionAllowance && typeof order.versionAllowance === 'object'
     ? order.versionAllowance
@@ -76,14 +80,30 @@ function computeVersionAllowance(order) {
   const referralBonusGranted = va.referralBonusGranted === true;
   const referralBonusRevoked = va.referralBonusRevoked === true;
   const referralBonus = (referralBonusGranted && !referralBonusRevoked) ? 1 : 0;
-  const totalAllowed = baseVersions + referralBonus;
   const issuedSnapshotHashes = normalizeIssuedHashes(order);
   const used = issuedSnapshotHashes.length;
+  if (isLegacyUnlimitedOrder(order)) {
+    return {
+      baseVersions,
+      referralBonus,
+      referralBonusGranted,
+      referralBonusRevoked,
+      unlimited: true,
+      legacyUnlimitedEdits: true,
+      totalAllowed: null,
+      used,
+      remaining: null,
+      issuedSnapshotHashes
+    };
+  }
+  const totalAllowed = baseVersions + referralBonus;
   return {
     baseVersions,
     referralBonus,
     referralBonusGranted,
     referralBonusRevoked,
+    unlimited: false,
+    legacyUnlimitedEdits: false,
     totalAllowed,
     used,
     remaining: Math.max(0, totalAllowed - used),
@@ -93,7 +113,7 @@ function computeVersionAllowance(order) {
 
 /**
  * Single source of truth for total version allowance across ALL valid PAID orders
- * belonging to a user + Will. A new ₹299 payment is allowed ONLY when `remaining === 0`.
+ * belonging to a user + Will. A new ₹299 payment is allowed ONLY when `!unlimited && remaining === 0`.
  */
 function computeTotalVersionAllowance(allValidOrders = []) {
   const orders = Array.isArray(allValidOrders) ? allValidOrders.filter(Boolean) : [];
@@ -101,6 +121,8 @@ function computeTotalVersionAllowance(allValidOrders = []) {
     return {
       baseVersions: 0,
       referralBonus: 0,
+      unlimited: false,
+      legacyUnlimitedEdits: false,
       totalAllowed: 0,
       used: 0,
       remaining: 0,
@@ -113,19 +135,39 @@ function computeTotalVersionAllowance(allValidOrders = []) {
   let totalAllowed = 0;
   let used = 0;
   let remaining = 0;
+  let hasUnlimited = false;
   const hashSet = new Set();
   for (const ord of orders) {
     const va = computeVersionAllowance(ord);
     baseVersions += va.baseVersions;
     referralBonus += va.referralBonus;
-    totalAllowed += va.totalAllowed;
+    if (va.unlimited) {
+      hasUnlimited = true;
+    } else {
+      totalAllowed += va.totalAllowed;
+      remaining += va.remaining;
+    }
     used += va.used;
-    remaining += va.remaining;
     for (const h of va.issuedSnapshotHashes) hashSet.add(h);
+  }
+  if (hasUnlimited) {
+    return {
+      baseVersions,
+      referralBonus,
+      unlimited: true,
+      legacyUnlimitedEdits: true,
+      totalAllowed: null,
+      used,
+      remaining: null,
+      orderCount: orders.length,
+      issuedSnapshotHashes: Array.from(hashSet)
+    };
   }
   return {
     baseVersions,
     referralBonus,
+    unlimited: false,
+    legacyUnlimitedEdits: false,
     totalAllowed,
     used,
     remaining,
@@ -263,7 +305,11 @@ async function checkAndRecordVersionIssuanceInTx({
   let targetAllowance = computeVersionAllowance(orderData);
 
   if (entries.length > 0) {
-    const idx = entries.findIndex((e) => e && e.ref && e.data && computeVersionAllowance(e.data).remaining > 0);
+    const idx = entries.findIndex((e) => {
+      if (!e || !e.ref || !e.data) return false;
+      const ea = computeVersionAllowance(e.data);
+      return ea.unlimited || ea.remaining > 0;
+    });
     if (idx >= 0) {
       const withSlot = entries[idx];
       targetIdx = idx;
@@ -276,7 +322,7 @@ async function checkAndRecordVersionIssuanceInTx({
       err.versionAllowance = currentAllowance;
       throw err;
     }
-  } else if (targetAllowance.used >= targetAllowance.totalAllowed) {
+  } else if (!targetAllowance.unlimited && targetAllowance.used >= targetAllowance.totalAllowed) {
     const err = new Error('ERR_VERSION_LIMIT_REACHED');
     err.versionAllowance = currentAllowance;
     throw err;

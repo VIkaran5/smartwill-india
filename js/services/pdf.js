@@ -556,6 +556,7 @@ export function renderVersionAllowanceUI(va) {
     return;
   }
 
+  const isUnlimited = va.unlimited === true || va.legacyUnlimitedEdits === true;
   const totalAllowed = Number(va.totalAllowed || 3);
   const remaining = Number(va.remaining || 0);
   const message = formatVersionAllowanceText(va);
@@ -570,7 +571,7 @@ export function renderVersionAllowanceUI(va) {
   }
 
   if (limitBox && limitText) {
-    if (remaining <= 0) {
+    if (!isUnlimited && remaining <= 0) {
       limitText.textContent = `All ${totalAllowed} Will versions used — re-downloads remain free. Refer a friend for 1 extra version or pay ₹299 for 3 more versions.`;
       limitBox.classList.remove('hidden');
       if (repayBtn && !repayBtn.dataset.bound) {

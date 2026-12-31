@@ -105,10 +105,10 @@ export const en = {
   "comp.row5Ai": "⚠️ Trained on public AI models",
   "comp.row5A": "⚠️ Handled by office typists/clerks",
   "comp.row5B": "🔒 Zero-Knowledge Client AES-GCM",
-  "comp.row6": "Future Lifetime Edits",
+  "comp.row6": "Included Edited Versions",
   "comp.row6Ai": "Re-prompt from scratch",
   "comp.row6A": "Paid consultation every visit",
-  "comp.row6B": "✅ Free Lifetime Digital Edits",
+  "comp.row6B": "✅ First Will + 2 Free Changes (+1 by Referral)",
 
   // Pricing Section
   "pricing.title": "Simple, Honest Pricing",
@@ -121,8 +121,8 @@ export const en = {
   "pricing.feat2": "Formatted under Indian Succession Act 1925",
   "pricing.feat3": "Instant PDF Download",
   "pricing.feat4": "2-Witness Signing & Execution Guide",
-  "pricing.feat5": "Trilingual Support (English, Telugu, Hindi)",
-  "pricing.feat6": "Free Unlimited Storage & Digital Edits",
+  "pricing.feat5": "English, Telugu & Hindi UI (Legal English PDF; Telugu & Hindi PDFs deferred)",
+  "pricing.feat6": "First Will + 2 Free Changes (+1 by Referral) & Free Re-downloads",
   "pricing.cta": "Get Started Now - ₹299",
   "pricing.courierAddon": "📦 Optional: Hardcopy Print & Legal Execution Kit delivered to home (+₹499)",
 
@@ -133,7 +133,7 @@ export const en = {
   "faq.q2": "What happens after I download the PDF?",
   "faq.a2": "Print the generated PDF, sign on every page in front of 2 witnesses (who also sign). Store it in a safe place or in your SmartWill vault.",
   "faq.q3": "Can I edit my Will later if I buy new property or assets?",
-  "faq.a3": "Yes! You can log back into SmartWill anytime to update your assets or beneficiaries and download an updated Will for free.",
+  "faq.a3": "Yes! Your ₹299 order includes your first Will plus 2 free edited versions (3 total), and you earn 1 extra version when a referred friend completes their first payment. Re-downloading any generated version is free and unlimited; after all versions are used, 3 more versions cost ₹299.",
   "faq.q4": "Are my financial asset details secure?",
   "faq.a4": "Absolutely. We use modern AES-256 client and cloud encryption. Your private financial data is accessible only by you.",
 
@@ -332,7 +332,7 @@ export const en = {
   // Step 6: Payment & PDF Download
   "form.downloadTitle": "🎉 Step 6: Payment & Instant PDF Download",
   "form.pdfLanguageLabel": "📄 Select Generated Will PDF Document Language:",
-  "form.pdfLanguageNote": "(Note: You can keep the website in English while generating your Will in Telugu or Hindi)",
+  "form.pdfLanguageNote": "(Note: Official paid PDF downloads are currently available in Legal English only; Telugu and Hindi PDF downloads are temporarily deferred)",
   "form.pdfLangEn": "English (Legal Standard)",
   "form.pdfLangTe": "తెలుగు (Telugu)",
   "form.pdfLangHi": "हिंदी (Hindi)",
@@ -397,7 +397,7 @@ export const en = {
   "awareness.rule3Desc": "Under Section 18 of the Registration Act 1908, registering a Will is optional. An unregistered Will has equal legal force.",
   "awareness.rule4Title": "Any Indian Language Permitted",
   "awareness.rule4Desc": "You can legally draft your Will in English, Telugu, Hindi, or any regional language understood by you.",
-  "awareness.rule5Title": "Unlimited Lifetime Updates",
+  "awareness.rule5Title": "Amend or Revoke Anytime",
   "awareness.rule5Desc": "You can amend or revoke your Will anytime. The latest dated Will automatically supersedes all older versions.",
 
   "awareness.invalidHeading": "Critical Traps & Illegal Mistakes",

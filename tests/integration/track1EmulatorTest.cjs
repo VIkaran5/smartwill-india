@@ -354,6 +354,18 @@ async function runTests() {
     body: JSON.stringify({ fields: { receiptEmail: { mapValue: { fields: { status: { stringValue: 'PENDING' } } } } } })
   });
   assert.equal(r.status, 403, 'Client update to orders.receiptEmail must be denied');
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/orders/${ruleOrderId}?updateMask.fieldPaths=legacyUnlimitedEdits`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Authorization: makeJwt(ownerUid) },
+    body: JSON.stringify({ fields: { legacyUnlimitedEdits: { booleanValue: true } } })
+  });
+  assert.equal(r.status, 403, 'Client update setting orders.legacyUnlimitedEdits must be denied');
+  r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/orders?documentId=client-forged-unlimited`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: makeJwt(ownerUid) },
+    body: JSON.stringify({ fields: { uid: { stringValue: ownerUid }, status: { stringValue: 'PAID' }, legacyUnlimitedEdits: { booleanValue: true } } })
+  });
+  assert.equal(r.status, 403, 'Client create on /orders with legacyUnlimitedEdits must be denied');
   r = await fetch(`http://${firestoreHost}/v1/projects/${projectId}/databases/(default)/documents/orders/${ruleOrderId}`, {
     method: 'DELETE',
     headers: { Authorization: makeJwt(ownerUid) }

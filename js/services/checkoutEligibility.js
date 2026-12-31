@@ -352,6 +352,9 @@ function cleanIdentityString(value) {
 export function formatVersionAllowanceText(va) {
   if (!va || typeof va !== 'object') return '';
   const used = Number(va.used || 0);
+  if (va.unlimited === true || va.legacyUnlimitedEdits === true) {
+    return `Legacy unlimited edits active (${used} version${used === 1 ? '' : 's'} generated) — edits and re-downloads are free.`;
+  }
   const totalAllowed = Number(va.totalAllowed || 3);
   const remaining = Number(va.remaining || 0);
   return remaining > 0
