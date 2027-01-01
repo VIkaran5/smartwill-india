@@ -226,6 +226,12 @@ async function runLegacyBackfill({
       continue;
     }
 
+    // The stored orderId must be this document's own ID, or Cashfree would verify a different order.
+    if (isNonEmptyString(order.orderId) && order.orderId.trim() !== String(doc.id)) {
+      bumpReason(report.skippedReasons, 'ORDER_ID_DOC_ID_MISMATCH');
+      continue;
+    }
+
     const cfCheck = await verifyOrderWithCashfree({ orderId, order, cashfreeConfig, fetchFn });
     if (!cfCheck.ok) {
       bumpReason(report.skippedReasons, cfCheck.reason);
@@ -260,7 +266,7 @@ async function runLegacyBackfill({
     orders: planned.map((p) => ({ orderId: p.orderId, data: p.beforeData, plannedPatch: p.patch }))
   };
   fs.mkdirSync(path.dirname(resolvedBackupPath), { recursive: true });
-  fs.writeFileSync(resolvedBackupPath, JSON.stringify(backupPayload, null, 2), { encoding: 'utf8', mode: 0o600 });
+  fs.writeFileSync(resolvedBackupPath, JSON.stringify(backupPayload, null, 2), { encoding: 'utf8', mode: 0o600, flag: 'wx' }); // never overwrite an earlier backup
   const stat = fs.statSync(resolvedBackupPath);
   if (!stat || stat.size === 0) {
     fail('ERR_BACKUP_WRITE_FAILED', 'Pre-change backup file was empty; aborting with zero writes.');
