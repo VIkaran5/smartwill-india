@@ -171,6 +171,22 @@ async function verifyAndSettleOrder({
           throw new Error('ERR_ORDER_TERMS_CHANGED');
         }
 
+        // Mirror reconcileOrders.js: while Cashfree still reports ACTIVE, the order remains
+        // payable. Keep Firestore PENDING and keep any credit reservation locked so create-order
+        // reuses this order and the reconciler keeps checking it.
+        if (!isPaid && result && result.order_status === 'ACTIVE') {
+          return {
+            orderId,
+            status: orderDocData.status || 'PENDING',
+            is_paid: false,
+            amount: Number(result.order_amount),
+            willId: orderDocData.willId || null,
+            evaluationId: orderDocData.evaluationId || null,
+            transitionedToPaid: false,
+            preservedSettledPaid: false
+          };
+        }
+
         const creditRedeemed = orderDocData.creditRedeemed || 0;
         const referredBy = orderDocData.referredBy || null;
         const shouldApplyCredits = Boolean(isPaid);
