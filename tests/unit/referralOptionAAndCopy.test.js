@@ -118,4 +118,18 @@ describe('Referral Option A (+1 free edit only, grandfather old balance) & old-c
     const src = fs.readFileSync(path.join(ROOT, 'privacy.html'), 'utf8');
     expect(src).toMatch(/referral count and edit bonus/i);
   });
+
+  it('6. auth.js, terms.html, legalBot.js, FAQ (en/te/hi), index.html, and app.html state at most ONE referral bonus version per ₹299 order', () => {
+    const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    expect(read('js/services/auth.js')).not.toMatch(/\+1 edit \/ friend/i);
+    expect(read('js/services/auth.js')).toMatch(/At most one extra version for each ₹299 order/i);
+    expect(read('terms.html')).toMatch(/at most one referral bonus version per ₹299 order/i);
+    expect(read('js/ui/legalBot.js')).toMatch(/at most one referral bonus version per ₹299 order/i);
+    expect(read('js/ui/legalBot.js')).toContain('ప్రతి ₹299 ఆర్డర్‌కు గరిష్ఠంగా 1 రిఫరల్ బోనస్ వెర్షన్ మాత్రమే');
+    expect(read('js/i18n/dictionaries/en.js')).toMatch(/at most one referral bonus version per ₹299 order/i);
+    expect(read('js/i18n/dictionaries/te.js')).toContain('ప్రతి ₹299 ఆర్డర్‌కు గరిష్ఠంగా 1 రిఫరల్ బోనస్ వెర్షన్ మాత్రమే');
+    expect(read('js/i18n/dictionaries/hi.js')).toContain('प्रति ₹299 ऑर्डर अधिकतम एक रेफरल बोनस संस्करण ही मिलेगा');
+    expect(read('index.html')).toMatch(/at most one referral bonus version per ₹299 order/i);
+    expect(read('app.html')).toMatch(/at most one referral bonus version per ₹299 order/i);
+  });
 });

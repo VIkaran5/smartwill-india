@@ -715,13 +715,13 @@ export async function openDashboardModal() {
         <div class="dashboard-referral-header">
           <div>
             <h4>🎁 Invite Friends &amp; Get +1 Free Edit</h4>
-            <p>Share your personal invite link. When a friend completes their first paid Will, you earn +1 extra edited version on your Will (once per friend).</p>
+            <p>Share your personal invite link. When a friend completes their first paid Will, you get +1 extra edited version. At most one extra version for each ₹299 order, however many friends you invite.</p>
             ${discountNotice}
           </div>
           <div class="dashboard-referral-credit-pill">
             <div style="font-size:0.7rem; color:var(--text-subtle); text-transform:uppercase; font-weight:700;">${refData.balance > 0 ? 'Legacy Credit' : 'Referred'}</div>
             <div class="amt">${refData.balance > 0 ? `₹${refData.balance}` : `${refData.totalReferred || 0}`}</div>
-            <div style="font-size:0.7rem; color:var(--text-muted);">${refData.balance > 0 ? `(${refData.totalReferred} referred)` : '+1 edit / friend'}</div>
+            <div style="font-size:0.7rem; color:var(--text-muted);">${refData.balance > 0 ? `(${refData.totalReferred} referred)` : 'max +1 per order'}</div>
           </div>
         </div>
 

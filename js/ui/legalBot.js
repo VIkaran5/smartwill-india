@@ -79,9 +79,9 @@ Under Section 67 of the Indian Succession Act, a beneficiary (or their spouse) m
     title: 'Why ₹299 vs ₹15,000 for a traditional lawyer?',
     titleTe: 'లాయర్ ఫీజు ₹15,000 vs SmartWill ₹299 ఎందుకు?',
     answer: `<strong>Smart legal automation passes the savings to you.</strong><br><br>
-Traditional lawyers charge ₹10,000 to ₹50,000 for drafting, plus billable hours and notary coordination. SmartWill automates standardized statutory drafting under Section 63 for a flat <strong>₹299</strong>, including your first Legal English Will plus 2 free edited versions (3 total), and +1 extra version when a referred friend completes their first paid order.`,
+Traditional lawyers charge ₹10,000 to ₹50,000 for drafting, plus billable hours and notary coordination. SmartWill automates standardized statutory drafting under Section 63 for a flat <strong>₹299</strong>, including your first Legal English Will plus 2 free edited versions (3 total), and +1 extra version when a referred friend completes their first paid order (at most one referral bonus version per ₹299 order).`,
     answerTe: `<strong>లీగల్ ఆటోమేషన్ ద్వారా ఆదాను మీకే అందిస్తున్నాము!</strong><br><br>
-సాంప్రదాయ న్యాయవాదులు డ్రాఫ్టింగ్ మరియు నోటరీ కోసం ₹10,000 నుండి ₹50,000 వరకు వసూలు చేస్తారు. SmartWill భారతీయ వారసత్వ చట్టం సెక్షన్ 63 ప్రకారం ప్రామాణిక డ్రాఫ్టింగ్‌ను కేవలం <strong>₹299</strong>కే అందిస్తుంది. ఇందులో మీ మొదటి ఇంగ్లీష్ వీలునామా + 2 ఉచిత మార్పుల వెర్షన్లు (మొత్తం 3), మరియు రిఫర్ చేసిన స్నేహితుడు మొదటిసారి చెల్లించినప్పుడు +1 అదనపు వెర్షన్ ఉంటాయి.`,
+సాంప్రదాయ న్యాయవాదులు డ్రాఫ్టింగ్ మరియు నోటరీ కోసం ₹10,000 నుండి ₹50,000 వరకు వసూలు చేస్తారు. SmartWill భారతీయ వారసత్వ చట్టం సెక్షన్ 63 ప్రకారం ప్రామాణిక డ్రాఫ్టింగ్‌ను కేవలం <strong>₹299</strong>కే అందిస్తుంది. ఇందులో మీ మొదటి ఇంగ్లీష్ వీలునామా + 2 ఉచిత మార్పుల వెర్షన్లు (మొత్తం 3), మరియు రిఫర్ చేసిన స్నేహితుడు మొదటిసారి చెల్లించినప్పుడు +1 అదనపు వెర్షన్ ఉంటాయి (ప్రతి ₹299 ఆర్డర్‌కు గరిష్ఠంగా 1 రిఫరల్ బోనస్ వెర్షన్ మాత్రమే).`,
     cta: { text: 'Get Started for ₹299', link: '/app', type: 'gold' },
     ctaTe: '₹299కే ప్రారంభించండి'
   },
@@ -125,9 +125,9 @@ Our sample document demonstrates the exact declaration of sound mind, executor a
     title: 'Can I update or edit my Will later if I buy new property?',
     titleTe: 'తర్వాత కొత్త ఆస్తి కొంటే వీలునామాను మార్చుకోవచ్చా?',
     answer: `<strong>Yes — your ₹299 order includes 2 free edited versions (3 total)!</strong><br><br>
-You get your first finalized Legal English Will plus 2 free edited versions (3 unique versions total), and +1 extra version when a referred friend completes their first paid order. Re-downloading any generated version is free and unlimited, and date-only or place-only updates do not use a slot. After all included versions are used, 3 more versions cost ₹299. Each new signed Will automatically revokes earlier versions.`,
+You get your first finalized Legal English Will plus 2 free edited versions (3 unique versions total), and +1 extra version when a referred friend completes their first paid order (at most one referral bonus version per ₹299 order, however many friends you invite). Re-downloading any generated version is free and unlimited, and date-only or place-only updates do not use a slot. After all included versions are used, 3 more versions cost ₹299. Each new signed Will automatically revokes earlier versions.`,
     answerTe: `<strong>అవును — ₹299లో 2 ఉచిత మార్పుల వెర్షన్లు (మొత్తం 3) ఉంటాయి!</strong><br><br>
-మీ మొదటి ఇంగ్లీష్ వీలునామా + 2 ఉచిత మార్పుల వెర్షన్లు (మొత్తం 3), మరియు రిఫర్ చేసిన స్నేహితుడు మొదటిసారి చెల్లించినప్పుడు +1 అదనపు వెర్షన్ లభిస్తాయి. ఇప్పటికే రూపొందించిన వెర్షన్‌ను మళ్లీ డౌన్‌లోడ్ చేయడం ఉచితం మరియు అపరిమితం; తేదీ లేదా ప్రదేశం మార్పులు మాత్రమే చేస్తే వెర్షన్ కౌంట్ పెరగదు. అన్నీ అయిపోయాక 3 కొత్త వెర్షన్లకు ₹299. కొత్తగా సంతకం చేసిన ప్రతి వీలునామా పాతదాన్ని రద్దు చేస్తుంది.`,
+మీ మొదటి ఇంగ్లీష్ వీలునామా + 2 ఉచిత మార్పుల వెర్షన్లు (మొత్తం 3), మరియు రిఫర్ చేసిన స్నేహితుడు మొదటిసారి చెల్లించినప్పుడు +1 అదనపు వెర్షన్ లభిస్తాయి (ఎంతమంది స్నేహితులను రిఫర్ చేసినా ప్రతి ₹299 ఆర్డర్‌కు గరిష్ఠంగా 1 రిఫరల్ బోనస్ వెర్షన్ మాత్రమే). ఇప్పటికే రూపొందించిన వెర్షన్‌ను మళ్లీ డౌన్‌లోడ్ చేయడం ఉచితం మరియు అపరిమితం; తేదీ లేదా ప్రదేశం మార్పులు మాత్రమే చేస్తే వెర్షన్ కౌంట్ పెరగదు. అన్నీ అయిపోయాక 3 కొత్త వెర్షన్లకు ₹299. కొత్తగా సంతకం చేసిన ప్రతి వీలునామా పాతదాన్ని రద్దు చేస్తుంది.`,
     cta: { text: 'Start Creating Your Will — ₹299', link: '/app', type: 'gold' },
     ctaTe: 'మీ వీలునామా ప్రారంభించండి — ₹299'
   },
@@ -239,10 +239,10 @@ Under Section 63 of the Indian Succession Act 1925, a handwritten Will (Holograp
     titleTe: 'వీలునామా vs గిఫ్ట్ డీడ్ — ఏది మంచిది?',
     answer: `<strong>A Will is much safer and saves lakhs in stamp duty!</strong><br><br>
 • <strong>Gift Deed:</strong> Transfers ownership immediately while you are alive. You lose rights to your home, and state governments charge <strong>5% to 8% stamp duty</strong> (₹2 to ₹5 Lakhs on property). Once gifted, you cannot cancel it easily.<br>
-• <strong>Will:</strong> You retain <strong>100% ownership &amp; control</strong> during your lifetime. Incurs <strong>zero stamp duty</strong>, and can be updated (first Will + 2 free edited versions included; +1 via referral) or revoked anytime.`,
+• <strong>Will:</strong> You retain <strong>100% ownership &amp; control</strong> during your lifetime. Incurs <strong>zero stamp duty</strong>, and can be updated (first Will + 2 free edited versions included; at most +1 referral bonus per ₹299 order) or revoked anytime.`,
     answerTe: `<strong>వీలునామా చాలా సురక్షితం మరియు లక్షల రూపాయల స్టాంప్ డ్యూటీని ఆదా చేస్తుంది!</strong><br><br>
 • <strong>గిఫ్ట్ డీడ్:</strong> మీరు బతికుండగానే యాజమాన్యం బదిలీ అవుతుంది. <strong>5% నుండి 8% స్టాంప్ డ్యూటీ</strong> చెల్లించాలి (లక్షల్లో ఖర్చు). ఇచ్చిన తర్వాత రద్దు చేయడం కష్టం.<br>
-• <strong>వీలునామా:</strong> జీవితాంతం ఆస్తిపై మీకే <strong>100% హక్కు</strong> ఉంటుంది. <strong>జీరో స్టాంప్ డ్యూటీ</strong>. ఎప్పుడైనా మార్చుకోవచ్చు (మొదటి విల్ + 2 ఉచిత మార్పులు; రిఫరల్ ద్వారా +1).`,
+• <strong>వీలునామా:</strong> జీవితాంతం ఆస్తిపై మీకే <strong>100% హక్కు</strong> ఉంటుంది. <strong>జీరో స్టాంప్ డ్యూటీ</strong>. ఎప్పుడైనా మార్చుకోవచ్చు (మొదటి విల్ + 2 ఉచిత మార్పులు; ప్రతి ₹299 ఆర్డర్‌కు గరిష్ఠంగా +1 రిఫరల్ బోనస్).`,
     cta: { text: 'Keep Control with a Will — ₹299', link: '/app', type: 'gold' },
     ctaTe: 'వీలునామాతో రక్షణ పొందండి'
   },
@@ -258,10 +258,10 @@ Under Section 63 of the Indian Succession Act 1925, a handwritten Will (Holograp
 Traditional lawyers charge ₹10,000 to ₹50,000. SmartWill is discounted from ₹999 to <strong>flat ₹299 (70% OFF)</strong>. This one-time fee includes:<br>
 • Full statutory drafting under Section 63<br>
 • Instant encrypted PDF generation<br>
-• First Legal English Will + 2 free edited versions (+1 via referral); free re-downloads of generated versions<br>
+• First Legal English Will + 2 free edited versions (at most +1 referral bonus version per ₹299 order); free re-downloads of generated versions<br>
 • Zero hidden subscriptions or renewal fees.`,
     answerTe: `<strong>ఇప్పటికే 70% తగ్గింపుతో ఫ్లాట్ ₹299కే అందిస్తున్నాము!</strong><br><br>
-లాయర్లు ₹10,000–₹50,000 వసూలు చేస్తుంటే, SmartWill లో ఫ్లాట్ ₹299 కే పూర్తి చట్టబద్ధమైన వీలునామా, తక్షణ పీడీఎఫ్ మరియు 2 ఉచిత మార్పుల వెర్షన్లు (+1 రిఫరల్ ద్వారా) లభిస్తాయి. ఎటువంటి దాగి ఉన్న రుసుములు ఉండవు.`,
+లాయర్లు ₹10,000–₹50,000 వసూలు చేస్తుంటే, SmartWill లో ఫ్లాట్ ₹299 కే పూర్తి చట్టబద్ధమైన వీలునామా, తక్షణ పీడీఎఫ్ మరియు 2 ఉచిత మార్పుల వెర్షన్లు (ప్రతి ₹299 ఆర్డర్‌కు గరిష్ఠంగా +1 రిఫరల్ బోనస్) లభిస్తాయి. ఎటువంటి దాగి ఉన్న రుసుములు ఉండవు.`,
     cta: { text: 'Claim ₹299 Deal Now', link: '/app', type: 'gold' },
     ctaTe: '₹299 ఆఫర్ పొందండి'
   },

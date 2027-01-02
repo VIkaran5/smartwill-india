@@ -133,7 +133,7 @@ export const en = {
   "faq.q2": "What happens after I download the PDF?",
   "faq.a2": "Print the generated PDF, sign on every page in front of 2 witnesses (who also sign). Store it in a safe place or in your SmartWill vault.",
   "faq.q3": "Can I edit my Will later if I buy new property or assets?",
-  "faq.a3": "Yes! Your ₹299 order includes your first Will plus 2 free edited versions (3 total), and you earn 1 extra version when a referred friend completes their first payment. Re-downloading any generated version is free and unlimited; after all versions are used, 3 more versions cost ₹299.",
+  "faq.a3": "Yes! Your ₹299 order includes your first Will plus 2 free edited versions (3 total), and you earn 1 extra version when a referred friend completes their first payment (at most one referral bonus version per ₹299 order, however many friends you invite). Re-downloading any generated version is free and unlimited; after all versions are used, 3 more versions cost ₹299.",
   "faq.q4": "Are my financial asset details secure?",
   "faq.a4": "Absolutely. We use modern AES-256 client and cloud encryption. Your private financial data is accessible only by you.",
 
