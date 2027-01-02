@@ -36,7 +36,8 @@ async function verifyAndSettleOrder({
   expectedAmount,
   authMeta = {},
   requestId,
-  source = 'client_pull'
+  source = 'client_pull',
+  eventType = ''
 }) {
   const isWebhook = source === 'cashfree_webhook';
 
@@ -86,6 +87,19 @@ async function verifyAndSettleOrder({
     userId: uid,
     orderId
   });
+
+  // A webhook only ever settles a paid order. Writing an unpaid status here would move the order
+  // out of PENDING, so create-order would stop reusing it and the reconciler would stop checking it.
+  // Already-PAID orders continue below, where the settled state is preserved.
+  if (isWebhook && !isPaid) {
+    const storedSnap = effectiveDb ? await effectiveDb.collection('orders').doc(orderId).get() : null;
+    if (!storedSnap || !storedSnap.exists || storedSnap.data().status !== 'PAID') {
+      // A success event the gateway has not confirmed yet is retried; failed or dropped events are done.
+      return eventType === 'PAYMENT_SUCCESS_WEBHOOK'
+        ? res.status(503).json({ error: 'Payment not yet confirmed. Please retry.', code: 'ERR_CASHFREE_RETRYABLE' })
+        : res.status(200).json({ received: true, settled: false });
+    }
+  }
 
   // 7. Atomic Transaction in Firestore
   let txOutcome = null;
@@ -444,7 +458,8 @@ module.exports = async function handler(req, res, testDeps = {}) {
         expectedAmount,
         authMeta: { email: existingData.email || null, name: null },
         requestId,
-        source: 'cashfree_webhook'
+        source: 'cashfree_webhook',
+        eventType
       });
     } catch (error) {
       console.error(`[Webhook Exception] requestId=${requestId}, orderId=${orderId}, error=${error.message}`);

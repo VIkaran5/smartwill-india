@@ -230,9 +230,10 @@ describe('Cashfree signed webhook inside api/verify-payment.js (sandbox/Preview 
       { db, fetch: fetchFn, cashfree: { appId: TEST_APP_ID, secretKey: TEST_SECRET, baseUrl: 'https://sandbox.cashfree.com' } }
     );
 
-    expect(res.statusCode).toBe(200);
-    expect(res.body.is_paid).toBe(false);
-    expect(db._stores.orders.get('SW_WH_001').status).not.toBe('PAID');
+    // Unconfirmed success: ask Cashfree to retry, and leave the order untouched.
+    expect(res.statusCode).toBe(503);
+    expect(res.body.code).toBe('ERR_CASHFREE_RETRYABLE');
+    expect(db._stores.orders.get('SW_WH_001').status).toBe('PENDING');
   });
 
   it('4. allows old webhook timestamps (no hard 5-min cutoff until sandbox retries are observed) and handles duplicate replay idempotently', async () => {
