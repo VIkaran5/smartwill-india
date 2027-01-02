@@ -57,11 +57,12 @@ function processReferralRewardState(existingData = {}, orderId) {
   if (credited.includes(orderId)) {
     return { shouldCredit: false, state: existingData };
   }
+  // Option A: stop granting new ₹50 cash credits; preserve any grandfathered balance untouched.
   return {
     shouldCredit: true,
     state: {
-      balance: (existingData.balance || 0) + 50,
-      totalEarned: (existingData.totalEarned || 0) + 50,
+      balance: existingData.balance || 0,
+      totalEarned: existingData.totalEarned || 0,
       totalReferred: (existingData.totalReferred || 0) + 1,
       creditedOrderIds: [...credited, orderId]
     }
@@ -248,11 +249,11 @@ function applyCreditWrites(t, db, admin, {
     }
 
     // 2. Reward referrer (idempotent via processReferralRewardState)
-    //    Keeps existing ₹50 referral credit unchanged AND grants at most +1
-    //    version bonus per friend's FIRST paid order (no self-referral, no legacy repeat).
-    //    Applies directly to referrer's latest valid PAID order lacking a bonus in the
-    //    same transaction; banks at most 1 bonus only when no eligible PAID order exists.
-    //    Always stores the friend's orderId so a manual refund can revoke the bonus.
+    //    Option A: stops granting new ₹50 credits (never wipes grandfathered balances).
+    //    Grants at most +1 version bonus per friend's FIRST paid order (no self-referral,
+    //    no legacy repeat). Applies directly to referrer's latest valid PAID order lacking
+    //    a bonus in the same transaction; banks at most 1 bonus only when no eligible PAID
+    //    order exists. Always stores the friend's orderId so a manual refund can revoke it.
     if (referredBy && referredBy !== payerUid && referrerCreditDoc) {
       const refData = referrerCreditDoc.exists ? referrerCreditDoc.data() : {};
       const { shouldCredit } = processReferralRewardState(refData, orderId);
@@ -278,8 +279,6 @@ function applyCreditWrites(t, db, admin, {
         );
 
         const refUpdate = {
-          balance: (refData.balance || 0) + 50,
-          totalEarned: (refData.totalEarned || 0) + 50,
           totalReferred: (refData.totalReferred || 0) + 1,
           creditedOrderIds: admin.firestore.FieldValue.arrayUnion(orderId),
           lastCreditedAt: admin.firestore.FieldValue.serverTimestamp()

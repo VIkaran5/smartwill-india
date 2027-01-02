@@ -387,8 +387,10 @@ async function runReconciliationTests() {
     assert.equal(order4Post.status, 'PAID', 'Order must be PAID');
     assert.equal(payerCredit4.balance, 0, 'Payer credit balance must be exactly 0 (deducted once)');
     assert.equal(payerCredit4.creditPendingOrderId, null, 'Reservation must be cleared');
-    assert.equal(referrerCredit4.balance, 50, 'Referrer must receive exactly ₹50 reward (once)');
-    assert.equal(referrerCredit4.totalEarned, 50, 'Referrer totalEarned must be ₹50 (once)');
+    assert.equal(referrerCredit4.balance || 0, 0, 'Option A: referrer must NOT receive new ₹50 reward');
+    assert.equal(referrerCredit4.totalEarned || 0, 0, 'Option A: referrer totalEarned must stay 0');
+    assert.equal(referrerCredit4.totalReferred, 1, 'Referrer totalReferred must increment exactly once');
+    assert.equal(referrerCredit4.unusedReferralVersionBonus, 1, 'Referrer must receive +1 version bonus (once)');
     console.log('PASS: Concurrent API verify and reconciliation did not duplicate deduction or reward');
 
     // =========================================================================

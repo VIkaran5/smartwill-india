@@ -679,8 +679,8 @@ export async function openDashboardModal() {
           <span class="val">${docCountLabel}</span>
         </div>
         <div class="dashboard-stat-pill">
-          <span class="label">🎁 Credits</span>
-          <span class="val gold">₹${refData.balance}</span>
+          <span class="label">${refData.balance > 0 ? '🎁 Credits' : '🎁 Referrals'}</span>
+          <span class="val gold">${refData.balance > 0 ? `₹${refData.balance}` : `${refData.totalReferred || 0} referred`}</span>
         </div>
         <div class="dashboard-stat-pill">
           <span class="label">🛡️ Security</span>
@@ -714,14 +714,14 @@ export async function openDashboardModal() {
       <div class="dashboard-referral-box">
         <div class="dashboard-referral-header">
           <div>
-            <h4>🎁 Invite Friends &amp; Earn ₹50 per Will</h4>
-            <p>Share your personal invite link. When friends or family create their Will, they save ₹50 and you earn ₹50 credit towards your next Will!</p>
+            <h4>🎁 Invite Friends &amp; Get +1 Free Edit</h4>
+            <p>Share your personal invite link. When a friend completes their first paid Will, you earn +1 extra edited version on your Will (once per friend).</p>
             ${discountNotice}
           </div>
           <div class="dashboard-referral-credit-pill">
-            <div style="font-size:0.7rem; color:var(--text-subtle); text-transform:uppercase; font-weight:700;">Balance</div>
-            <div class="amt">₹${refData.balance}</div>
-            <div style="font-size:0.7rem; color:var(--text-muted);">(${refData.totalReferred} referred)</div>
+            <div style="font-size:0.7rem; color:var(--text-subtle); text-transform:uppercase; font-weight:700;">${refData.balance > 0 ? 'Legacy Credit' : 'Referred'}</div>
+            <div class="amt">${refData.balance > 0 ? `₹${refData.balance}` : `${refData.totalReferred || 0}`}</div>
+            <div style="font-size:0.7rem; color:var(--text-muted);">${refData.balance > 0 ? `(${refData.totalReferred} referred)` : '+1 edit / friend'}</div>
           </div>
         </div>
 

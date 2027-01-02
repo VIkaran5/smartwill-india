@@ -110,7 +110,7 @@ describe('Will Version Limit — shared functions/willVersionLimit.internal.cjs'
     expect(store.get('SW_ORD_NEW').versionAllowance.issuedSnapshotHashes).toHaveLength(0);
   });
 
-  it('grants referral bonus +1 (total 4) only on friend\'s FIRST paid order, once per friend, never self-referral, and preserves ₹50 credit', () => {
+  it('grants referral bonus +1 (total 4) only on friend\'s FIRST paid order, once per friend, never self-referral, and grants no new ₹50 credit (Option A)', () => {
     const { computeReferralVersionBonus } = require('../../functions/willVersionLimit.internal.cjs');
     const r1 = computeReferralVersionBonus({
       referrerUid: 'uid_ref',
@@ -280,7 +280,9 @@ describe('Will Version Limit — shared functions/willVersionLimit.internal.cjs'
     expect(orderWrite.data.versionAllowance.referralBonusRevoked).toBe(false);
     expect(orderWrite.data.versionAllowance.issuedSnapshotHashes).toEqual(['a'.repeat(64)]);
     expect(creditWrite.data.unusedReferralVersionBonus).toBeUndefined();
-    expect(creditWrite.data.balance).toBe(50);
+    expect(creditWrite.data.balance).toBeUndefined();
+    expect(creditWrite.data.totalEarned).toBeUndefined();
+    expect(creditWrite.data.totalReferred).toBe(1);
   });
 
   it('Item 4 & 5: banks with unusedReferralVersionBonusOrderId when no eligible order; blocks legacy prior-credited friend', () => {

@@ -1217,9 +1217,10 @@ describe('Cashfree Order Provenance & Handler-Level Security Tests', () => {
       expect(settledPayerCredits.completedFirstPurchase).toBe(false);
       expect(settledPayerCredits.lastRedeemedAt).toBeTruthy();
 
-      expect(settledReferrerCredits.balance).toBe(50);
-      expect(settledReferrerCredits.totalEarned).toBe(50);
+      expect(settledReferrerCredits.balance).toBe(0);
+      expect(settledReferrerCredits.totalEarned).toBe(0);
       expect(settledReferrerCredits.totalReferred).toBe(1);
+      expect(settledReferrerCredits.unusedReferralVersionBonus).toBe(1);
       expect(settledReferrerCredits.creditedOrderIds).toEqual(['SW_ORD_PENDING_OK']);
       expect(settledReferrerCredits.lastCreditedAt).toBeTruthy();
 

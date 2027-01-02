@@ -368,7 +368,8 @@ async function main() {
   assert.equal(refOrderAfter.versionAllowance.referralBonusOrderId, 'SW_VL_FRIEND_ORD_1', 'friend orderId must be saved on applied bonus');
   assert.equal(refOrderAfter.versionAllowance.referralBonusRevoked, false);
   assert.equal(refCreditsAfter.unusedReferralVersionBonus || 0, 0, 'bonus must NOT be banked when referrer has eligible PAID order');
-  assert.equal(refCreditsAfter.balance, 50, 'existing ₹50 referral credit must remain unchanged');
+  assert.equal(refCreditsAfter.balance || 0, 0, 'Option A: referrer must NOT receive new ₹50 reward');
+  assert.equal(refCreditsAfter.totalReferred, 1, 'referrer totalReferred must increment once');
   console.log('PASS TEST 5a: referral bonus applied directly to referrer existing PAID order in same tx with friend orderId');
 
   // 5b: Legacy friend who already had a PAID order (before creditedFriendUids existed) gets NO second bonus
